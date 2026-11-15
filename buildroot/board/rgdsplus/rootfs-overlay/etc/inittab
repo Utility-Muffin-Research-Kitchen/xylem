@@ -1,16 +1,19 @@
-# xylem's inittab, in place of Buildroot's default. Minimal night-one bring-up:
-# mount the basics, run rcS (which brings up the USB-cable network and dropbear),
-# and offer a shell on the debug UART for when it's wired. No getty on a screen:
-# the panels need a driver that isn't built yet.
+# xylem's inittab, in place of Buildroot's default: mount the basics, show the
+# boot screen, and run rcS (the USB-cable network and dropbear).
+#
+# The boot screen starts as soon as /proc and /sys are there (it reads U-Boot's
+# timing from /proc/device-tree), ahead of everything else, and forks so init
+# doesn't wait for it. No getty anywhere: the kernel has no serial driver (the
+# debug UART isn't wired), and nothing shows a console on the panels.
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/usr/bin/xylem-splash
+# pstore (ramoops): the last boot's console log, a panic included, survives a reset
+::sysinit:/bin/mount -t pstore pstore /sys/fs/pstore
 ::sysinit:/bin/mkdir -p /dev/pts /dev/shm
 ::sysinit:/bin/mount -a
 ::sysinit:/bin/hostname -F /etc/hostname
 ::sysinit:/etc/init.d/rcS
-
-# A shell on the debug UART (1.5 Mbaud), for when it's reachable
-ttyS2::respawn:/sbin/getty -L ttyS2 1500000 vt100
 
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r

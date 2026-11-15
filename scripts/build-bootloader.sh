@@ -46,42 +46,19 @@ rm -rf "$SRC"; mkdir -p "$SRC"
 tar -C "$SRC" --strip-components=1 -xzf "$tarball"
 cd "$SRC"
 
-# The board's U-Boot patches (bring-up LED markers in SPL, for now)
+# The board's U-Boot patches: bring-up LED markers in SPL, the caches on early,
+# and bootstage marks (board/rgdsplus/u-boot/*.patch, in order)
 for p in /src/buildroot/board/rgdsplus/u-boot/*.patch; do
 	[ -f "$p" ] || continue
 	patch -p1 < "$p"
 done
 
-# The generic RK3568 EVB config: it brings up the SD and runs distro boot,
-# which finds our boot.scr on the FAT partition. The RG DS Plus panels and
-# controls aren't U-Boot's concern; it only has to load the kernel.
+# The generic RK3568 EVB config: it brings up the SD and runs our boot command,
+# which loads boot.scr from the FAT partition. The RG DS Plus panels and
+# controls aren't U-Boot's concern; it only has to load the kernel. The
+# board's changes on top, each with its reason, are in rgdsplus.config.
 make evb-rk3568_defconfig
-
-# Bring-up marker while there's no serial console: once U-Boot proper runs,
-# the top LED goes green (GPIO0_C4) and red (GPIO3_B6) off; the bottom LED
-# (GPIO0_C5) stays on from SPL. See the patch for the register notes.
-#
-# BOOTDELAY -2: autoboot at once and never check for a key. Speed first (the
-# EVB default waits 2 s), and with nothing on the debug UART its RX line can
-# pick up noise that reads as a keypress and leaves U-Boot sitting at a prompt.
-./scripts/config --set-val BOOTDELAY -2
-
-# Boot our script straight off the card instead of bootstd's scan of every
-# device (it never reached boot.scr when booting from the card). The SD slot is
-# mmc1 by rk356x-u-boot.dtsi's aliases (the EVB dts says mmc0), so try 1, then
-# 0. Markers: the top LED goes off as soon as this runs, amber (green and red)
-# once the card answers (mmc dev), and boot.scr turns it red.
-./scripts/config --disable BOOTSTD_BOOTCOMMAND --enable USE_BOOTCOMMAND \
-	--set-str BOOTCOMMAND 'mw.l 0xfdd60004 0x00100000; for d in 1 0; do if mmc dev ${d}; then mw.l 0xfdd60004 0x00100010; mw.l 0xfe760000 0x40004000; if load mmc ${d}:1 ${scriptaddr} /boot.scr; then setenv devtype mmc; setenv devnum ${d}; setenv distro_bootpart 1; source ${scriptaddr}; fi; fi; done'
-
-# Preboot: the LED marker (top green, bottom on; see the patch for the
-# registers), then a power cycle of the card. Its power switch is GPIO0_A5,
-# active low (ROCKNIX's vcc3v3_sd, stock's vcc_sd0), which the EVB device tree
-# knows nothing about. Booting from the card, U-Boot couldn't read it, though
-# it could when SPL came over USB and the ROM hadn't touched the slot. So take
-# the pin as a GPIO the way Linux does, and give the card a clean 200 ms off.
-./scripts/config --enable USE_PREBOOT \
-	--set-str PREBOOT "mw.l 0xfdc20014 0x00ff0000; mw.l 0xfdd6000c 0x00300030; mw.l 0xfdd60004 0x00300030; mw.l 0xfdc6004c 0x0f000000; mw.l 0xfe760008 0x40004000; mw.l 0xfe760000 0x40000000; mw.l 0xfdc20004 0x00f00000; mw.l 0xfdd60008 0x00200020; mw.l 0xfdd60000 0x00200020; sleep 0.2; mw.l 0xfdd60000 0x00200000; sleep 0.05"
+scripts/kconfig/merge_config.sh -m .config /src/buildroot/board/rgdsplus/u-boot/rgdsplus.config
 make olddefconfig
 
 make -j"$(nproc)" \

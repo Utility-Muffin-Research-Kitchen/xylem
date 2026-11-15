@@ -3,16 +3,16 @@
 # without the debug UART. 10.60.0.1, with udhcpd giving the computer an address
 # beside it. NCM (not ECM) so Windows works too; Microsoft's OS descriptors name
 # Windows' own NCM driver so it loads without a prompt.
+#
+# First in rcS: the computer needs about half a second to enumerate the gadget,
+# and that wait overlaps the rest of the boot. The cable goes in the DC/USB
+# port, whose controller the device tree makes peripheral-only, so there's no
+# USB role to switch. Loopback comes up here too, in place of ifupdown.
 GADGET=/sys/kernel/config/usb_gadget/xylem
 
 case "$1" in
 start)
-	# The OTG port starts as host; make it a device so the gadget connects.
-	# Only ever this way: going host while the computer supplies VBUS can
-	# damage the board.
-	for role in /sys/class/usb_role/*/role; do
-		[ -w "$role" ] && echo device > "$role"
-	done
+	ip link set lo up
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
 		[ -n "$(ls /sys/class/udc 2>/dev/null)" ] && break
 		sleep 0.1
@@ -43,7 +43,7 @@ start)
 	ip addr add 10.60.0.1/24 dev usb0
 	udhcpd /etc/udhcpd.conf
 	# Bring-up marker: top LED red on beside the kernel's green (looks amber)
-	# once the gadget is bound to the UDC. See S00bootlog.
+	# once the gadget is bound to the UDC.
 	[ -n "$(cat UDC)" ] && for l in /sys/class/leds/*red*/brightness; do echo 255 > "$l"; done
 	;;
 stop)

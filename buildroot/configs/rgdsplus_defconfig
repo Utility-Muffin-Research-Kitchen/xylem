@@ -39,6 +39,9 @@ BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
 # Access over the USB cable (NCM gadget, brought up by the board overlay)
 BR2_PACKAGE_DROPBEAR=y
 
+# The boot screen, with how long the boot took (package/xylem-splash)
+BR2_PACKAGE_XYLEM_SPLASH=y
+
 # Images: ext4 root for night one (writable, easy to poke); squashfs for speed
 # once it boots. A FAT boot partition holds the kernel, DTB and boot script.
 BR2_TARGET_ROOTFS_EXT2=y

@@ -44,6 +44,207 @@ working panel is needed to prove it's alive. The display comes next.
 The first Buildroot build is long (it builds the toolchain). After that it only
 rebuilds what changed.
 
+## First boot (2026-11-15)
+
+It boots to a shell over the cable: `ssh root@10.60.0.1`, with the Mac's cable
+in the **DC/USB** port. That's the device-side port (`usb2phy0`, the `fcc00000`
+DWC3); the port marked OTG is host-only (`usb2phy1`, the unit supplies VBUS).
+Found blind, with no UART: the LEDs as boot-stage markers (top: green
+GPIO0_C4, red GPIO3_B6; bottom: amber GPIO0_C5) and the boot ROM's maskrom
+mode over USB (`2207:350a` on DC/USB with no card in), which can run a DDR
+init and an SPL sent from the Mac.
+
+- **SPL is Rockchip's** `rk356x_spl_v1.14` (the same bytes stock ships), after
+  rkbin's DDR init v1.26. Mainline SPL hangs on this board before it loads
+  `u-boot.itb`. U-Boot proper (mainline, `evb-rk3568`) and BL31 v1.46 follow.
+- **U-Boot power-cycles the card** in its preboot, through GPIO0_A5 (the
+  active-low SD power switch, unknown to the EVB device tree). Without it,
+  U-Boot couldn't read the card it had booted from.
+- **U-Boot loads `boot.scr` directly** (mmc1, then mmc0) instead of
+  `bootflow scan`, with `BOOTDELAY=-2`.
+- **No firmware user-helper fallback** in the kernel. The built-in aw88166 amp
+  asked for its firmware before root was mounted, and the kernel waited 60 s
+  for a udev that isn't there.
+
+## Boot time, first baseline (2026-11-15)
+
+Measured on the unit: U-Boot's bootstage stamps (passed to Linux in the device
+tree, `/proc/device-tree/bootstage/`) and the generic counter against
+`/proc/uptime`. Warm reboot and reset agree. The boot ROM, DDR init and SPL
+run before the counter starts and aren't in these numbers yet.
+
+| stage | time |
+|---|---|
+| U-Boot to relocation (`board_init_f`; 0.41 s of it driver model) | 0.81 s |
+| U-Boot `board_init_r` to `main_loop` (0.24 s of it Ethernet probing) | 0.29 s |
+| preboot (0.25 s card power cycle), `boot.scr`, load the 26.9 MB Image and DTB | 2.91 s |
+| kernel start to init (root mounted at 1.12 s) | 1.12 s |
+| rcS, NCM gadget included | 0.33 s |
+| **U-Boot start to SSH-able** | **about 5.5 s** |
+
+Where the time goes first: the kernel load (2.6 s; a much smaller kernel, and
+U-Boot's SD speed), then U-Boot's own init (no networking, a trimmed device
+tree) and a shorter card power cycle.
+
+## Panels (2026-11-15)
+
+Both DSI panels light with ROCKNIX's `rocknix,generic-dsi` driver
+(`patches/linux/0001`, plastron's copy), 1024x768 each on VOP2 vp0/vp1; fbcon
+mirrors the console onto both. Two fixes for boot time:
+
+- **Panel waits:** the driver reads `wait=` as hex, so ROCKNIX's `wait=255`
+  after sleep-out and display-on waited 597 ms. Stock waits 255 ms (0xff), so
+  the DTS now says `wait=ff`.
+- **First mode-set off the bind path** (`patches/linux/0002`, plastron's):
+  before it, the panels' power-up held every later probe, the SD card included.
+
+- **No fbcon.** Its console takeover powered both panels up under the console
+  lock, and init waited for that lock when it opened `/dev/console`. Without
+  it, the work item sets the mode and the panels come up beside the boot,
+  black until something draws. The VT layer stays: PortMaster's CFW guide
+  wants `/dev/tty0` and `/dev/tty1` writable, not a console on screen.
+
+| | ROCKNIX as is | waits fixed, async mode-set | and no fbcon | no panels |
+|---|---|---|---|---|
+| SD card detected | 4.07 s | 1.05 s | 1.14 s | 1.09 s |
+| init | 4.12 s | 2.15 s | 1.18 s | 1.12 s |
+| rcS done, gadget up | 4.43 s | 2.46 s | 1.47 s | 1.45 s |
+
+Boot to boot, these move by about 0.1 s.
+
+## rcS (2026-11-15)
+
+rcS runs two scripts: `S10usbgadget` (the NCM gadget and loopback) and
+`S50dropbear`. `post-build.sh` removes the rest that packages install, each
+10-30 ms (seedrng, syslogd, klogd, sysctl, modules, ifupdown's network,
+crond), and the bring-up boot-log scripts are gone (pstore and SSH replace
+them). The gadget goes first so the computer's enumeration, about half a
+second the device can't shorten, overlaps the rest of the boot.
+
+| | before | slim |
+|---|---|---|
+| rcS (init's mounts done at 1.34 s) | 0.41 s | 0.10 s |
+| gadget bound | 1.60 s | 1.40 s |
+| the Mac has configured it | 2.15 s | 1.96 s |
+
+## Crash logs without a screen or UART (2026-11-15)
+
+pstore/ramoops keeps the console log in 1 MiB of RAM at 0x30000000 (reserved
+in the board DTS, ECC on), and inittab mounts it at `/sys/fs/pstore`. After a
+reset, `console-ramoops-0` is the previous boot's console, a panic included:
+tested with `echo c > /proc/sysrq-trigger` and the reset button, and the whole
+panic and call trace came back with no ECC errors. ramoops' separate crash
+record (`dmesg-ramoops-*`) didn't survive that reset ("uncorrectable error in
+header"); the console record covers it.
+
+## Trimming U-Boot and the kernel (2026-11-15)
+
+Following plastron's boot-time log (`docs/boot-time.md` there), most of whose
+tricks carry over.
+
+**U-Boot** (`board/rgdsplus/u-boot/`): plastron's patches for the caches on
+from the start of `board_init_f` (gated on the RK3568 here) and for bootstage
+marks through U-Boot's init, and `rgdsplus.config`, the board's changes to the
+EVB defconfig with a reason each: no networking, USB, display, SPI flash or
+OP-TEE. U-Boot start to `main_loop` went from 1.107 s to 0.101 s (driver model
+before relocation 0.41 s to 12.5 ms; no 0.24 s of Ethernet probing).
+
+**Kernel**: `linux.config` is now made by `scripts/kernel-config.sh` from
+ROCKNIX's config and `board/rgdsplus/linux-rgdsplus.config`, plastron's
+method: every ROCKNIX module off, then our changes, each with a reason. What
+stays was found by listing every driver with a device bound on the running
+unit; PortMaster's CFW compatibility guide sets the rest of the floor
+(squashfs with all its compressors, loop, uinput, tmpfs, swap and zram, ALSA,
+exFAT, `/dev/tty0` and `tty1`). First trim: 1,673 options built in to 1,265,
+and the Image from 26.9 MB to 16.4 MB. No serial console any more.
+
+| From U-Boot's start | first baseline | now |
+|---|---|---|
+| U-Boot's own init, to `main_loop` | 1.107 s | 0.101 s |
+| preboot, `boot.scr`, loading the kernel and DTB | 2.91 s | 2.08 s |
+| kernel to init | 1.12 s | 0.94 s |
+| rcS, gadget up | 0.33 s | about 0.1 s |
+| **U-Boot start to SSH-able** | **about 5.5 s** | **about 3.2 s** |
+
+**U-Boot's SD clock was half what it asked for.** The controller halves its
+input clock before its own divider; Linux's dw_mmc-rockchip asks the clock
+for double (`RK3288_CLKGEN_DIV`), U-Boot's driver didn't, so the card ran SD
+high speed at 25 MHz. Found with two development patches that put the card's
+mode and the kernel's load time on the kernel command line
+(`xylem.mmc=2,50000000,4`, `xylem.kload=`); fixed in
+`u-boot/0006-rockchip-dw-mmc-double-clock.patch`. The kernel load went from
+1,362 ms to 685 ms (24 MB/s).
+
+**The card power cycle** in U-Boot's preboot went from 200 ms off and 50 ms
+to settle to 100 and 20: 20 warm reboots in a row, all fine (50 and 10 failed
+one in five). Linux leaves the card in 1.8 V UHS mode with its supply always
+on, which is why it's needed at all.
+
+| From U-Boot's start | before the SD fix | now |
+|---|---|---|
+| kernel load | 1,362 ms | 685 ms |
+| U-Boot start to kernel | 2.19 s | about 1.27 s |
+
+Still to look at: a compressed kernel, now that reading is the cost; the next
+kernel trim; whether Linux powering the card off at shutdown (the supply is
+marked always-on in ROCKNIX's DTS) would let U-Boot skip the power cycle on
+clean reboots; UHS in U-Boot, for several times the read speed; and about
+0.43 s between U-Boot handing over and the kernel's clock starting (by the
+generic counter), either the kernel's earliest setup or a different time base.
+
+## Boot screen, and two more big wins (2026-11-15)
+
+`package/xylem-splash` draws the boot screen: the name on both panels (fbdev
+mirrors fb0 onto both) and how long the boot took, from U-Boot's start on the
+ARM generic counter: picture, SSH up, and the U-Boot, kernel and init split.
+inittab starts it right after /proc and /sys are mounted, and it forks, so
+nothing waits for it. Patch 0002 logs "xylem: panels on" when the panels are
+lit, which the splash reads for the picture time. The numbers also go to the
+kernel log as "xylem-splash: ...".
+
+Its first readout showed two things, both fixed:
+
+- **The kernel zeroed all 1 GB of RAM at boot** (ROCKNIX's
+  `INIT_ON_FREE_DEFAULT_ON`, logged as "mem auto-init ... heap free:on"),
+  before its clock even started: the 0.47 s gap. `INIT_ON_ALLOC_DEFAULT_ON`
+  went too: it zeroed every page handed out, all the time.
+- **The panels were the slowest part of the boot.** Stock's 255 ms waits after
+  sleep-out and display-on are now 120 ms and 20 ms (`wait=78`, `wait=14`),
+  what MIPI panels typically need; both screens checked by eye. The panels
+  are lit 0.89 s into the kernel instead of 1.72 s, before init starts.
+
+| From U-Boot's start | first splash | now |
+|---|---|---|
+| kernel starts | 1.28 s | 1.29 s |
+| init | 2.68 s | 2.37 s |
+| **picture on both panels** | **3.42 s** | **2.37 s** |
+| **SSH up** | **2.78 s** | **2.46 s** |
+
+Next on the kernel side: the SD card isn't detected until about 0.9 s into
+the kernel, and the root mount waits for it.
+
+## The power button (2026-11-15)
+
+The RK817 powers on once the button has been held for 500 ms (its OTP
+default, read as 0x06 on this unit) or 100 ms, set by bit 7 of
+`PMIC_PWRON_KEY` (0xF7; RK817 datasheet; the RK809 ships at 100 ms). boot.cmd
+writes 0x86 every boot (one I2C write), which changes only that bit. It takes
+effect from the next power-on. Tested: powered off, USB unplugged, a quick tap
+(about 0.2 s, too short for the old setting) turned it on, so the setting
+lasts through a power-off while the battery stays connected. A 100 ms bump
+could also turn it on, in a bag say; that's the trade.
+
+## Safety nets for updating over SSH (2026-11-15)
+
+- **A new kernel boots once as a test.** `/Image.try` (and `/try.dtb`) on the
+  boot partition is booted once, after boot.scr writes `/tried`; confirmed, it
+  becomes `/Image`, and if it never comes up, the next reset boots `/Image`.
+- **A broken boot script falls back.** U-Boot runs `/boot.good.scr` when
+  `/boot.scr` fails, and the command line says which ran (`xylem.script=main`
+  or `good`). Tested with a script U-Boot's shell can't parse.
+- **Keep boot.cmd's commands plain:** one-line ifs, no nesting, no apostrophe
+  or pipe outside comments. Each of those, once, stopped the boot.
+
 ## Then
 
 - The two DSI panels (ROCKNIX's `rocknix,generic-dsi` driver), a splash, and
@@ -64,7 +265,9 @@ full power-off either way.
 ## Notes
 
 - Power-on and reset are PMIC/boot-ROM behavior, not storage. The boot ROM runs
-  once per reset; with no card at power-on it halts, so a card slotted in later
+  once per reset; with no card it enters maskrom (USB `2207:350a` on the
+  DC/USB port) and doesn't look at the card again, so a card slotted in later
   needs a reset. Hold-to-power-on is the rk817's ONKEY, set in hardware.
+  Plugging in USB power also powers the unit on.
 - OP-TEE: stock ships BL32. Whether xylem needs it for night-one boot is open;
   mainline U-Boot can boot without a loaded OP-TEE, so leave it out first.

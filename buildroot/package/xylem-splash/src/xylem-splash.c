@@ -1,0 +1,316 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * xylem-splash: the RG DS Plus's boot screen, with how long the boot took.
+ *
+ * Started by inittab as soon as /proc and /sys are mounted, ahead of
+ * everything else. It draws the picture once, into ordinary memory, and copies
+ * it to /dev/fb0 in one go (drawn straight into the framebuffer, plastron's
+ * splash took a quarter of a second). fbdev mirrors fb0 onto both panels, and
+ * what's drawn there stays after this exits.
+ *
+ * Then it forks, so init carries on at once, and the background half fills in
+ * the readout as the boot gets there:
+ *
+ *   picture  both panels lit. The kernel powers them up in the background
+ *            (patch 0002) and logs "xylem: panels on" when the last one is
+ *            done; read from /dev/kmsg. If the panels were on before this
+ *            drew, the picture is when it drew.
+ *   ssh up   dropbear running (its pid file exists): reachable over the cable.
+ *
+ * Times are on the ARM generic counter, which starts just before U-Boot (its
+ * bootstage stamps are on the same counter, U-Boot proper at 7 ms), so they
+ * read from U-Boot's start; the boot ROM, DDR init and SPL come before it. The
+ * split uses U-Boot's start_kernel stamp from /proc/device-tree/bootstage.
+ * The result also goes to the kernel log, as "xylem-splash: ...".
+ */
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#define BACKGROUND 0x0f1512
+#define LOGO       0x7fd18b
+#define TEXT       0xb8c4bc
+#define DIM        0x5f6b64
+
+/* Seconds on the ARM generic counter */
+static double counter_s(void)
+{
+	uint64_t count, freq;
+
+	__asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(count));
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+	return (double)count / freq;
+}
+
+/* Seconds since the kernel's clock started, as the kernel log counts them */
+static double kernel_s(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_BOOTTIME, &now);
+	return now.tv_sec + now.tv_nsec / 1e9;
+}
+
+/* U-Boot's start_kernel stamp, in seconds on the counter; -1 if missing */
+static double start_kernel_s(void)
+{
+	const char *base = "/proc/device-tree/bootstage";
+	DIR *dir = opendir(base);
+	struct dirent *entry;
+	double found = -1;
+
+	if (!dir)
+		return -1;
+	while (found < 0 && (entry = readdir(dir))) {
+		char path[512], name[64] = "";
+		unsigned char mark[4];
+		FILE *f;
+
+		snprintf(path, sizeof(path), "%s/%s/name", base, entry->d_name);
+		if (!(f = fopen(path, "r")))
+			continue;
+		if (fread(name, 1, sizeof(name) - 1, f) == 0)
+			name[0] = 0;
+		fclose(f);
+		if (strcmp(name, "start_kernel"))
+			continue;
+		snprintf(path, sizeof(path), "%s/%s/mark", base, entry->d_name);
+		if ((f = fopen(path, "r"))) {
+			if (fread(mark, 1, 4, f) == 4)
+				found = ((uint32_t)mark[0] << 24 | mark[1] << 16 | mark[2] << 8 | mark[3]) / 1e6;
+			fclose(f);
+		}
+	}
+	closedir(dir);
+	return found;
+}
+
+/*
+ * A 5x7 font: each glyph is seven rows, five bits each, the leftmost column
+ * in the top bit. Capitals, digits, a little punctuation, the logo's
+ * lowercase, and s for seconds.
+ */
+static const struct {
+	char c;
+	uint8_t rows[7];
+} font[] = {
+	{' ', {0, 0, 0, 0, 0, 0, 0}},
+	{'.', {0, 0, 0, 0, 0, 0x0c, 0x0c}},
+	{':', {0, 0x0c, 0x0c, 0, 0x0c, 0x0c, 0}},
+	{'-', {0, 0, 0, 0x1f, 0, 0, 0}},
+	{'0', {0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e}},
+	{'1', {0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e}},
+	{'2', {0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f}},
+	{'3', {0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e}},
+	{'4', {0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02}},
+	{'5', {0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e}},
+	{'6', {0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e}},
+	{'7', {0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
+	{'8', {0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e}},
+	{'9', {0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c}},
+	{'A', {0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}},
+	{'B', {0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e}},
+	{'C', {0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}},
+	{'D', {0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c}},
+	{'E', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
+	{'F', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10}},
+	{'G', {0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f}},
+	{'H', {0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}},
+	{'I', {0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e}},
+	{'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c}},
+	{'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},
+	{'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f}},
+	{'M', {0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11}},
+	{'N', {0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11}},
+	{'O', {0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}},
+	{'P', {0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10}},
+	{'Q', {0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d}},
+	{'R', {0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11}},
+	{'S', {0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e}},
+	{'T', {0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+	{'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}},
+	{'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04}},
+	{'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0a}},
+	{'X', {0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11}},
+	{'Y', {0x11, 0x11, 0x11, 0x0a, 0x04, 0x04, 0x04}},
+	{'Z', {0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f}},
+	{'e', {0, 0, 0x0e, 0x11, 0x1f, 0x10, 0x0e}},
+	{'l', {0x0c, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e}},
+	{'m', {0, 0, 0x1a, 0x15, 0x15, 0x11, 0x11}},
+	{'s', {0, 0, 0x0e, 0x10, 0x0e, 0x01, 0x1e}},
+	{'x', {0, 0, 0x11, 0x0a, 0x04, 0x0a, 0x11}},
+	{'y', {0, 0, 0x11, 0x11, 0x0f, 0x01, 0x0e}},
+};
+
+static uint32_t *image;
+static int width, height;
+
+static void fill(int x, int y, int w, int h, uint32_t color)
+{
+	for (int row = y; row < y + h && row < height; row++)
+		for (int col = x; col < x + w && col < width; col++)
+			if (row >= 0 && col >= 0)
+				image[row * width + col] = color;
+}
+
+static int text_width(const char *s, int scale)
+{
+	int n = strlen(s);
+
+	return n ? (n * 6 - 1) * scale : 0;
+}
+
+/* One line of text, centered across the screen, its top at y */
+static void text(int y, int scale, uint32_t color, const char *s)
+{
+	int x = (width - text_width(s, scale)) / 2;
+
+	for (; *s; s++, x += 6 * scale) {
+		const uint8_t *rows = NULL;
+
+		for (size_t i = 0; i < sizeof(font) / sizeof(font[0]); i++)
+			if (font[i].c == *s)
+				rows = font[i].rows;
+		if (!rows)
+			continue;
+		for (int r = 0; r < 7; r++)
+			for (int c = 0; c < 5; c++)
+				if (rows[r] & (0x10 >> c))
+					fill(x + c * scale, y + r * scale, scale, scale, color);
+	}
+}
+
+struct times {
+	double uboot;   /* U-Boot's start_kernel stamp */
+	double init;    /* when this started, right after init did */
+	double picture; /* both panels lit, or -1 */
+	double ssh;     /* dropbear running, or -1 */
+};
+
+static void seconds(char *out, size_t size, const char *label, double t)
+{
+	if (t < 0)
+		snprintf(out, size, "%s ...", label);
+	else
+		snprintf(out, size, "%s %.2f s", label, t);
+}
+
+static void render(const struct times *t)
+{
+	char line[128], a[48], b[48];
+
+	fill(0, 0, width, height, BACKGROUND);
+	text(240, 18, LOGO, "xylem");
+
+	seconds(a, sizeof(a), "PICTURE", t->picture);
+	seconds(b, sizeof(b), "SSH UP", t->ssh);
+	snprintf(line, sizeof(line), "%s     %s", a, b);
+	text(520, 4, TEXT, line);
+
+	if (t->uboot > 0)
+		snprintf(line, sizeof(line), "U-BOOT %.2f s   KERNEL %.2f s   INIT %.2f s",
+			 t->uboot, t->init - t->uboot,
+			 t->picture > 0 ? t->picture - t->init : 0);
+	else
+		snprintf(line, sizeof(line), "KERNEL AND U-BOOT %.2f s", t->init);
+	text(590, 3, TEXT, line);
+
+	text(650, 2, DIM, "SECONDS FROM U-BOOT START");
+}
+
+static void show(const struct times *t, uint8_t *fb, int stride)
+{
+	render(t);
+	for (int row = 0; row < height; row++)
+		memcpy(fb + (size_t)row * stride, image + (size_t)row * width, (size_t)width * 4);
+}
+
+/* The kernel log time of "xylem: panels on", or -1 if it isn't there yet */
+static double panels_on(int kmsg)
+{
+	char record[1024];
+	ssize_t n;
+
+	while ((n = read(kmsg, record, sizeof(record) - 1)) > 0) {
+		unsigned long long usec;
+
+		record[n] = 0;
+		if (strstr(record, "xylem: panels on") &&
+		    sscanf(record, "%*u,%*u,%llu", &usec) == 1)
+			return usec / 1e6;
+	}
+	return -1;
+}
+
+int main(void)
+{
+	struct times t = { .init = counter_s(), .picture = -1, .ssh = -1 };
+	double offset = counter_s() - kernel_s();   /* kernel log time -> counter */
+	struct fb_var_screeninfo var;
+	struct fb_fix_screeninfo fix;
+	double drawn;
+	uint8_t *fb;
+	int fd, kmsg;
+
+	t.uboot = start_kernel_s();
+
+	fd = open("/dev/fb0", O_RDWR);
+	if (fd < 0 || ioctl(fd, FBIOGET_VSCREENINFO, &var) || ioctl(fd, FBIOGET_FSCREENINFO, &fix) ||
+	    var.bits_per_pixel != 32)
+		return 1;
+	width = var.xres;
+	height = var.yres;
+	fb = mmap(NULL, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	image = malloc((size_t)width * height * 4);
+	if (fb == MAP_FAILED || !image)
+		return 1;
+
+	show(&t, fb, fix.line_length);
+	drawn = counter_s();
+
+	/* init carries on; the rest waits for the boot in the background */
+	if (fork() != 0)
+		return 0;
+	setsid();
+
+	kmsg = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
+	for (double deadline = counter_s() + 15; counter_s() < deadline;) {
+		int changed = 0;
+
+		if (t.picture < 0 && kmsg >= 0) {
+			double on = panels_on(kmsg);
+
+			if (on >= 0) {
+				t.picture = on + offset > drawn ? on + offset : drawn;
+				changed = 1;
+			}
+		}
+		if (t.ssh < 0 && access("/var/run/dropbear.pid", F_OK) == 0) {
+			t.ssh = counter_s();
+			changed = 1;
+		}
+		if (changed)
+			show(&t, fb, fix.line_length);
+		if (t.picture >= 0 && t.ssh >= 0)
+			break;
+		usleep(5000);
+	}
+
+	/* For the record: the same numbers in the kernel log */
+	int log = open("/dev/kmsg", O_WRONLY);
+	if (log >= 0) {
+		dprintf(log, "xylem-splash: from U-Boot start: kernel %.3f s, init %.3f s, picture %.3f s, ssh %.3f s\n",
+			t.uboot, t.init, t.picture, t.ssh);
+		close(log);
+	}
+	return 0;
+}

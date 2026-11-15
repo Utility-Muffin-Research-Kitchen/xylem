@@ -16,6 +16,22 @@
 	chassis-type = "handset";
 	compatible = "anbernic,rg-ds-plus", "rockchip,rk3568";
 
+	/*
+	 * xylem: a RAM log that survives a warm reset (pstore/ramoops), read
+	 * back from /sys/fs/pstore after the next boot. With no fbcon and no
+	 * UART, it is where a panic before SSH ends up. 1 MiB at 768 MiB, clear
+	 * of U-Boot's load addresses and of U-Boot itself at the top of RAM.
+	 */
+	reserved-memory {
+		ramoops@30000000 {
+			compatible = "ramoops";
+			reg = <0x0 0x30000000 0x0 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			ecc-size = <16>;
+		};
+	};
+
 	aliases {
 		mmc0 = &sdhci;
 		mmc1 = &sdmmc0;
@@ -359,6 +375,13 @@
 		iovcc-supply = <&vccio_lcd0>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&lcd0_rst>;
+		/*
+		 * xylem: the driver reads wait= as hex. ROCKNIX wrote wait=255, which
+		 * waited 597 ms; stock waits 255 ms (0xff) after sleep-out and
+		 * display-on. Shortened to what MIPI panels typically need: 120 ms
+		 * after sleep-out (wait=78) and 20 ms after display-on (wait=14).
+		 * Both panels were checked by eye on 2026-11-15.
+		 */
 		panel_description =
 			"G size=87,66 delays=10,10,10,10,20 format=rgb888 lanes=2 flags=0xe03",
 
@@ -398,8 +421,8 @@
 			"I seq=300d",
 			"I seq=100c", "I seq=110c", "I seq=120c", "I seq=130c",
 			"I seq=3000",
-			"I seq=1100 wait=255",
-			"I seq=2900 wait=255";
+			"I seq=1100 wait=78",
+			"I seq=2900 wait=14";
 
 		port {
 			mipi_in_panel0: endpoint {
@@ -439,6 +462,13 @@
 		iovcc-supply = <&vccio_lcd1>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&lcd1_rst>;
+		/*
+		 * xylem: the driver reads wait= as hex. ROCKNIX wrote wait=255, which
+		 * waited 597 ms; stock waits 255 ms (0xff) after sleep-out and
+		 * display-on. Shortened to what MIPI panels typically need: 120 ms
+		 * after sleep-out (wait=78) and 20 ms after display-on (wait=14).
+		 * Both panels were checked by eye on 2026-11-15.
+		 */
 		panel_description =
 			"G size=87,66 delays=10,10,10,10,20 format=rgb888 lanes=2 flags=0xe03",
 
@@ -478,9 +508,9 @@
 			"I seq=300d",
 			"I seq=100c", "I seq=110c", "I seq=120c", "I seq=130c",
 			"I seq=3000",
-			"I seq=1100 wait=255",
+			"I seq=1100 wait=78",
 			"I seq=3603",
-			"I seq=2900 wait=255";
+			"I seq=2900 wait=14";
 
 		port {
 			mipi_in_panel1: endpoint {
