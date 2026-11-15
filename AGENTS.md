@@ -1,0 +1,33 @@
+# xylem Agent Instructions
+
+xylem is Leaf's own Linux distro, for the Anbernic RG DS Plus first and the
+MLP1 later. A Buildroot external tree, built in Docker, that boots from the SD
+card (the device has no eMMC and no SPI flash).
+
+## Working rules
+
+- A UMRK repo. It sits in the workspace with the others (`~/Developer/UMRK/`),
+  and is private until the first release image ships.
+- Eric and Helaas both work here. Changes go through PRs to a protected `main`.
+- Commit and push only when Eric asks, each time.
+- `local/` and `attic/` are git-ignored. `local/` is each person's own space
+  (SSH keys, drafts, scratch, the stock card image); the build reads only
+  `local/authorized_keys` from it. `attic/` holds retired things.
+- Shared plans live in `umrk-workspace/plans/xylem/`, not here. Drafts stay in
+  `local/`.
+
+## plastron is reference only
+
+Eric's TortOS distro
+[plastron](https://github.com/ericreinsmidt/plastron) (`~/Developer/plastron`)
+shows how this work was done before: the Buildroot external tree, the Rockchip
+bootloader packing, the kernel-from-source route, the card layout, the USB-NCM
+link, the updater. Read it for reference. Never write to it, switch its branch,
+or add a worktree of it for xylem.
+
+## The device
+
+Rockchip RK3568 (4x Cortex-A55, Mali-G52), 1 GB RAM. Two 1024x768 MIPI DSI
+panels, one Goodix touch, one analog stick, RTL8821CS Wi-Fi/BT. No eMMC, no SPI
+flash: the card boots the whole chain (DDR init, SPL, U-Boot, OP-TEE, kernel).
+ROCKNIX supports it under `rk3568-anbernic-rg-ds-plus.dts`.

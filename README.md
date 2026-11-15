@@ -1,0 +1,48 @@
+# xylem
+
+A minimal Linux for the Anbernic RG DS Plus, built to boot fast from the SD
+card and run [Leaf](https://github.com/Utility-Muffin-Research-Kitchen/Jawaka).
+The Miniloong Pocket 1 (MLP1) will follow onto the same distro, in place of
+riding on stock LoongOS.
+
+The RG DS Plus has no eMMC and no SPI flash: the card is the whole system, and
+the only boot source. xylem is as little as it takes to boot fast and run
+Leaf's launcher. Xylem is the tissue that carries water up to the leaves.
+
+Working name; private while it's brought up.
+
+## Status
+
+Nothing boots yet. Bring-up has started from a known-good baseline: the stock
+card is imaged and the hardware is probed (a Rockchip RK3568, four Cortex-A55,
+1 GB RAM, two 1024x768 DSI panels, one Goodix touch, Realtek RTL8821CS Wi-Fi).
+It boots straight from the card: DDR init, SPL, U-Boot and OP-TEE all live on
+it, with no flash to fall back to.
+
+## Approach
+
+A Buildroot external tree, built in Docker, laid out like Eric's TortOS distro
+[plastron](https://github.com/ericreinsmidt/plastron): a board directory per
+device, a kernel from kernel.org with ROCKNIX's patches and device tree, a
+bootloader built from source, and a card image from `genimage`. plastron is
+reference only; no xylem work happens in it.
+
+ROCKNIX already supports the RG DS Plus (`rk3568-anbernic-rg-ds-plus.dts`, ALSA
+UCM, input and audio configs), so its kernel patches, config and device tree
+are the starting point.
+
+## Layout
+
+```
+buildroot/              a Buildroot external tree (BR2_EXTERNAL)
+  board/rgdsplus/       the RG DS Plus: kernel config, patches, device tree,
+                        bootloader, card layout, rootfs overlay
+docs/                   bring-up notes and the plan
+local/                  per-person, never pushed (keys, drafts, the stock image)
+```
+
+## License
+
+xylem's own files are free software under the GNU General Public License,
+version 3 or any later version ([LICENSE](LICENSE)). The kernel and U-Boot
+patches, the device trees and the boot loaders keep their own licenses.

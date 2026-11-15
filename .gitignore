@@ -1,0 +1,17 @@
+# Build output, copied out of the Docker volume
+/out/
+# Each person's own space: SSH keys, drafts, notes, scratch, and the stock
+# card image. Never pushed.
+/local/
+# Retired things kept for reference, out of the repository
+/attic/
+# Buildroot's downloads and build tree, if ever kept in-tree
+/buildroot/dl/
+/buildroot/output/
+# Finder
+.DS_Store
+
+# These are ignored in Eric's global git config; this repo tracks them, like
+# the other UMRK repos, so Helaas gets the shared instructions.
+!AGENTS.md
+!CLAUDE.md
