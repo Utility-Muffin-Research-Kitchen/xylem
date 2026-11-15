@@ -48,8 +48,18 @@ rebuilds what changed.
 
 - The two DSI panels (ROCKNIX's `rocknix,generic-dsi` driver), a splash, and
   the compositor.
-- Panfrost, audio, Wi-Fi/BT, battery, buttons and the stick, suspend-to-RAM.
+- Panfrost, audio, Wi-Fi/BT, battery, buttons and the stick.
 - Leaf on top.
+
+## Power model (open decision)
+
+Leaning the TortOS way: full power-off and a fast cold boot, no suspend. That's
+how plastron runs the Pixel 2 and Brick: `powerkey` calls `poweroff`, and
+`CONFIG_SUSPEND` is compiled out. If the cold boot is fast enough, sleep earns
+nothing. The alternative is suspend-to-RAM for instant wake, which the lid
+sensor would use but which needs the kernel, PMIC and launcher to cooperate.
+To settle with Helaas; tracked in the shared decisions doc. Night one is
+full power-off either way.
 
 ## Notes
 

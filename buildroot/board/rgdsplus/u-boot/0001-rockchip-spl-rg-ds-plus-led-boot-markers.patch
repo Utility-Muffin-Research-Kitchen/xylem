@@ -1,0 +1,49 @@
+rockchip: spl: RG DS Plus LED boot markers
+
+Bring-up aid while there's no serial console: the board's LEDs show how far
+SPL got. Bottom LED (amber, GPIO0_C5) on at SPL entry; top LED red (GPIO3_B6)
+on just before SPL jumps on to BL31 and U-Boot. U-Boot's preboot and boot.scr
+carry the later markers. Raw register writes, so they work before any driver.
+
+--- a/arch/arm/mach-rockchip/spl.c
++++ b/arch/arm/mach-rockchip/spl.c
+@@ -88,10 +88,31 @@ __weak int arch_cpu_init(void)
+ 	return 0;
+ }
+
++/* GPIO v2 registers take a write mask in the upper 16 bits */
++#define XYLEM_PMUGRF_GPIO0C_IOMUX_H	0xfdc20014
++#define XYLEM_GPIO0			0xfdd60000
++#define XYLEM_GRF_GPIO3B_IOMUX_H	0xfdc6004c
++#define XYLEM_GPIO3			0xfe760000
++
++static void xylem_led_bottom_on(void)
++{
++	writel(0x00ff0000, XYLEM_PMUGRF_GPIO0C_IOMUX_H);	/* C4, C5 to GPIO */
++	writel(0x00300030, XYLEM_GPIO0 + 0x0c);		/* C4, C5 outputs */
++	writel(0x00300020, XYLEM_GPIO0 + 0x04);		/* C5 high, C4 low */
++}
++
++static void xylem_led_top_red_on(void)
++{
++	writel(0x0f000000, XYLEM_GRF_GPIO3B_IOMUX_H);	/* B6 to GPIO */
++	writel(0x40004000, XYLEM_GPIO3 + 0x08);		/* B6 output */
++	writel(0x40004000, XYLEM_GPIO3 + 0x00);		/* B6 high */
++}
++
+ void board_init_f(ulong dummy)
+ {
+ 	int ret;
+
++	xylem_led_bottom_on();
+ 	board_early_init_f();
+
+ 	ret = spl_early_init();
+@@ -130,6 +151,7 @@ void board_init_f(ulong dummy)
+
+ void spl_board_prepare_for_boot(void)
+ {
++	xylem_led_top_red_on();
+ 	if (!IS_ENABLED(CONFIG_ARM64) || CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
+ 		return;
+

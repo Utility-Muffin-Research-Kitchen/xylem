@@ -1,0 +1,3 @@
+# xylem has no custom Buildroot packages yet. Night one uses Buildroot's
+# own busybox, dropbear and util-linux, plus a USB-gadget init script in the
+# board overlay. Packages (splash, display, audio) come as they are needed.

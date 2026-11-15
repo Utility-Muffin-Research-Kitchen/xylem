@@ -1,0 +1,16 @@
+# xylem's inittab, in place of Buildroot's default. Minimal night-one bring-up:
+# mount the basics, run rcS (which brings up the USB-cable network and dropbear),
+# and offer a shell on the debug UART for when it's wired. No getty on a screen:
+# the panels need a driver that isn't built yet.
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm
+::sysinit:/bin/mount -a
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+
+# A shell on the debug UART (1.5 Mbaud), for when it's reachable
+ttyS2::respawn:/sbin/getty -L ttyS2 1500000 vt100
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r

@@ -4,6 +4,14 @@ xylem is Leaf's own Linux distro, for the Anbernic RG DS Plus first and the
 MLP1 later. A Buildroot external tree, built in Docker, that boots from the SD
 card (the device has no eMMC and no SPI flash).
 
+## The one rule above the rest: speed first
+
+xylem exists to come up fast. Keep it minimal. Every choice, every package,
+every line in the kernel config and the boot path is weighed against boot time
+first. When in doubt, leave it out: the smallest thing that boots and runs Leaf
+wins over the more capable thing that costs milliseconds at boot. This is the
+driving force of all xylem work.
+
 ## Working rules
 
 - A UMRK repo. It sits in the workspace with the others (`~/Developer/UMRK/`),
