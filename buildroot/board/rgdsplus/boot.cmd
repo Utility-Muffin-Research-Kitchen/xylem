@@ -46,8 +46,24 @@ setenv try 0
 if test -e ${devtype} ${devnum}:${distro_bootpart} /Image.try && test ! -e ${devtype} ${devnum}:${distro_bootpart} /tried; then setenv try 1; fi
 if test ${try} = 1; then fatwrite ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} /tried 1; setenv kernel /Image.try; fi
 if test ${try} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try.dtb; then setenv dtb /try.dtb; fi
+# The CPU at full PLL speed for the rest of U-Boot, which unpacks the kernel.
+# U-Boot sets the CPU PLL to 816 MHz but leaves the core divider at 2, so the
+# CPU ran at 408 MHz (read back with the registers below). 816 MHz needs
+# 850 mV by the RK3568's operating points, the same as 408, and vdd_cpu is at
+# 850 mV here, so the divider goes to 1: CRU_CLKSEL_CON02 SCLK_CORE_SRC_DIV,
+# bits 4:0, write-masked.
+mw.l 0xfdd20108 0x001f0000
+#
+# Development: the CPU PLL (APLL_CON0/1), the CRU mode register and the CPU
+# clock select/divider registers, on the kernel command line as xylem.apll=,
+# to see what clock U-Boot runs the CPU at
+setexpr.l apll0 *0xfdd20000
+setexpr.l apll1 *0xfdd20004
+setexpr.l crumode *0xfdd200c0
+setexpr.l clksel0 *0xfdd20100
+setexpr.l clksel2 *0xfdd20108
 setenv kloaded 0
 if load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${kernel}; then setenv kloaded 1; fi
 setenv kload ${load_ms}
-setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=0 xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload}"
+setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=0 xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.apll=${apll0},${apll1},${crumode},${clksel0},${clksel2}"
 test ${kloaded} = 1 && load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb} && mw.l 0xfdd60004 0x00300000 && booti ${kernel_addr_r} - ${fdt_addr_r}

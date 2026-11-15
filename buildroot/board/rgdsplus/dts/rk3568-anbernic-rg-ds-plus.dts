@@ -302,7 +302,14 @@
 		regulator-name = "vcc3v3_sd";
 		regulator-min-microvolt = <3300000>;
 		regulator-max-microvolt = <3300000>;
-		vin-supply = <&vccio_sd>;
+		/*
+		 * xylem: no vin-supply = <&vccio_sd> (ROCKNIX's). It only made this
+		 * regulator wait for the PMIC's, and a probe that waits is retried
+		 * at late_initcall, after every built-in driver: the boot card's
+		 * controller couldn't start until 0.66 s into the kernel. It can't
+		 * be the card's real supply either: vccio_sd drops to 1.8 V for UHS
+		 * while the card keeps working.
+		 */
 	};
 
 	vcc3v3_sd1: regulator-vcc3v3-sd1 {
@@ -550,6 +557,12 @@
 };
 
 &i2c0 {
+	/*
+	 * xylem: fast mode. At the default 100 kHz, registering the RK817's
+	 * regulators took 0.14 s of the boot; the RK817 and the SYR827 CPU
+	 * regulator here both support 400 kHz.
+	 */
+	clock-frequency = <400000>;
 	status = "okay";
 
 	rk817: pmic@20 {
@@ -1054,6 +1067,11 @@
 };
 
 &sdmmc0 {
+	/*
+	 * xylem: tune SDR104 in 4 degree steps instead of the driver's 1
+	 * degree default: 135 ms of the boot went on 360 tuning attempts
+	 */
+	rockchip,desired-num-phases = <90>;
 	bus-width = <4>;
 	cap-sd-highspeed;
 	cd-gpios = <&gpio0 RK_PA4 GPIO_ACTIVE_LOW>;

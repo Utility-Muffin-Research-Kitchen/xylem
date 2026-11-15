@@ -1,0 +1,21 @@
+From: xylem
+Subject: [PATCH] lib: build LZ4 for speed, with builtins
+
+U-Boot builds with -Os and -fno-builtin, and LZ4's inner loop copies in
+fixed 8- and 16-byte chunks with memcpy: without builtins each one is a
+real function call. On the RG DS Plus, unpacking the 14 MB kernel took
+387 ms (37 MB/s), more than reading it uncompressed saved. Built with -O2
+and builtins, those copies are plain loads and stores. Only the LZ4 code
+changes.
+---
+--- a/lib/Makefile
++++ b/lib/Makefile
+@@ -89,6 +89,8 @@
+ obj-$(CONFIG_$(PHASE_)LZO) += lzo/
+ obj-$(CONFIG_$(PHASE_)LZMA) += lzma/
+ obj-$(CONFIG_$(PHASE_)LZ4) += lz4_wrapper.o
++# xylem: LZ4 unpacks the kernel; speed over size, and inline memcpy
++CFLAGS_lz4_wrapper.o += -O2 -fbuiltin
+
+ obj-$(CONFIG_$(PHASE_)LIB_RATIONAL) += rational.o
+

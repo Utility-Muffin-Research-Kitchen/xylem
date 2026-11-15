@@ -220,8 +220,63 @@ Its first readout showed two things, both fixed:
 | **picture on both panels** | **3.42 s** | **2.37 s** |
 | **SSH up** | **2.78 s** | **2.46 s** |
 
-Next on the kernel side: the SD card isn't detected until about 0.9 s into
-the kernel, and the root mount waits for it.
+**The boot card, earlier.** The SD controller couldn't probe until 0.67 s
+into the kernel: its supply, `vcc3v3_sd`, named the PMIC's `vccio_sd` as
+`vin-supply`, so its probe had to wait, and Linux only retries waiting probes
+at late_initcall, after every built-in driver. Without that `vin-supply` (it
+can't be the card's real supply: `vccio_sd` drops to 1.8 V for UHS), with I2C0
+at 400 kHz (the PMIC's regulators registered in 0.06 s instead of 0.14), and a
+second kernel trim (Btrfs, XFS, the X.509 keyring, IPsec, tunnels, VLANs,
+traffic classifiers; 14.2 MB, read in 591 ms), the controller probes at
+0.47 s and init starts at 0.71 s instead of 0.93. Fewer SDR104 tuning phases
+(`rockchip,desired-num-phases`) changed nothing: tuning still takes about
+128 ms.
+
+| From U-Boot's start | before | after |
+|---|---|---|
+| init | 2.37 s | 2.08 s |
+| picture | 2.37 s | 2.20 s |
+| SSH up | 2.46 s | 2.17 s |
+
+**The panels are the picture's limit again**, about 0.3 s each, strictly one
+after the other inside one mode-set (measured with log lines in the panel
+driver's prepare, 2026-11-15): about 50 ms of DSI and display setup before
+each, 50 ms of supplies, reset and fixed delays, 156 ms for the init sequence
+(its 120 ms and 20 ms waits, and 16 ms of commands), and about 50 ms more per
+panel in the commit. In parallel they would be lit before init starts.
+
+The CPU runs at 1.99 GHz from the moment Linux's cpufreq driver takes over
+(performance governor). Before that, it ran at 408 MHz: U-Boot sets the CPU
+PLL to 816 MHz but leaves the core divider at 2 (read back by boot.cmd with
+setexpr, passed on the command line as `xylem.apll=`). 816 MHz needs 850 mV
+by the RK3568's operating points, the same as 408 and what vdd_cpu is at, so
+boot.cmd sets the divider to 1. Init came about 0.05 s sooner.
+
+**An LZ4-compressed kernel** (`post-image.sh` makes it; it goes on the card
+as `/Image`, and booti recognizes LZ4 itself) reads in 301 ms instead of
+590 ms, but U-Boot unpacks it at only about 60 MB/s, at 408 MHz and at
+816 MHz alike, even built with `-O2 -fbuiltin` (`u-boot/0008`; it was 37 MB/s
+before that). The copy right after it runs at 1.5 GB/s, so caches and memory
+are fine; the cause is still open. As it stands it's within the boot-to-boot
+spread of the plain kernel (`u-boot/0007` has bootstage marks around it).
+
+| From U-Boot's start, plain kernel, CPU at 816 MHz | |
+|---|---|
+| kernel starts | about 1.19 s |
+| init | about 2.01 s |
+| SSH up | about 2.10 s |
+| picture | about 2.11 s |
+
+## Open: the USB link after a warm reboot (2026-11-15)
+
+After a warm reboot, about one boot in five (more in some runs), the USB
+gadget never reaches the computer until the cable is replugged. Logged on the
+unit: the controller runs with its pull-up on (DCTL run/stop set) but stays
+"not attached" with the link in Suspend. A soft disconnect and reconnect
+fixed it sometimes; restarting the dwc3 driver always did. Most likely the
+USB 2 PHY keeps its state across the warm reset. Next: reset the OTG
+controller and its PHY early in the boot (U-Boot's preboot, beside the card
+power cycle, or Linux). Cold power-on hasn't shown it.
 
 ## The power button (2026-11-15)
 
