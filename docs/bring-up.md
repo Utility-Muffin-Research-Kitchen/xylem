@@ -267,6 +267,86 @@ spread of the plain kernel (`u-boot/0007` has bootstage marks around it).
 | SSH up | about 2.10 s |
 | picture | about 2.11 s |
 
+## SDR104 in U-Boot (2026-11-16)
+
+U-Boot read the kernel at SD high speed, 50 MHz at 3.3 V; Linux runs the same
+card at SDR104, 150 MHz at 1.8 V. U-Boot's dw_mmc driver had no UHS at all,
+so `u-boot/0009-rockchip-dw-mmc-uhs-sdr104.patch` adds it after Linux's
+dw_mmc and dw_mmc-rockchip:
+
+- **The switch to 1.8 V.** CMD11 goes out with the controller's VOLT_SWITCH
+  bit and the low-power clock stop off, the clock really stops while the
+  supply changes (the driver ignored that request), and UHS_REG gets its
+  1.8 V bit. The supply is the PMIC's LDO5 (`vccio_sd`), which the EVB
+  device tree U-Boot runs on already names, and the pins' IO domain (vccio3,
+  in the PMU GRF) follows it. The supply used to be switched off and on at
+  every bus change; now it's set only when the voltage changes.
+- **Tuning.** The sampling phase is the CRU's `SDMMC0_CON1`, the register
+  Linux's clock driver writes. 36 phases, skipping past bad ones, the middle
+  of the longest good run, with the data timeout cut to about 1 ms while
+  tuning. A failed DMA read used to wait a second for the DMA and then
+  report success; it now stops at once and reports the error.
+- The drive phase is 180 degrees in SDR104, as in Linux.
+
+Linux finds the card already at 1.8 V (no power cycle between U-Boot and the
+kernel) and takes it as it is (`mmc_sd_card_using_v18`): SDR104 again,
+tuned to 204 degrees where U-Boot picked 210. The tuning window and time go on
+the command line as `xylem.tune=` (development): `5-0/36@210,3992` is phases
+5 round to 0 good out of 36, 210 degrees, in 4 ms.
+
+| From U-Boot's start | before | SDR104 |
+|---|---|---|
+| kernel load | 589 ms | 201 ms |
+| kernel starts | 1.16 s | 0.76 s |
+| init | 2.01 s | 1.57 s |
+| SSH up | 2.10 s | 1.67 s |
+| picture | 2.11 s | 1.70 s |
+
+20 warm reboots in a row, all back (`local/xsoak 20`): SDR104 every time,
+kernel load 201 to 202 ms, the kernel starting at 0.71 to 0.75 s. And the USB
+link came up by itself on all 20, where the day before about one warm reboot
+in five lost it (by chance that's about one run in a hundred). Not proven
+related; a guess is the card's IO supply, which U-Boot had switched off and
+on at every bus change and no longer does.
+
+With reads this fast the LZ4 kernel loses (about 0.1 s to read, but about
+0.24 s to unpack at U-Boot's 60 MB/s), so fresh cards carry the plain kernel
+again; post-image.sh still makes `Image.lz4` for when U-Boot's LZ4 is fixed.
+
+## Root mounted 0.12 s sooner (2026-11-16)
+
+Linux's own tuning of the card took 129 ms where U-Boot's takes 4 ms. Timed
+phase by phase (a development log in the build tree): 82 phases tried, one
+of them 126 ms, the other 81 in 3 ms between them. That phase got a CRC
+error on the command's response, after which dw_mmc lets the data phase
+finish rather than send a stop mid-tuning (that confuses the controller,
+says its comment), and with no data coming it waits out the data timeout:
+150 ms asked, about 112 ms after TMOUT's 24-bit cap at 150 MHz. Hence fewer
+phases changing nothing. `patches/linux/0003` caps the data timeout at 1 ms
+while tuning, as U-Boot does, through dw_mmc-rockchip's `set_data_timeout`
+hook: tuning takes 16 ms.
+
+That alone didn't move the root mount: the card's partitions were there at
+0.53 s and root still mounted at 0.66. Linux mounts root only when every
+probe is done, and the Wi-Fi's SDIO controller powers its card up inside its
+probe, with the power sequence's `post-power-on-delay-ms = <200>`.
+`patches/linux/0004` gives dw_mmc hosts with a power sequence
+`MMC_CAP2_NO_PRESCAN_POWERUP`, so the rescan work powers the card up, same
+sequence and delay, while the boot goes on. The Wi-Fi chip (RTL8821CS,
+SDIO 024c:c821) still enumerates, at 0.70 s.
+
+| From U-Boot's start | before | after |
+|---|---|---|
+| root mounted (kernel time) | 0.663 s | 0.543 s |
+| init | 1.57 s | 1.42 s |
+| SSH up | 1.67 s | 1.52 s |
+| picture | 1.70 s | 1.67 s |
+
+20 warm reboots in a row, all back: init 0.54 to 0.56 s after the kernel
+starts, and the USB link up by itself every time.
+
+The picture is the panels' again: about 0.3 s each, one after the other.
+
 ## Open: the USB link after a warm reboot (2026-11-15)
 
 After a warm reboot, about one boot in five (more in some runs), the USB
@@ -277,6 +357,9 @@ fixed it sometimes; restarting the dwc3 driver always did. Most likely the
 USB 2 PHY keeps its state across the warm reset. Next: reset the OTG
 controller and its PHY early in the boot (U-Boot's preboot, beside the card
 power cycle, or Linux). Cold power-on hasn't shown it.
+
+2026-11-16: not seen in 40 warm reboots (two soaks of 20) since U-Boot's SD
+driver changed for SDR104 (above). Watching before calling it gone.
 
 ## The power button (2026-11-15)
 

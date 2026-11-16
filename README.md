@@ -13,11 +13,15 @@ Working name; private while it's brought up.
 
 ## Status
 
-Nothing boots yet. Bring-up has started from a known-good baseline: the stock
-card is imaged and the hardware is probed (a Rockchip RK3568, four Cortex-A55,
-1 GB RAM, two 1024x768 DSI panels, one Goodix touch, Realtek RTL8821CS Wi-Fi).
-It boots straight from the card: DDR init, SPL, U-Boot and OP-TEE all live on
-it, with no flash to fall back to.
+It boots. On the RG DS Plus, xylem comes up to a shell over the USB cable and
+shows its boot screen on both panels: from the bootloader's start, SSH is up
+in about 1.5 s and the picture in about 1.7 s. No Wi-Fi, audio or Leaf yet. `docs/setup.md` gets a
+unit running it; `docs/bring-up.md` has how it got here, with measurements,
+and what's open.
+
+The hardware: a Rockchip RK3568 (four Cortex-A55), 1 GB RAM, two 1024x768 DSI
+panels, one Goodix touch, Realtek RTL8821CS Wi-Fi. It boots straight from the
+card, DDR init and all, with no flash to fall back to.
 
 ## Approach
 

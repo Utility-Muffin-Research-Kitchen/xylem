@@ -1,0 +1,124 @@
+# Setting up an RG DS Plus for xylem
+
+From a new unit to a shell on xylem, for whoever joins the work. Written
+2026-11-15, after the first unit booted; see `bring-up.md` for how it got
+here and what's still open.
+
+## What you need
+
+- The RG DS Plus, and its stock SD card.
+- A second microSD card for xylem. The image is about 320 MB, so any size
+  works (Eric's is 128 GB).
+- A USB-C cable that carries data (some only charge), and a card reader.
+- A Mac or a Linux machine with Docker (Docker Desktop on a Mac). Everything
+  builds in a container; nothing else to install.
+- Access to the private repository, Utility-Muffin-Research-Kitchen/xylem.
+
+## 1. Keep the stock card
+
+The RG DS Plus has no internal storage: the card is the whole system, and the
+stock card is the only copy of stock. Image it before anything else, and boot
+xylem from a different card.
+
+On a Mac, with the stock card in the reader:
+
+```sh
+diskutil list external physical     # find the card, say /dev/disk4
+diskutil unmountDisk /dev/disk4
+sudo dd if=/dev/rdisk4 of=rg-ds-plus-stock.img bs=4m status=progress
+```
+
+Keep the image under `local/` in the repository (it's ignored by git) or
+anywhere else safe. Writing it back to a card later restores stock.
+
+## 2. Get the repository and add your SSH key
+
+```sh
+git clone git@github.com:Utility-Muffin-Research-Kitchen/xylem.git ~/Developer/UMRK/xylem
+cd ~/Developer/UMRK/xylem
+mkdir -p local
+cp ~/.ssh/id_ed25519.pub local/authorized_keys
+```
+
+`local/authorized_keys` is how you log in: the build installs it for root,
+who has no password. Without it the image boots, but nobody can log in. It
+never goes into git.
+
+## 3. Build the card image
+
+```sh
+make
+```
+
+The first build takes a while: it builds the cross-compiler first. After that
+`make` only rebuilds what changed. The result is `out/sdcard.img`. Logs go to
+the terminal; `make shell` gives you a shell in the build container.
+
+The bootloader is already in the repository
+(`buildroot/board/rgdsplus/bootloader/`), so `make` uses it as is.
+`make bootloader` rebuilds it from source (U-Boot plus Rockchip's DDR init,
+SPL and BL31 from rkbin, all pinned).
+
+## 4. Write the card
+
+Find the card again every time: disk numbers change.
+
+```sh
+diskutil list external physical     # the xylem card, say /dev/disk4
+diskutil unmountDisk /dev/disk4
+sudo dd if=out/sdcard.img of=/dev/rdisk4 bs=4m status=progress
+diskutil eject /dev/disk4
+```
+
+On Linux, the same with `/dev/sdX` (check with `lsblk` first).
+
+## 5. Boot it
+
+- **The card** goes in the slot the stock card came in. The unit has two SD
+  slots; the boot slot is the one wired to `sdmmc0`, which stock boots from.
+- **The cable** goes in the port marked **DC/USB**, not the one marked OTG.
+  DC/USB is the one that talks to a computer; the OTG port is host-only.
+- **Power on** by holding the power button for half a second. After the first
+  boot a quick tap is enough: xylem sets the power chip to switch on after
+  100 ms instead of 500, and the setting stays while the battery is connected.
+  Hold it for about 6 s to force it off.
+
+Both screens show the xylem boot screen, with how long the boot took: the
+picture (about 1.7 s from the bootloader's start) and SSH up (about 1.5 s).
+
+## 6. Log in
+
+The unit shows up on the computer as a USB network adapter and hands out an
+address by DHCP.
+
+```sh
+ssh root@10.60.0.1
+```
+
+The unit is 10.60.0.1; the computer gets 10.60.0.2. If it doesn't answer
+after a reboot, unplug the cable and plug it back in: see known issues.
+
+`reboot` and `poweroff` work over SSH.
+
+## Known issues
+
+- **After a warm reboot, the USB link sometimes doesn't come up** (about one
+  boot in five): the screen shows the boot finished, but the computer never
+  sees the unit. Unplugging and replugging the cable brings it back. Being
+  worked on; `bring-up.md` has what's known.
+- **Night one is boot to shell and the screens.** No Wi-Fi, Bluetooth, audio
+  out, GPU acceleration or Leaf yet.
+- **Bring-up leftovers:** the LEDs still change color through the boot (they
+  were the only way to see how far a boot got before there was SSH), and a
+  kernel panic hangs instead of rebooting. Both are coming out.
+
+## If something goes wrong
+
+- **A kernel panic** before SSH comes up: press reset, log in, and read
+  `/sys/fs/pstore/console-ramoops-0`. It holds the previous boot's kernel
+  log, the panic included.
+- **No card, or a card that doesn't boot:** with the cable in DC/USB and no
+  card in, a reset puts the chip in Rockchip's maskrom mode, which shows up on
+  the computer as USB device `2207:350a`. Useful for low-level debugging, not
+  needed day to day.
+- **Back to stock:** write the image from step 1 back to a card with `dd`.
