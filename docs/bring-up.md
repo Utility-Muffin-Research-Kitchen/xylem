@@ -796,7 +796,76 @@ ROM and the DDR init, not ours), and the ACMD41 retry and 400 kHz
 identification commands in each card init (a few ms). Bigger: the SPL
 loading the kernel itself, without U-Boot proper (about 0.1 s of U-Boot's
 start-up and its second card init), at the cost of boot.scr and its safety
-nets.
+nets. That one is planned for release time, with U-Boot kept as the
+fallback path: umrk-workspace's plans/xylem/fast-boot-path.md.
+
+## The kernel: init 0.68 to 0.56 s (2026-11-17)
+
+`initcall_debug`, then development marks through the display's first
+mode-set, the root mount's waits and Linux's SD card init
+(`local/dev-patches/linux-*-marks.patch`), found the time going to work done
+one thing after another, to fixed sleeps, and to waits for things that had
+already happened. In order, each measured over 5 to 10 clean warm reboots
+(`local/xbench`, from U-Boot's start):
+
+| | init | picture | SSH |
+|---|---|---|---|
+| before | 678 ms | 688 ms | 805 ms |
+| every driver probes in the background | 632 | 642 | 760 |
+| SD card's power-up waits and ACMD41 poll; no regulator debug | 624 | 634 | 756 |
+| DSI host polls every 10 us | 604 | 614 | 733 |
+| no two-frame wait before the panels' init | 601 | 611 | 729 |
+| Goodix sets up after its probe returns | 584 | 594 | 713 |
+| a 1 ms tick | 581 | 591 | 714 |
+| no SDIO/eMMC tries; 1.8 V fixup and tuning timer | 558 | 569 | 688 |
+
+A cold boot after all of it: init 0.557 s, picture 0.567 s, SSH 0.683 s.
+With about 0.46 s from the press to U-Boot (the last cold video), that's
+about 1.03 s from the press to the picture, to be checked on video.
+
+- **`driver_async_probe=*`** (boot.cmd): every driver that allows it probes
+  in the background, on all four cores. The I2C buses (the PMIC alone 55 ms,
+  regulator by regulator) held up the SD card's driver, which comes after
+  them in link order, and the sound card took 9 ms of the late probes. It
+  started with Goodix alone.
+- **The SD card in Linux** went from 70 ms at 375 kHz plus 16 ms of tuning
+  to 25 ms plus 4. The card has power from before the boot ROM to after
+  Linux, so its two 10 ms post-power-on waits are 1 ms (DTS). ACMD41 is
+  polled from 1 ms, not 10: the card is busy at the first and ready at the
+  second (`patches/linux/0010`). `no-sdio; no-mmc;` stop the rescan trying
+  SDIO and eMMC commands on an SD slot first (DTS). The card is always found
+  at 1.8 V from U-Boot, and Linux's fixup for that held the clock off 10 ms
+  around a switch only the host makes: 1 ms (`0014`). And a tuning phase
+  that gets no data waits out dw_mmc's software timer, the hardware timeout
+  plus 10 ms of spare: 1 ms of spare while tuning (`0015`). Tuning in 36
+  steps, not 90 (DTS), and a 100 us data timeout while tuning (`0003`).
+- **The display.** The DSI host polled its command status every 1 ms
+  (`readl_poll_timeout`, a 250 to 1000 us sleep after the first look), and
+  each of a panel's ~50 init commands takes tens of microseconds: every
+  10 us (`0011`). It also waited two frames after enabling the D-PHY, before
+  the panels' init, while not in video mode, so no frames came: 39 ms of the
+  first picture (`0012`, both screens checked by eye). The readout times
+  the drawing, not the screens: as the rest got faster the panels came on
+  after init, up to 27 ms, before these two.
+- **Goodix** (`0013`): the kernel waits for every probe, asynchronous ones
+  too, before it mounts root, and the touch controller's reset sequence
+  sleeps 70 ms or more. Probe now takes the GPIOs and supplies and returns;
+  the reset and setup run on a work item. Touch registers a little after
+  init starts.
+- **A 1 ms tick** (`CONFIG_HZ_1000`, was 250): `msleep()` rounds up to whole
+  ticks, plus one, so `msleep(5)` slept 8 to 12 ms. That was the root
+  device poll (12 ms between the partitions and the mount), the panels'
+  init waits and their power-up delays.
+- **No regulator debug, no dynamic debug**: 112 debug lines at every boot.
+
+Found on the way:
+
+- **`sysrq b` makes ext4 replay its journal** at the next boot (40 to 60 ms),
+  since root wasn't unmounted. `reboot` (and `local/xbench`) unmounts first,
+  as a power-off does; the root mount is about 13 ms then.
+- **Tried and left:** `noblock_validity,noinit_itable,no_prefetch_block_bitmaps`
+  on the root mount (15 to 18 ms, no better).
+- A cold boot's root mount took 22 ms, against about 13 warm: open.
 
 ## Open: the USB link after a warm reboot (2026-11-15)
 
@@ -835,6 +904,15 @@ could also turn it on, in a bag say; that's the trade.
   or `good`). Tested with a script U-Boot's shell can't parse.
 - **Keep boot.cmd's commands plain:** one-line ifs, no nesting, no apostrophe
   or pipe outside comments. Each of those, once, stopped the boot.
+- **Not covered: a script that boots a kernel that can't get going.** On
+  2026-11-17 a test script passed `rootflags=noatime` (a VFS flag, which ext4
+  refuses as a mount option): root didn't mount, the kernel panicked,
+  `panic=1` rebooted, and U-Boot ran the same script again, a boot loop. The
+  power button only rebooted it. The card came out and the Mac's reader
+  fixed `boot.scr` (the FAT partition mounts without sudo). To do: on a
+  panic, Linux leaves a flag in a PMU GRF register that survives the reset,
+  and U-Boot boots `boot.good.scr` when it finds it. Meanwhile, put a test
+  command line in a test kernel's own script, not in `boot.scr`.
 
 ## Then
 

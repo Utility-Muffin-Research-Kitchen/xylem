@@ -1096,10 +1096,20 @@
 
 &sdmmc0 {
 	/*
-	 * xylem: tune SDR104 in 4 degree steps instead of the driver's 1
-	 * degree default: 135 ms of the boot went on 360 tuning attempts
+	 * xylem: tune SDR104 in 10 degree steps instead of the driver's 1
+	 * degree default: 135 ms of the boot went on 360 tuning attempts, and
+	 * 16 ms still on 90 (U-Boot tunes in 36 steps). The card has power
+	 * from before the boot ROM to after Linux (vcc3v3_sd is always on), so
+	 * no 10 ms waits after "power-up" (the default, twice): 1 ms.
 	 */
-	rockchip,desired-num-phases = <90>;
+	rockchip,desired-num-phases = <36>;
+	post-power-on-delay-ms = <1>;
+	/*
+	 * xylem: an SD card slot. Without these, Linux's rescan tries SDIO
+	 * and eMMC commands on the card before SD, and the root mount waits.
+	 */
+	no-sdio;
+	no-mmc;
 	bus-width = <4>;
 	cap-sd-highspeed;
 	cd-gpios = <&gpio0 RK_PA4 GPIO_ACTIVE_LOW>;

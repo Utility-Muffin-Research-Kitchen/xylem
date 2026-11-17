@@ -19,7 +19,7 @@ hook; other requests get the generic timeout as before.
  };
  
  /*
-@@ -290,6 +291,46 @@
+@@ -290,6 +291,47 @@
  	}
  }
  
@@ -30,10 +30,11 @@ hook; other requests get the generic timeout as before.
 + * timeout: tuning asks for 150 ms, which the 24-bit TMOUT field caps at about
 + * 112 ms at 150 MHz. On the RG DS Plus one such phase was 126 ms of a 129 ms
 + * tuning; the other 81 phases took 3 ms between them. A tuning block arrives
-+ * within microseconds, so 1 ms is ample (U-Boot tunes the same card with it).
++ * within microseconds: 100 us is ample (at 1 ms, the 15 or so phases that
++ * fail still took 15 ms between them).
 + * Everything else keeps the generic timeout, computed as dw_mmc.c does.
 + */
-+#define DW_MCI_RK_TUNING_TIMEOUT_NS	(1 * NSEC_PER_MSEC)
++#define DW_MCI_RK_TUNING_TIMEOUT_NS	(100 * NSEC_PER_USEC)
 +
 +static void dw_mci_rk3288_set_data_timeout(struct dw_mci *host,
 +					   unsigned int timeout_ns)
@@ -66,7 +67,7 @@ hook; other requests get the generic timeout as before.
  #define TUNING_ITERATION_TO_PHASE(i, num_phases) \
  		(DIV_ROUND_UP((i) * 360, num_phases))
  
-@@ -321,6 +362,7 @@
+@@ -321,6 +363,7 @@
  		return -ENOMEM;
  
  	/* Try each phase and extract good ranges */
@@ -74,7 +75,7 @@ hook; other requests get the generic timeout as before.
  	for (i = 0; i < priv->num_phases; ) {
  		rockchip_mmc_set_phase(host, true,
  				       TUNING_ITERATION_TO_PHASE(
-@@ -357,6 +399,7 @@
+@@ -357,6 +400,7 @@
  
  		prev_v = v;
  	}
@@ -82,7 +83,7 @@ hook; other requests get the generic timeout as before.
  
  	if (range_count == 0) {
  		dev_warn(host->dev, "All phases bad!");
-@@ -537,6 +580,7 @@
+@@ -537,6 +581,7 @@
  	.common_caps		= MMC_CAP_CMD23,
  	.set_ios		= dw_mci_rk3288_set_ios,
  	.execute_tuning		= dw_mci_rk3288_execute_tuning,
@@ -90,7 +91,7 @@ hook; other requests get the generic timeout as before.
  	.parse_dt		= dw_mci_rk3288_parse_dt,
  	.init			= dw_mci_rockchip_init,
  };
-@@ -545,6 +589,7 @@
+@@ -545,6 +590,7 @@
  	.common_caps		= MMC_CAP_CMD23,
  	.set_ios		= dw_mci_rk3288_set_ios,
  	.execute_tuning		= dw_mci_rk3288_execute_tuning,
