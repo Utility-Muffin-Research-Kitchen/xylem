@@ -14,6 +14,12 @@
 ::sysinit:/bin/mount -a
 ::sysinit:/bin/hostname -F /etc/hostname
 ::sysinit:/etc/init.d/rcS
+# The kernel mounts root read-only (ro in boot.cmd): a read-write mount writes
+# the superblock and waits for the card, 2 to 7 ms ahead of init. Nothing
+# before here writes to root (dropbear's host key is there already; /var/run,
+# /var/log and /tmp are tmpfs), so it goes read-write now, after rcS, as
+# "once" entries start without init waiting on them.
+::once:/bin/mount -o remount,rw /
 
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r

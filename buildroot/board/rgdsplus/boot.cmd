@@ -26,10 +26,22 @@
 #
 # Development: xmark (u-boot/0010) adds bootstage marks between the steps,
 # read back from Linux in /proc/device-tree/bootstage
+#
+# The boot flag: a word of RAM at 0x30040000 (reserved in the device tree,
+# beside ramoops, so it survives a reset). This script writes a mark there
+# just before it starts the kernel, and Linux clears it once the boot is
+# through (/etc/init.d/S99bootdone). If the mark is still there, the last boot
+# never got that far (a panic, a hang, a bad command line), so this script
+# clears it and leaves the boot to /boot.good.scr, which U-Boot runs next. The
+# command line then says xylem.last=unfinished. armed: the mark was set by
+# this same U-Boot run (a booti that came back), not by a boot that died.
+setexpr.l bootflag *0x30040000
+setenv run_main 1
+if test "${bootflag}" = 58594c42 && test "${armed}" != 1; then mw.l 0x30040000 0; setenv lastboot unfinished; setenv run_main 0; fi
 setenv kernel /Image
 setenv dtb /rk3568-anbernic-rg-ds-plus.dtb
 setenv try 0
-if test -e ${devtype} ${devnum}:${distro_bootpart} /Image.try && test ! -e ${devtype} ${devnum}:${distro_bootpart} /tried; then setenv try 1; fi
+if test ${run_main} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /Image.try && test ! -e ${devtype} ${devnum}:${distro_bootpart} /tried; then setenv try 1; fi
 if test ${try} = 1; then fatwrite ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} /tried 1; setenv kernel /Image.try; fi
 if test ${try} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try.dtb; then setenv dtb /try.dtb; fi
 # The CPU clock is the boot loader's (1104 MHz, undivided, u-boot/0029). Until
@@ -42,7 +54,7 @@ xmark x:try_checks
 # setenv bootargs line (cause not found), so that readout went.
 setexpr.l t5 *0xfe5f00a8
 setenv kloaded 0
-if load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${kernel}; then setenv kloaded 1; fi
+if test ${run_main} = 1 && load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${kernel}; then setenv kloaded 1; fi
 setenv kload ${load_ms}
 xmark x:kernel_loaded
 # panic=1: a kernel panic reboots after a second; ramoops keeps its log for
@@ -52,9 +64,14 @@ xmark x:kernel_loaded
 # of one after the other on one ahead of the root mount (the PMIC's 55 ms on
 # I2C held the SD card's driver back, the sound card took 9 ms): init 46 ms
 # sooner. It started with the Goodix touch controller alone, whose reset
-# sequence sleeps about 90 ms.
-setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-splash driver_async_probe=* xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.t5=${t5}"
+# sequence sleeps about 90 ms. ro: root mounts read-only, and init remounts it
+# read-write after rcS (etc/inittab): a read-write mount writes the superblock
+# and waits for the card first.
+setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait ro rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-splash driver_async_probe=* xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.t5=${t5} xylem.last=${lastboot}"
 setenv dloaded 0
-if load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb}; then setenv dloaded 1; fi
+if test ${run_main} = 1 && load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb}; then setenv dloaded 1; fi
 xmark x:dtb_loaded
-test ${kloaded} = 1 && test ${dloaded} = 1 && booti ${kernel_addr_r} - ${fdt_addr_r}
+setenv go 0
+if test ${kloaded} = 1 && test ${dloaded} = 1; then setenv go 1; fi
+if test ${go} = 1; then mw.l 0x30040000 0x58594c42; setenv armed 1; fi
+test ${go} = 1 && booti ${kernel_addr_r} - ${fdt_addr_r}

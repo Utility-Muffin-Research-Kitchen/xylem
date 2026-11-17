@@ -943,6 +943,66 @@ Headroom if it's wanted: 1416 MHz would need the SPL to raise vdd_cpu to
 1025 mV first (VSEL0, 0x80 plus 25: one I2C write, at 400 kHz in the SPL
 already), and 1800 MHz 1150 mV, what Linux runs at.
 
+## The root mount and the panels (2026-11-17, evening)
+
+Development marks through the root mount, the panels' power-up and DRM's
+commit (`local/dev-patches/linux-mount-path-marks.patch`,
+`linux-panel-steps-marks.patch`, `linux-commit-tail-marks.patch`). From the
+card's block driver done to root mounted took 17.1 ms:
+
+- 5.4 ms in the rootwait loop, which sleeps 5 ms between looks for the root
+  device (the card had turned up while it slept).
+- 7.2 ms reading ext4's orphan file (the `orphan_file` feature, e2fsprogs'
+  newer default): 55 blocks of 1 KiB, one read at a time, each waiting for
+  the one before.
+- 2.0 ms (more on some boots) writing the superblock, which a read-write mount
+  does and waits for.
+
+Each measured over 10 clean warm reboots, from U-Boot's start:
+
+| | init | picture | SSH |
+|---|---|---|---|
+| before | 482.6 ms | 492.6 ms | 613.3 ms |
+| the orphan file in one batch; root polled every ms | 478.5 | 488.4 | 609.2 |
+| root mounted read-only | 470.3 | 481.7 | 600.9 |
+| one mode-set, not two | 470.8 | 480.5 | 600.6 |
+
+- **The orphan file** (`patches/linux/0016`): all its reads start under one
+  plug before the loop that checks them; the file is in one piece, so they
+  merge. 7.2 to 1.6 ms.
+- **The root device poll** (`0017`): every 0.5 to 1 ms, not 5. 5.4 to 0.1 ms.
+- **Root read-only** (`ro` in boot.cmd), and init remounts it read-write after
+  rcS (a `::once:` entry in inittab, which init doesn't wait on): the
+  superblock write leaves the path to the picture and to SSH. Nothing writes
+  to root before then: dropbear's host key is already there, and `/var/run`,
+  `/var/log` and `/tmp` are tmpfs. Root goes read-write about 0.38 s into the
+  kernel.
+- **One mode-set** (`0002`): the panels' work item did a second commit after
+  fbdev's own, which lit both panels. It changed nothing, but waited out
+  another frame (16 ms) before "panels on". It now runs only when no CRTC is
+  active. With today's boot screen the picture is the drawing, 10 ms after
+  init, so this shows only when the panels come last.
+
+What the panels' first mode-set does now (one boot, kernel time): the
+panels power up at probe (0.101 to 0.134 s, before fb0, off the path);
+the commit starts at 0.149; 10.6 ms of DSI pre-enable; each panel's prepare
+42 ms (the init sequence 27.8 ms, with its 5 and 20 ms waits, then the driver
+sends display-on and sleep-out again and sleeps 10 ms more); 22.4 ms in
+VOP2's plane commit; 16.4 ms waiting for vblank. Lit at 0.241.
+
+Tried and left:
+
+- **A static boot screen.** The boot screen is linked against glibc, and
+  `exec` as init pulls ld.so and libc (1.8 MB between them) off a cold card,
+  page by page: about 25 ms from "Run /usr/bin/xylem-splash" to its main().
+  Built static, the picture came about 7 ms sooner (12 with the one
+  mode-set), but SSH about 10 ms later: busybox's init then loads libc cold
+  itself. Not decided.
+- The partition scan takes about 4.5 ms from the card's arrival but 8.8 and
+  16.6 ms on two boots in ten: the GPT is read one 4 KiB page at a time. An
+  MBR partition table would be one read; that and a root made without
+  `orphan_file` wait for a full card write.
+
 ## Open: the USB link after a warm reboot (2026-11-15)
 
 After a warm reboot, about one boot in five (more in some runs), the USB
@@ -956,6 +1016,20 @@ power cycle, or Linux). Cold power-on hasn't shown it.
 
 2026-11-16: not seen in more than a hundred warm reboots since U-Boot's SD
 driver changed for SDR104 (above). Watching before calling it gone.
+
+## Open: a warm reboot that hung before Linux (2026-11-17)
+
+One warm reboot in about 95 that evening never came back: no USB device on
+the computer at all, the top LED dark or amber, and a power-off to recover.
+pstore still held the boot before it, so this one never reached 38 ms of
+kernel time (ramoops starts recording there, from the log's start): it hung
+somewhere from the boot ROM and the DDR blob to the kernel's earliest setup.
+Not the USB link above, where Linux ran. Amber would mean the SPL ran (it
+lights it); dark, earlier.
+
+After it, 300 warm reboots in a row (`local/xsoak2`) all came back, none
+through the fallback script and none with U-Boot's card retry: so far 1 in
+about 395.
 
 ## The power button (2026-11-15)
 
@@ -980,15 +1054,29 @@ could also turn it on, in a bag say; that's the trade.
   or `good`). Tested with a script U-Boot's shell can't parse.
 - **Keep boot.cmd's commands plain:** one-line ifs, no nesting, no apostrophe
   or pipe outside comments. Each of those, once, stopped the boot.
-- **Not covered: a script that boots a kernel that can't get going.** On
-  2026-11-17 a test script passed `rootflags=noatime` (a VFS flag, which ext4
-  refuses as a mount option): root didn't mount, the kernel panicked,
-  `panic=1` rebooted, and U-Boot ran the same script again, a boot loop. The
-  power button only rebooted it. The card came out and the Mac's reader
-  fixed `boot.scr` (the FAT partition mounts without sudo). To do: on a
-  panic, Linux leaves a flag in a PMU GRF register that survives the reset,
-  and U-Boot boots `boot.good.scr` when it finds it. Meanwhile, put a test
-  command line in a test kernel's own script, not in `boot.scr`.
+- **A boot that never finishes falls back** (2026-11-17). Until then, a
+  script that booted a kernel that couldn't get going was a boot loop: a test
+  script passed `rootflags=noatime` (a VFS flag, which ext4 refuses as a
+  mount option), root didn't mount, the kernel panicked, `panic=1` rebooted,
+  and U-Boot ran the same script again. The power button only rebooted it,
+  and the card came out to fix `boot.scr` in the Mac's reader. Now boot.cmd
+  writes a mark to a word of RAM (0x30040000, a 4 KiB page reserved in the
+  device tree right after ramoops) just before `booti`, and
+  `/etc/init.d/S99bootdone`, last in rcS, clears it once dropbear is up. A
+  boot.scr that finds the mark still set clears it and boots nothing, so
+  U-Boot runs `boot.good.scr`, and the command line says
+  `xylem.last=unfinished`. Tested: the mark set by U-Boot reads back in
+  Linux; left set, the next boot fell back; a forced panic
+  (`echo c > /proc/sysrq-trigger`) with the mark set fell back, and the boot
+  after that went through `boot.scr` again. 10 warm boots: picture 492.6 ms,
+  SSH 613.3, the same as before (491.2, 611.6).
+  - The first idea was a flag in a PMU GRF register, but those don't survive
+    the reset: OS_REG1 (0 at boot, so free) read 0 again after a panic, and
+    OS_REG8 to 11 change between boots. RAM does, as ramoops shows.
+  - A hang still needs the button: a long press powers off, and RAM likely
+    loses the mark. A watchdog would turn a hang into a reset that falls back.
+  - When Leaf's launcher runs, the clear moves to its "up" moment, with the
+    green LED.
 
 ## Then
 

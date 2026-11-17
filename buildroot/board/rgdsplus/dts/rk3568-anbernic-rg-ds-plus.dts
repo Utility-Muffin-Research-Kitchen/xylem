@@ -33,6 +33,18 @@
 			record-size = <0x10000>;
 			console-size = <0x10000>;
 		};
+
+		/*
+		 * The boot flag, right after ramoops: boot.cmd writes a mark here
+		 * just before it starts the kernel, and Linux clears it once the
+		 * boot is through (/etc/init.d/S99bootdone). Finding the mark
+		 * still set, the next boot.scr leaves the boot to boot.good.scr.
+		 * RAM keeps it across a reset, as it keeps ramoops.
+		 */
+		bootflag@30040000 {
+			reg = <0x0 0x30040000 0x0 0x1000>;
+			no-map;
+		};
 	};
 
 	aliases {
