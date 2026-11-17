@@ -591,13 +591,14 @@ no longer hold the picture back.
 
 ## From the button, not from U-Boot (2026-11-16)
 
-A video of a cold power-on, at 30 fps with the button's click in the audio,
-put the picture 1.11 to 1.14 s after the click, while the boot screen read
-0.77 s: U-Boot starts about 0.35 s after the click. That's the PMIC's 100 ms
-of button hold, then its power-up, the boot ROM, DDR training, the SPL
-reading u-boot.itb off the card, and BL31, none of which the counter sees
-(it restarts before U-Boot). The screens' backlights came on 0.91 s after the
-click, about 0.2 s before the picture.
+Videos of cold power-ons, with the button's clicks in the audio, put U-Boot's
+start about 0.60 s after the press, with the boot screen reading 0.73 to
+0.77 s: the picture about 1.31 to 1.36 s after the press. That's the PMIC's
+100 ms of button hold, then its power-up, the boot ROM, DDR training, the
+SPL reading u-boot.itb off the card, and BL31, none of which the counter
+sees (it restarts before U-Boot). The press is the first, quieter click;
+the louder second one is the release. (The first reading here took the
+release for the press and said 0.35 s and 1.11 to 1.14 s; that was wrong.)
 
 Measured with `local/xbench` (10 or 20 warm reboots, the boot screen's
 readout):
