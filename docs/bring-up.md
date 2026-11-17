@@ -347,6 +347,82 @@ starts, and the USB link up by itself every time.
 
 The picture is the panels' again: about 0.3 s each, one after the other.
 
+## Both panels at once (2026-11-16)
+
+The first mode-set took 0.6 s, fb0 at 0.24 s to "panels on" at 0.84 s,
+because DRM's commit tail pre-enables one encoder's bridge chain after the
+other, and the panel's prepare is in that chain (supplies, reset, the init
+sequence with its 120 ms sleep-out wait). `patches/linux/0005` gives
+Rockchip's DRM its own commit tail: the stock `commit_tail_rpm` with each
+chain's pre-enable run at the same time and waited for together. The chains
+share nothing unlocked (each its own DSI host, PHY, reset line and panel).
+The work runs in an exclusive async domain: the root mount waits on
+`async_synchronize_full()`, which leaves exclusive domains out, so it never
+waits for the panels.
+
+| From U-Boot's start | panels in turn | together |
+|---|---|---|
+| panels on (kernel time) | 0.84 s | 0.56 to 0.57 s |
+| picture | 1.67 s | 1.43 to 1.47 s |
+
+Both screens checked by eye on two boots. The panels are now on a few ms
+after init starts, so the picture follows init by about 10 ms: what limits
+it now is the kernel's way to init, and U-Boot before it.
+
+## U-Boot: 0.71 s to 0.37 s (2026-11-16)
+
+`u-boot/0010` adds `xmark <name>`, a bootstage mark from a script, and
+`u-boot/0011` marks the steps of the card's init (both development); the
+boot command and boot.cmd call xmark between their steps. From U-Boot's
+main loop (0.10 s) to the kernel, 0.60 s went on:
+
+| step | time |
+|---|---|
+| card power cycle (preboot) | 120 ms |
+| `mmc dev`: the card's init, ACMD41 polled 59 to 76 times | 117 to 160 ms |
+| `mmc dev`: after the card was ready | 125 ms |
+| boot.scr, PMIC write, try checks | 20 ms |
+| kernel | 204 ms |
+| device tree, booti | 16 ms |
+
+**Partition devices, 117 ms.** After the card is up, U-Boot's block layer
+binds a device per partition, asking `part_get_info()` for each of 128
+partition numbers, and for GPT each call reads and checks the header and the
+whole entry table again. Only the EFI loader uses them: `u-boot/0012` makes
+them only with the EFI loader, which is off now, with bootstd (the boot
+command boots with booti). u-boot.itb went from 957 to 799 KB.
+
+**The card's power pin, 240 ms or more.** U-Boot couldn't bring up a card
+that was already running, from the ROM on a cold boot or from Linux on a
+reboot: ACMD41 answered busy for 1,000 polls (1.8 s). That's why the power
+cycle was in preboot, since the first boot. The pin that switches the card's
+power, GPIO0_A5, was still the SD controller's power-enable function in
+U-Boot; Linux drives it as a GPIO. Taken as a GPIO and held on in preboot
+(output low first, then the pin to GPIO, so the power never blinks), the card
+is ready at the first ACMD41, cold or warm: most likely its power had been
+glitching as U-Boot set up the controller. A card Linux left at 1.8 V is
+taken as it is: `u-boot/0013` does what Linux's `mmc_sd_card_using_v18()`
+does, since a card at 3.3 V reports no SDR50, SDR104 or DDR50. No power
+cycle and no slow wake from power-on: the card's init is 15 to 25 ms. The
+power cycle stays as a fallback: if nothing boots from the card as found,
+the boot command cycles the card and tries again (`xylem.cycled=1`).
+
+Two things tried on the way that didn't help: the 80 initialization clocks
+with CMD0 that Linux's dw_mmc sends (still 76 polls after a power cycle), and
+leaving out the power cycle without holding the pin (the 1.8 s busy, then
+the fallback, cold boot and warm).
+
+| From U-Boot's start | before | after |
+|---|---|---|
+| kernel starts | 0.71 to 0.75 s | 0.36 to 0.37 s |
+| init | 1.40 to 1.45 s | 1.03 to 1.09 s |
+| picture | 1.41 to 1.47 s | 1.04 to 1.10 s |
+| SSH up | 1.51 to 1.55 s | 1.15 to 1.20 s |
+
+Measured on a warm reboot and a cold power-on, then 20 warm reboots in a
+row: all back, none needing the fallback (the kernel starting at 0.363 to
+0.374 s), the USB link up by itself every time.
+
 ## Open: the USB link after a warm reboot (2026-11-15)
 
 After a warm reboot, about one boot in five (more in some runs), the USB

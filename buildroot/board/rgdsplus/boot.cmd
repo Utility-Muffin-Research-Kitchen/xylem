@@ -40,6 +40,9 @@ mw.l 0xfe760000 0x40004000
 # which U-Boot's old shell won't parse, and the card had to come out again.
 i2c dev 0
 i2c mw 0x20 0xf7 0x86
+# Development: xmark (u-boot/0010) adds bootstage marks between the steps,
+# read back from Linux in /proc/device-tree/bootstage
+xmark x:pmic
 setenv kernel /Image
 setenv dtb /rk3568-anbernic-rg-ds-plus.dtb
 setenv try 0
@@ -52,6 +55,7 @@ if test ${try} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try.dtb; 
 # 850 mV by the RK3568's operating points, the same as 408, and vdd_cpu is at
 # 850 mV here, so the divider goes to 1: CRU_CLKSEL_CON02 SCLK_CORE_SRC_DIV,
 # bits 4:0, write-masked.
+xmark x:try_checks
 mw.l 0xfdd20108 0x001f0000
 #
 # Development: the CPU PLL (APLL_CON0/1), the CRU mode register and the CPU
@@ -65,5 +69,9 @@ setexpr.l clksel2 *0xfdd20108
 setenv kloaded 0
 if load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${kernel}; then setenv kloaded 1; fi
 setenv kload ${load_ms}
-setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=0 xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.apll=${apll0},${apll1},${crumode},${clksel0},${clksel2}"
-test ${kloaded} = 1 && load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb} && mw.l 0xfdd60004 0x00300000 && booti ${kernel_addr_r} - ${fdt_addr_r}
+xmark x:kernel_loaded
+setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=0 xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.apll=${apll0},${apll1},${crumode},${clksel0},${clksel2}"
+setenv dloaded 0
+if load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb}; then setenv dloaded 1; fi
+xmark x:dtb_loaded
+test ${kloaded} = 1 && test ${dloaded} = 1 && mw.l 0xfdd60004 0x00300000 && booti ${kernel_addr_r} - ${fdt_addr_r}

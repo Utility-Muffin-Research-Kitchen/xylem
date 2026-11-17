@@ -1,0 +1,30 @@
+From: xylem
+Subject: [PATCH] common: xmark, a bootstage mark from a script (development)
+
+"xmark <name>" adds a bootstage mark, for timing the steps of the boot
+command and boot.cmd from Linux (/proc/device-tree/bootstage).
+---
+--- a/common/board_r.c	2026-11-16 23:53:07.314084737 +0000
++++ b/common/board_r.c	2026-11-16 23:53:15.252287016 +0000
+@@ -897,3 +897,21 @@
+ 	/* NOTREACHED - run_main_loop() does not return */
+ 	hang();
+ }
++
++/*
++ * xylem, development: "xmark <name>" adds a bootstage mark, so the boot
++ * command and boot.cmd can time their own steps. The marks reach Linux with
++ * the others, in /proc/device-tree/bootstage.
++ */
++static int do_xmark(struct cmd_tbl *cmdtp, int flag, int argc,
++		    char *const argv[])
++{
++	if (argc < 2)
++		return CMD_RET_USAGE;
++	bootstage_mark_name(BOOTSTAGE_ID_ALLOC, strdup(argv[1]));
++
++	return 0;
++}
++
++U_BOOT_CMD(xmark, 2, 0, do_xmark, "add a bootstage mark (development)",
++	   "<name>");

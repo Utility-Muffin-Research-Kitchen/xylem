@@ -84,7 +84,7 @@ On Linux, the same with `/dev/sdX` (check with `lsblk` first).
   Hold it for about 6 s to force it off.
 
 Both screens show the xylem boot screen, with how long the boot took: the
-picture (about 1.7 s from the bootloader's start) and SSH up (about 1.5 s).
+picture (about 1.1 s from the bootloader's start) and SSH up (about 1.2 s).
 
 ## 6. Log in
 

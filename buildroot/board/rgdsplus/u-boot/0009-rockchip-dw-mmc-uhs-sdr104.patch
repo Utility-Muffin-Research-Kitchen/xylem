@@ -23,7 +23,7 @@ dw_mmc-rockchip:
 Development: the tuning window and time go in the environment as mmc_tune.
 ---
 --- a/include/dwmmc.h	2026-11-16 23:22:39.802937908 +0000
-+++ b/include/dwmmc.h	2026-11-16 23:22:47.968280904 +0000
++++ b/include/dwmmc.h	2026-11-17 00:07:12.994645323 +0000
 @@ -41,6 +41,7 @@
  #define DWMCI_VERID		0x06c
  #define DWMCI_HCON		0x070
@@ -64,7 +64,7 @@ Development: the tuning window and time go in the environment as mmc_tune.
  
  static inline void dwmci_writel(struct dwmci_host *host, int reg, u32 val)
 --- a/drivers/mmc/dw_mmc.c	2026-11-16 23:22:39.800221888 +0000
-+++ b/drivers/mmc/dw_mmc.c	2026-11-16 23:26:47.083813742 +0000
++++ b/drivers/mmc/dw_mmc.c	2026-11-17 00:07:12.994772574 +0000
 @@ -13,6 +13,8 @@
  #include <memalign.h>
  #include <mmc.h>
