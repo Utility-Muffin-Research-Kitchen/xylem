@@ -868,6 +868,79 @@ Found on the way:
   on the root mount (15 to 18 ms, no better).
 - A cold boot's root mount took 22 ms, against about 13 warm: open.
 
+## Under a second: the CPU clock (2026-11-17)
+
+Everything before Linux's cpufreq runs at the CPU clock the boot loader
+sets: the SPL, U-Boot, unpacking the kernel, and the kernel's own boot up to
+its late probes, where cpufreq-dt comes in. U-Boot's RK3568 clock driver set
+816 MHz and its core divider to 2, so the SPL ran at 408 MHz until boot.cmd
+undid the divider (the CPU clock registers, `0xfdd20108`). By the RK3568's
+operating points (the board DTS) 816 MHz needs 850 mV, 1104 MHz 900 mV,
+1416 MHz 1025 mV, 1608 MHz 1050 mV and 1800 to 1992 MHz 1150 mV; vdd_cpu
+(a FAN53555-type regulator at I2C0 0x40, 712.5 mV plus 12.5 mV a step,
+VSEL0 in use) comes up at 1000 mV. `u-boot/0029` sets 1104 MHz with the
+divider at 1, from the SPL on, with no regulator change; boot.cmd's
+divider write is gone.
+
+From U-Boot's start, 10 clean warm reboots:
+
+| | 816 MHz | 1104 MHz |
+|---|---|---|
+| U-Boot's main loop | 48.7 ms | 37.8 ms |
+| unpacking the kernel | 58.2 ms | 43.8 ms |
+| `start_kernel` | 233.9 ms | 205.2 ms |
+| kernel to init | about 260 ms | about 230 ms |
+| picture (readout) | 567.8 ms | 491.2 ms |
+| SSH up | 688.1 ms | 611.6 ms |
+
+20 reboots in a row, all back. **Cold boots on video: the picture under a
+second after the press.** 20 runs at 30 fps (4K), measured by a script: the
+press from the first, quieter click in the audio, the top LED's amber from
+its color in a small crop, the picture from the first frame whose screens
+match the final one (a correlation, so the camera's exposure doesn't fool
+it), checked by hand on one run.
+
+| From the press | Runs | Mean | Range |
+|---|---|---|---|
+| top LED amber (the SPL starts) | 19 | 0.415 s | 0.394 to 0.437 s |
+| **the boot screen finishes drawing** | 19 | **0.961 s** | **0.942 to 0.986 s** |
+| first frame showing the picture | 19 | 0.974 s | 0.954 to 0.992 s |
+| the picture complete on both screens | 19 | 0.986 s | 0.973 to 1.006 s |
+| from the LED's amber to the picture complete | 20 | 0.567 s | within a frame |
+
+"Finishes drawing" is what the boot screen's PICTURE readout times, from the
+press: the LED's amber in the video (the first lit frame, less half a
+frame), plus 46.1 ms from the LED to U-Boot's start, plus that run's
+readout (two decimals, off its screen). The 46.1 ms is from a cold boot's
+own marks: the SPL lights the LED at 96.45 ms on its counter, jumps to BL31
+at 136.28, and timer5 (100.70 ms after the SPL's start when U-Boot's clock
+read 52.0 ms) puts U-Boot's zero at 142.59. The fastest 10 average 0.951 s.
+The first video frame showing it comes about 13 ms later: the panels' next
+scan-out and the camera's frame.
+
+The script slipped on five runs, which were measured by hand: the LED crop
+on the edge of the LED (amber found late), the backlights' first frame
+taken for the picture (twice), and two quiet press clicks. One run's press
+made no sound at all and is left out. The boot screen read picture 0.50 to
+0.52 s and SSH 0.62 to 0.65 s on the cold boots.
+
+| From the press (cold, 17 November) | Time |
+|---|---|
+| button hold (the PMIC's 100 ms) | 0.10 s |
+| PMIC power-up, boot ROM, DDR training, SPL read | about 0.30 s |
+| SPL (card, u-boot.itb), BL31 | about 0.04 s |
+| U-Boot to the kernel | 0.21 s |
+| kernel to init, the boot screen drawing | about 0.31 s |
+| **the picture drawn** | **about 0.96 s** |
+
+Under a second on every run, by 14 to 58 ms to the drawing. Complete on
+both screens it averages 0.986 s, and 2 of 19 runs were a few ms over
+(the bottom panel scanning out a frame after the top).
+
+Headroom if it's wanted: 1416 MHz would need the SPL to raise vdd_cpu to
+1025 mV first (VSEL0, 0x80 plus 25: one I2C write, at 400 kHz in the SPL
+already), and 1800 MHz 1150 mV, what Linux runs at.
+
 ## Open: the USB link after a warm reboot (2026-11-15)
 
 After a warm reboot, about one boot in five (more in some runs), the USB

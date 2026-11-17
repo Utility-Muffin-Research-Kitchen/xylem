@@ -32,12 +32,8 @@ setenv try 0
 if test -e ${devtype} ${devnum}:${distro_bootpart} /Image.try && test ! -e ${devtype} ${devnum}:${distro_bootpart} /tried; then setenv try 1; fi
 if test ${try} = 1; then fatwrite ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} /tried 1; setenv kernel /Image.try; fi
 if test ${try} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try.dtb; then setenv dtb /try.dtb; fi
-# The CPU at full PLL speed for the rest of U-Boot, which unpacks the kernel.
-# U-Boot sets the CPU PLL to 816 MHz but leaves the core divider at 2, so the
-# CPU ran at 408 MHz (read back from the CPU clock registers). 816 MHz needs
-# 850 mV by the RK3568's operating points, the same as 408, and vdd_cpu is at
-# 850 mV here, so the divider goes to 1: CRU_CLKSEL_CON02 SCLK_CORE_SRC_DIV,
-# bits 4:0, write-masked.
+# The CPU clock is the boot loader's (1104 MHz, undivided, u-boot/0029). Until
+# 2026-11-17 a write here undid U-Boot's halving of it.
 xmark x:try_checks
 # Development: timer5, started by the mainline SPL (u-boot/0021) and left
 # running by BL31, read right after the mark above, as xylem.t5=: the time
@@ -45,7 +41,6 @@ xmark x:try_checks
 # old APLL readout on the command line as well, the script stopped at the
 # setenv bootargs line (cause not found), so that readout went.
 setexpr.l t5 *0xfe5f00a8
-mw.l 0xfdd20108 0x001f0000
 setenv kloaded 0
 if load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${kernel}; then setenv kloaded 1; fi
 setenv kload ${load_ms}

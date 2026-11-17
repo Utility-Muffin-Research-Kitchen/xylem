@@ -85,8 +85,8 @@ On Linux, the same with `/dev/sdX` (check with `lsblk` first).
 
 The top LED goes amber as soon as the bootloader runs, then green when the
 screens light. Both screens show the xylem boot screen, with how long the boot
-took: the picture (about 0.57 s from the bootloader's start) and SSH up
-(about 0.68 s). An LED that stays amber means the boot never got to the
+took: the picture (about 0.49 s from the bootloader's start) and SSH up
+(about 0.61 s). An LED that stays amber means the boot never got to the
 picture. The bottom LED is lit while the battery charges.
 
 ## 6. Log in
