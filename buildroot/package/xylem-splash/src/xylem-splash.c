@@ -2,8 +2,9 @@
 /*
  * xylem-splash: the RG DS Plus's boot screen, with how long the boot took.
  *
- * Started by inittab as soon as /proc and /sys are mounted, ahead of
- * everything else. It draws the picture once, into ordinary memory, and copies
+ * Started by inittab first of all, before even /proc and /sys are mounted
+ * (each mount is an exec of busybox, and the two cost 20 ms). It draws the
+ * picture once, into ordinary memory, and copies
  * it to /dev/fb0 in one go (drawn straight into the framebuffer, plastron's
  * splash took a quarter of a second). fbdev mirrors fb0 onto both panels, and
  * what's drawn there stays after this exits.
@@ -20,7 +21,8 @@
  * Times are on the ARM generic counter, which starts just before U-Boot (its
  * bootstage stamps are on the same counter, U-Boot proper at 7 ms), so they
  * read from U-Boot's start; the boot ROM, DDR init and SPL come before it. The
- * split uses U-Boot's start_kernel stamp from /proc/device-tree/bootstage.
+ * split uses U-Boot's start_kernel stamp from /proc/device-tree/bootstage,
+ * read by the background half once init has mounted /proc.
  * The result also goes to the kernel log, as "xylem-splash: ...".
  */
 #include <dirent.h>
@@ -253,15 +255,13 @@ static double panels_on(int kmsg)
 
 int main(void)
 {
-	struct times t = { .init = counter_s(), .picture = -1, .ssh = -1 };
+	struct times t = { .uboot = -1, .init = counter_s(), .picture = -1, .ssh = -1 };
 	double offset = counter_s() - kernel_s();   /* kernel log time -> counter */
 	struct fb_var_screeninfo var;
 	struct fb_fix_screeninfo fix;
 	double drawn;
 	uint8_t *fb;
 	int fd, kmsg;
-
-	t.uboot = start_kernel_s();
 
 	fd = open("/dev/fb0", O_RDWR);
 	if (fd < 0 || ioctl(fd, FBIOGET_VSCREENINFO, &var) || ioctl(fd, FBIOGET_FSCREENINFO, &fix) ||
@@ -286,6 +286,8 @@ int main(void)
 	for (double deadline = counter_s() + 15; counter_s() < deadline;) {
 		int changed = 0;
 
+		if (t.uboot < 0 && (t.uboot = start_kernel_s()) >= 0)
+			changed = 1;
 		if (t.picture < 0 && kmsg >= 0) {
 			double on = panels_on(kmsg);
 
@@ -300,7 +302,7 @@ int main(void)
 		}
 		if (changed)
 			show(&t, fb, fix.line_length);
-		if (t.picture >= 0 && t.ssh >= 0)
+		if (t.uboot >= 0 && t.picture >= 0 && t.ssh >= 0)
 			break;
 		usleep(5000);
 	}

@@ -29,20 +29,12 @@
 mw.l 0xfdd60004 0x00100000
 mw.l 0xfe760000 0x40004000
 #
-# A quicker power button: the RK817 powers on after the button has been held
-# for 500 ms (its OTP default) or 100 ms, set by bit 7 of PMIC_PWRON_KEY
-# (0xF7; RK817 datasheet; the RK809 ships at 100 ms). It takes effect from the
-# next power-on and very likely lasts while the battery is connected; setting
-# it every boot puts it back after a battery disconnect. The register read
-# 0x06 on this unit (the datasheet defaults: 6 s long-press power-off, 1 s
-# long-press interrupt, 20 ms debounce), so 0x86 changes only bit 7. A plain
-# write: an earlier read-modify-write used setexpr with a pipe character,
-# which U-Boot's old shell won't parse, and the card had to come out again.
-i2c dev 0
-i2c mw 0x20 0xf7 0x86
+# The quicker power button (the RK817 powering on after 100 ms instead of
+# 500) is set by Linux's RK817 driver now, patches/linux/0007: here it was an
+# I2C write, 12 ms of every boot.
+#
 # Development: xmark (u-boot/0010) adds bootstage marks between the steps,
 # read back from Linux in /proc/device-tree/bootstage
-xmark x:pmic
 setenv kernel /Image
 setenv dtb /rk3568-anbernic-rg-ds-plus.dtb
 setenv try 0
@@ -70,7 +62,10 @@ setenv kloaded 0
 if load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${kernel}; then setenv kloaded 1; fi
 setenv kload ${load_ms}
 xmark x:kernel_loaded
-setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=0 xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.apll=${apll0},${apll1},${crumode},${clksel0},${clksel2}"
+# driver_async_probe: the Goodix touch controller probes in the background.
+# Its reset sequence sleeps about 90 ms, and the I2C drivers probe one after
+# the other ahead of the root mount.
+setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=0 driver_async_probe=Goodix-TS xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.apll=${apll0},${apll1},${crumode},${clksel0},${clksel2}"
 setenv dloaded 0
 if load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb}; then setenv dloaded 1; fi
 xmark x:dtb_loaded

@@ -423,6 +423,122 @@ Measured on a warm reboot and a cold power-on, then 20 warm reboots in a
 row: all back, none needing the fallback (the kernel starting at 0.363 to
 0.374 s), the USB link up by itself every time.
 
+## Under a second (2026-11-16)
+
+Where the time went from U-Boot's jump to the picture, measured with the
+generic counter at points in `start_kernel()` and `initcall_debug` (both
+development, in the build tree only):
+
+| stretch | time |
+|---|---|
+| U-Boot's jump to `start_kernel()` (head.S, early page tables) | 66 ms |
+| `start_kernel()` to the kernel's clock (setup_arch 21 ms, mm_core_init 13 ms) | 53 ms |
+| kernel's clock to `Run /sbin/init` | 551 ms |
+| `Run /sbin/init` to the splash running | 54 ms |
+
+Before the root mount, `initcall_debug` showed:
+
+- **ramoops, 63 ms.** With 1 MiB and ecc-size 16, checking the ECC over the
+  last boot's log. Now 256 KiB (a 64 KiB console record, as big as the
+  kernel's log buffer, and three 64 KiB panic records), no ECC: nothing
+  measurable. A warm reset leaves RAM as it was.
+- **The Goodix touch controller, about 90 ms.** Its probe sleeps through a
+  reset sequence, and the I2C drivers probe one after the other ahead of the
+  root mount. `driver_async_probe=Goodix-TS` on the command line probes it in
+  the background; it's done at 0.34 s, before the root mount anyway. The I2C
+  drivers' init went from 147 ms to 54.
+- **debugfs, 31 ms** in `clk_debug_init` alone, an entry per clock. Off; the
+  kernel is 0.2 MB smaller too.
+- **Deferred probes, 21 to 24 ms**: the IO domains, keys, cpufreq and the
+  sound card. Left for the audio work.
+
+**The splash first.** It ran after the /proc and /sys mounts, each an exec of
+busybox: 54 ms from `Run /sbin/init` to the splash. It now runs first and
+reads U-Boot's stamp from /proc in its background half: about 34 ms.
+
+**The panels again**, now the limit, timed step by step (both in parallel):
+
+| step | time |
+|---|---|
+| DSI host setup (`dw_mipi_dsi_mode_set`, 34 ms of it waiting two frames) | 55 ms |
+| panel supplies, enable, reset and their delays | 47 ms |
+| init sequence (the 120 ms sleep-out wait, 20 ms display-on wait) | 156 ms |
+| display-on and sleep-out again, then the enable delay | 16 ms |
+| enable, planes, first vblank | 28 ms |
+| a second commit and vblank before "panels on" | 16 ms |
+
+The power-up doesn't need the DSI host: `patches/linux/0006` starts it at
+probe, on a work item, and prepare waits for it. It's done at 0.19 to 0.20 s,
+while the DSI hosts are still setting up, and the init sequences start at
+0.204 s instead of 0.260. Both screens checked by eye.
+
+| From U-Boot's start | before | after |
+|---|---|---|
+| init | 1.03 to 1.09 s | about 0.92 s |
+| picture | 1.04 to 1.10 s | about 0.95 s |
+| SSH up | 1.15 to 1.20 s | about 1.04 s |
+
+**The sleep-out wait.** The init sequence waited 120 ms after sleep-out
+before display-on. 5 ms is the MIPI minimum before the next command, and
+both panels come up clean with it (checked by eye): "panels on" at 0.30 s
+into the kernel instead of 0.44, before init starts. The picture now waits on
+init, not on the panels: it comes about 10 ms after the splash starts. 20
+warm reboots in a row, all back: picture 0.898 to 0.928 s, SSH up 1.005 to
+1.041 s.
+
+| From U-Boot's start | before | panels at probe | and 5 ms sleep-out |
+|---|---|---|---|
+| init | 1.03 to 1.09 s | about 0.89 to 0.93 s | about 0.89 to 0.93 s |
+| picture | 1.04 to 1.10 s | about 0.92 to 0.95 s | about 0.90 to 0.94 s |
+| SSH up | 1.15 to 1.20 s | about 1.01 to 1.04 s | about 1.01 to 1.04 s |
+
+**The LZ4 kernel, after all.** U-Boot unpacked LZ4 at about 60 MB/s because
+arm64 U-Boot builds with `-mstrict-align` (for code that runs before the
+MMU), which turns LZ4's unaligned 8-byte copies into byte loops. Built
+without it (`u-boot/0008`; by booti the MMU and caches are on): 14 MB in
+about 60 ms, about 234 MB/s. booti then copied the unpacked kernel back over
+the compressed one (7.6 ms); `u-boot/0014` runs it where it was unpacked, at
+kernel_comp_addr_r, which is 2 MB-aligned. Fresh cards carry the LZ4 kernel
+as /Image again.
+
+| From U-Boot's start | plain kernel | LZ4 |
+|---|---|---|
+| kernel read | 204 ms | 104 ms (7.1 MB) |
+| unpack and move | 0 | 61 ms |
+| kernel starts | 0.36 to 0.37 s | 0.325 s |
+| picture | 0.90 to 0.93 s | 0.872 s |
+| SSH up | 1.01 to 1.04 s | 0.986 s |
+
+20 warm reboots in a row on it, all back: the kernel starting at 0.325 to
+0.337 s, the picture at 0.861 to 0.893 s, SSH up at 0.965 to 0.998 s.
+
+**U-Boot before the kernel, 0.33 s to 0.28 s.** More bootstage marks
+(`u-boot/0010`, through board_init_r) showed where U-Boot's 80 to 100 ms
+before its main loop went, and the rest came from what's left in the boot
+script:
+
+| what | cost | now |
+|---|---|---|
+| zeroing the 32 MB malloc area (`SYS_MALLOC_CLEAR_ON_INIT`) | 21 ms | off |
+| always-on and boot-on regulators probed at bind, setting the EVB's values on this board's PMIC over I2C (`u-boot/0015`) | 28 ms | probed when used |
+| the IO-domain driver, reading all nine supplies | 3 ms | off |
+| the EVB's "download key", read on SARADC channel 1 | 7 ms | ADC off |
+| the PMIC write for the power button (boot.cmd) | 12 ms | Linux does it |
+
+Turning off the live device tree (`OF_LIVE`) made things worse: driver model
+searched the flat tree, and the kernel started 77 ms later. It stays.
+
+U-Boot's main loop now starts at 49.5 ms. 20 warm reboots in a row, all
+back, none needing the fallback: the kernel starting at 0.267 to 0.281 s,
+the picture at 0.814 to 0.846 s, SSH up at 0.923 to 0.957 s.
+
+Still on the table: the 34 ms from init to the splash (busybox and the
+splash are linked against glibc and paged in from the card); the kernel's
+66 ms before `start_kernel()` and 53 ms inside it before its clock starts;
+U-Boot's 49.5 ms before its main loop (pre-relocation driver model 14 ms,
+the console 7 ms, the live tree 8 ms); and the repeated display-on and the
+DSI host's two-frame wait, which no longer hold the picture back.
+
 ## Open: the USB link after a warm reboot (2026-11-15)
 
 After a warm reboot, about one boot in five (more in some runs), the USB
@@ -441,9 +557,11 @@ driver changed for SDR104 (above). Watching before calling it gone.
 
 The RK817 powers on once the button has been held for 500 ms (its OTP
 default, read as 0x06 on this unit) or 100 ms, set by bit 7 of
-`PMIC_PWRON_KEY` (0xF7; RK817 datasheet; the RK809 ships at 100 ms). boot.cmd
-writes 0x86 every boot (one I2C write), which changes only that bit. It takes
-effect from the next power-on. Tested: powered off, USB unplugged, a quick tap
+`PMIC_PWRON_KEY` (0xF7; RK817 datasheet; the RK809 ships at 100 ms). Linux's
+RK817 driver sets that bit at probe (`patches/linux/0007`; until 2026-11-16
+boot.cmd wrote 0x86, an I2C write costing 12 ms of U-Boot). It takes effect
+from the next power-on. Checked: cleared to 0x06 by hand, it read 0x86 after
+the next boot. Tested: powered off, USB unplugged, a quick tap
 (about 0.2 s, too short for the old setting) turned it on, so the setting
 lasts through a power-off while the battery stays connected. A 100 ms bump
 could also turn it on, in a bag say; that's the trade.
