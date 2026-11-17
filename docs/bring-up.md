@@ -611,6 +611,18 @@ A kernel panic reboots after a second now (`panic=1`; it hung with
 `panic=0`, which kept the markers at the stage it died in). ramoops keeps its
 log for the next boot.
 
+**The charging LED.** The bottom LED now follows the charger: lit while the
+battery charges, off when it's full or unplugged (`linux,default-trigger =
+"rk817-battery-charging"`). It only works while the unit runs, since the LED
+hangs off the SoC. At first it ran backwards, on when unplugged and off when
+plugged in: the RK817 charger driver announced a plug or unplug
+(`power_supply_changed`) before its status had moved, and re-read the status
+every 8 s without announcing anything, so the trigger always saw the
+previous state. `patches/linux/0008` reads the charger before announcing a
+plug-in, looks every 500 ms for 5 s after a plug or unplug, and announces
+whenever the reported status changes: the LED follows within about a second.
+Checked by eye, unplugging and plugging several times.
+
 ## Open: the USB link after a warm reboot (2026-11-15)
 
 After a warm reboot, about one boot in five (more in some runs), the USB

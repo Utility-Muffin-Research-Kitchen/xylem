@@ -136,6 +136,12 @@
 		amber_led: led-1 {
 			color = <LED_COLOR_ID_AMBER>;
 			function = LED_FUNCTION_CHARGING;
+			/*
+			 * xylem: lit while the battery charges, off when it's full
+			 * or unplugged (the charger's power-supply trigger). The
+			 * LED hangs off the SoC, so only while the unit runs.
+			 */
+			linux,default-trigger = "rk817-battery-charging";
 			max-brightness = <255>;
 			pwms = <&pwm6 0 25000 0>;
 		};

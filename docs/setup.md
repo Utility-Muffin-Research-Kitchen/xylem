@@ -87,7 +87,7 @@ The top LED goes amber as soon as the bootloader runs, then green when the
 screens light. Both screens show the xylem boot screen, with how long the boot
 took: the picture (about 0.75 s from the bootloader's start) and SSH up
 (about 0.88 s). An LED that stays amber means the boot never got to the
-picture.
+picture. The bottom LED is lit while the battery charges.
 
 ## 6. Log in
 
