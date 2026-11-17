@@ -34,21 +34,18 @@ if test ${try} = 1; then fatwrite ${devtype} ${devnum}:${distro_bootpart} ${scri
 if test ${try} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try.dtb; then setenv dtb /try.dtb; fi
 # The CPU at full PLL speed for the rest of U-Boot, which unpacks the kernel.
 # U-Boot sets the CPU PLL to 816 MHz but leaves the core divider at 2, so the
-# CPU ran at 408 MHz (read back with the registers below). 816 MHz needs
+# CPU ran at 408 MHz (read back from the CPU clock registers). 816 MHz needs
 # 850 mV by the RK3568's operating points, the same as 408, and vdd_cpu is at
 # 850 mV here, so the divider goes to 1: CRU_CLKSEL_CON02 SCLK_CORE_SRC_DIV,
 # bits 4:0, write-masked.
 xmark x:try_checks
+# Development: timer5, started by the mainline SPL (u-boot/0021) and left
+# running by BL31, read right after the mark above, as xylem.t5=: the time
+# from the start of the SPL, across the counter restart in BL31. With the
+# old APLL readout on the command line as well, the script stopped at the
+# setenv bootargs line (cause not found), so that readout went.
+setexpr.l t5 *0xfe5f00a8
 mw.l 0xfdd20108 0x001f0000
-#
-# Development: the CPU PLL (APLL_CON0/1), the CRU mode register and the CPU
-# clock select/divider registers, on the kernel command line as xylem.apll=,
-# to see what clock U-Boot runs the CPU at
-setexpr.l apll0 *0xfdd20000
-setexpr.l apll1 *0xfdd20004
-setexpr.l crumode *0xfdd200c0
-setexpr.l clksel0 *0xfdd20100
-setexpr.l clksel2 *0xfdd20108
 setenv kloaded 0
 if load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${kernel}; then setenv kloaded 1; fi
 setenv kload ${load_ms}
@@ -59,7 +56,7 @@ xmark x:kernel_loaded
 # probes in the background.
 # Its reset sequence sleeps about 90 ms, and the I2C drivers probe one after
 # the other ahead of the root mount.
-setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-splash driver_async_probe=Goodix-TS xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.apll=${apll0},${apll1},${crumode},${clksel0},${clksel2}"
+setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-splash driver_async_probe=Goodix-TS xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.t5=${t5}"
 setenv dloaded 0
 if load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb}; then setenv dloaded 1; fi
 xmark x:dtb_loaded

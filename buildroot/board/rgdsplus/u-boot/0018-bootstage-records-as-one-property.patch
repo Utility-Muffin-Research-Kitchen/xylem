@@ -9,10 +9,10 @@ before u-boot/0017). Write them as one string property instead,
 /bootstage/records, "name=us;" each ("name=+us" for an accumulated time),
 in the order they were made: one insert.
 ---
---- a/common/bootstage.c	2026-11-17 03:33:25.992421061 +0000
-+++ b/common/bootstage.c	2026-11-17 03:33:26.122312641 +0000
-@@ -296,31 +296,32 @@
- 	xylem_fdt_mark(1);
+--- a/common/bootstage.c	2026-11-16 23:57:55
++++ b/common/bootstage.c	2026-11-16 23:58:05
+@@ -286,30 +286,33 @@
+ 		return -EINVAL;
  
  	/*
 -	 * Insert the timings to the device tree in the reverse order so
@@ -32,27 +32,19 @@ in the order they were made: one insert.
  
 -		if (rec->id != BOOTSTAGE_ID_AWAKE && rec->time_us == 0)
 -			continue;
--		if (i == 20)
--			xylem_fdt_mark(2);
+-
+-		node = fdt_add_subnode(blob, bootstage, simple_itoa(i));
+-		if (node < 0)
+-			break;
 +		if (!out)
 +			return -ENOMEM;
 +		out[0] = '\0';
 +		for (recnum = 0; recnum < data->rec_count && len < size - 48; recnum++) {
 +			struct bootstage_record *rec = &data->record[recnum];
  
--		node = fdt_add_subnode(blob, bootstage, simple_itoa(i));
--		if (node < 0)
--			break;
--
 -		/* add properties to the node. */
 -		if (fdt_setprop_string(blob, node, "name",
 -				       get_record_name(buf, sizeof(buf), rec)))
--			return -EINVAL;
--
--		/* Check if this is a 'mark' or 'accum' record */
--		if (fdt_setprop_cell(blob, node,
--				rec->start_us ? "accum" : "mark",
--				rec->time_us))
 +			if (rec->id != BOOTSTAGE_ID_AWAKE && rec->time_us == 0)
 +				continue;
 +			len += snprintf(out + len, size - len, "%s=%s%lu;",
@@ -64,5 +56,12 @@ in the order they were made: one insert.
 +		free(out);
 +		if (i)
  			return -EINVAL;
+-
+-		/* Check if this is a 'mark' or 'accum' record */
+-		if (fdt_setprop_cell(blob, node,
+-				rec->start_us ? "accum" : "mark",
+-				rec->time_us))
+-			return -EINVAL;
  	}
- 	xylem_fdt_mark(3);
+ 
+ 	return 0;

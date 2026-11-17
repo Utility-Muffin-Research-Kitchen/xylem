@@ -4,11 +4,14 @@
 # and BL31 come from rkbin, pinned and checked by sha256; U-Boot is built from
 # source. Native aarch64 in the build container, so no cross-compiler.
 #
-# The SPL on the card is Rockchip's rk356x_spl_v1.14, byte for byte the one
-# stock ships. Mainline SPL (built here too) hangs on this
-# board before it loads u-boot.itb, found 2026-11-15 by loading each SPL over
-# USB in maskrom; Rockchip's loads our u-boot.itb and boots our kernel. Back to
-# mainline SPL once we know why.
+# The SPL is mainline's, built here (2026-11-17). It used to hang on this board
+# because its card setup cut the card's power; u-boot/0020 holds the power pin.
+# Against Rockchip's rk356x_spl_v1.14, which stock ships and the card carried
+# until then: 91 KB for the boot ROM to read instead of 257 (the ROM reads the
+# card at about 3.6 MB/s), u-boot.itb read at 50 MHz instead of 25, and no
+# hash check. About 150 ms less from power-on to U-Boot (docs/bring-up.md).
+# Rockchip's SPL is still fetched: sent over USB in maskrom with the DDR init,
+# it boots a card whose own first stage doesn't (local recovery).
 #
 # Output in board/rgdsplus/bootloader: idbloader.img (DDR + SPL, sector 64) and
 # u-boot.itb (U-Boot + BL31 in a FIT, 8 MiB). genimage.cfg writes both to the
@@ -65,13 +68,8 @@ make -j"$(nproc)" \
 	BL31="$WORK/rkbin/rk3568_bl31_v1.46.elf" \
 	ROCKCHIP_TPL="$WORK/rkbin/rk3568_ddr_1056MHz_v1.26.bin"
 
-# The card's first stage: our DDR init plus Rockchip's SPL, in place of the
-# mainline-SPL idbloader.img the build just made (see the top of this file)
-./tools/mkimage -n rk3568 -T rksd \
-	-d "$WORK/rkbin/rk3568_ddr_1056MHz_v1.26.bin:$WORK/rkbin/rk356x_spl_v1.14.bin" \
-	idbloader-rkspl.img
-
+# The card's first stage is the build's idbloader.img: the DDR init and
+# mainline SPL
 mkdir -p "$OUT"
-cp idbloader-rkspl.img "$OUT/idbloader.img"
-cp u-boot.itb "$OUT/"
+cp idbloader.img u-boot.itb "$OUT/"
 ls -l "$OUT"

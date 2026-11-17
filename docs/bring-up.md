@@ -55,7 +55,8 @@ mode over USB (`2207:350a` on DC/USB with no card in), which can run a DDR
 init and an SPL sent from the Mac.
 
 - **SPL is Rockchip's** `rk356x_spl_v1.14` (the same bytes stock ships), after
-  rkbin's DDR init v1.26. Mainline SPL hangs on this board before it loads
+  rkbin's DDR init v1.26 (mainline's since 2026-11-17, "Before U-Boot: mainline
+  SPL" below). Mainline SPL hangs on this board before it loads
   `u-boot.itb`. U-Boot proper (mainline, `evb-rk3568`) and BL31 v1.46 follow.
 - **U-Boot power-cycles the card** in its preboot, through GPIO0_A5 (the
   active-low SD power switch, unknown to the EVB device tree). Without it,
@@ -649,7 +650,9 @@ only (GPIO0_C5), the charging LED, and the boot leaves it alone.
 
 - **Amber: starting.** U-Boot's preboot lights the top LED amber about 50 ms
   after power-on (each pin's level, then its direction, then the pin to GPIO,
-  so it doesn't flicker): the press registered.
+  so it doesn't flicker): the press registered. Since 2026-11-17 the SPL
+  does it first, about 0.4 s after a cold press (see the next section);
+  preboot sets it again.
 - **Green: running.** The kernel keeps it amber: green's default-state is on,
   red's is now keep in the board DTS. The boot screen turns red off once it
   has drawn, as soon as /sys is mounted.
@@ -674,6 +677,89 @@ previous state. `patches/linux/0008` reads the charger before announcing a
 plug-in, looks every 500 ms for 5 s after a plug or unplug, and announces
 whenever the reported status changes: the LED follows within about a second.
 Checked by eye, unplugging and plugging several times.
+
+## Before U-Boot: mainline SPL (2026-11-17)
+
+U-Boot started about 0.60 s after the press, 0.1 s of it the PMIC's button
+hold. U-Boot's counter can't see any of it: BL31 restarts the counter just
+before U-Boot. So, three ways in:
+
+- **The Mac's USB log** (`local/xpre`): after a warm reset (`sysrq b`), the
+  time from the link dropping to the gadget coming back, less the unit's own
+  time from the counter's start to its gadget. What's left is the time before
+  U-Boot's counter, plus however long the Mac takes to notice the gadget
+  (a constant, not known). Six resets give the same number within about a
+  millisecond. It sees a known change: the old 790 KB u-boot.itb read 13 ms
+  slower than the 650 KB one.
+- **Marks from the SPL**, once it was ours (development patches
+  `u-boot/0022`, `0023`, read with `local/xspl`): the counter in the PMU
+  GRF's spare OS registers 4 to 7 and in RAM at the end of the ramoops area,
+  which a warm reset leaves alone. The counter is running when the SPL starts,
+  started by the DDR init or the boot ROM.
+- **Timer5**, which the SPL starts and BL31 leaves alone, read by the boot
+  script (`xylem.t5=`): BL31 restarts the counter 9 ms after the SPL jumps to
+  it.
+
+With Rockchip's SPL the time before the counter was 465 ms. Its hash check of
+u-boot.itb's images was 10 ms (the image without hashes: 455 ms). Mainline SPL
+had hung here on night one; the cause was the card's power pin again.
+GPIO0_A5 switches the card's power, active low, and the SD controller's init
+drives it high when it's left as the controller's power-enable function: the
+SPL cut its own card's power. `u-boot/0020` makes it a GPIO held low before
+the SPL touches the card (U-Boot's preboot has done the same since the
+card-reading fix), and lights the top LED amber while it's there. With it,
+mainline SPL boots the card: **308 ms**. It's 91 KB against Rockchip's 257,
+for a boot ROM that reads the card at about 3.6 MB/s (padding the SPL by
+64 KB moved its start by 18.6 ms), it reads u-boot.itb at 50 MHz where
+Rockchip's ran 25, and it checks no hashes.
+
+Then, in the SPL:
+
+- **The caches on from its start** (`u-boot/0021`, as `0002` does for U-Boot
+  proper): its driver model setup ran uncached, 13 ms. Setup 16.0 to 3.4 ms.
+- **Shorter fixed waits in the card's init** (`u-boot/0024`): 2 ms after a
+  power-off that doesn't cut this card's power, 1 ms before CMD0 and 2 ms
+  after (now 1 ms after, as Linux does). The card init runs twice per boot,
+  in the SPL and in U-Boot: 15.1 to 11.2 ms and 28 to 24 ms.
+
+Now, from the counter's start (a warm reset):
+
+| Step | Time |
+|---|---|
+| boot ROM reading the SPL, then the DDR init, up to the SPL's start | 88 ms |
+| SPL setup | 3.4 ms |
+| card init | 11.1 ms |
+| reading u-boot.itb (650 KB at 50 MHz, about 17 MB/s) | 37.3 ms |
+| to the jump to BL31 | 2 ms |
+| BL31, to the counter's restart | 9 ms |
+
+and about 140 ms before the counter starts, Mac's notice included. In all,
+about **290 ms** from the reset to U-Boot (`local/xpre`), against 465.
+
+A cold boot on video (60 fps, before the SPL's caches and shorter waits): the
+top LED went amber 0.385 s after the click, U-Boot started about **0.47 s**
+after it (0.60 before), and the picture was up **1.21 s** after it (1.31 to
+1.36 before). The readout after U-Boot didn't move (picture 724 ms, SSH
+843 ms; 12 and 8 warm reboots, no fallbacks).
+
+Tried and left:
+
+- **The DDR init's settings** (rkbin's ddrbin format, read by hand: the
+  board's LPDDR3 is trained at 324, 528, 780 and then 1056 MHz, for memory
+  frequency scaling that xylem's kernel doesn't do). Zeroing the first three
+  hung the unit before the SPL (LED dark); maskrom brought it back, with
+  rkbin's DDR init and Rockchip's SPL sent over USB, which boot the card as
+  it is. Its UART off: no measurable change (307.5 ms against 309). The stock
+  DDR init stays.
+- **Maskrom without taking the card out**, through the boot ROM's download
+  flag (0xef08a53c in PMU GRF OS_REG0, then a reset): the ROM booted the card
+  as usual.
+
+Still open before U-Boot: u-boot.itb at SDR104 in the SPL (about 25 ms, but
+a cold card needs its I/O supply switched to 1.8 V over I2C from the SPL), and
+a smaller u-boot.itb. Bigger: the SPL loading the kernel itself, without
+U-Boot proper (about 0.1 s of U-Boot's start-up and its second card init),
+at the cost of boot.scr and its safety nets.
 
 ## Open: the USB link after a warm reboot (2026-11-15)
 
