@@ -15,9 +15,9 @@ Working name; private while it's brought up.
 
 It boots. On the RG DS Plus, xylem comes up to a shell over the USB cable and
 shows its boot screen on both panels: from the bootloader's start, the
-picture is up in about 0.75 s and SSH in about 0.88 s. No Wi-Fi, audio or Leaf
-yet. `docs/setup.md` gets a unit running it; `docs/bring-up.md` has how it
-got here, with measurements, and what's open.
+picture is up in about 0.73 s and SSH in about 0.85 s. No Wi-Fi, audio or
+Leaf yet. `docs/setup.md` gets a unit running it; `docs/bring-up.md` has how
+it got here, with measurements, and what's open.
 
 The hardware: a Rockchip RK3568 (four Cortex-A55), 1 GB RAM, two 1024x768 DSI
 panels, one Goodix touch, Realtek RTL8821CS Wi-Fi. It boots straight from the

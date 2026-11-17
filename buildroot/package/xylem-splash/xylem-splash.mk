@@ -8,6 +8,11 @@ XYLEM_SPLASH_VERSION = 1.0
 XYLEM_SPLASH_SITE = $(BR2_EXTERNAL_XYLEM_PATH)/package/xylem-splash/src
 XYLEM_SPLASH_SITE_METHOD = local
 XYLEM_SPLASH_LICENSE = GPL-3.0+
+# Not the splash's own: board/rgdsplus/post-image.sh compresses the kernel
+# with the host's lz4, and Buildroot has no option to build host-lz4 on its
+# own (a BR2_PACKAGE_HOST_LZ4 line in the defconfig was silently ignored, so
+# a fresh build failed in post-image). This package is always built.
+XYLEM_SPLASH_DEPENDENCIES = host-lz4
 
 define XYLEM_SPLASH_BUILD_CMDS
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -O2 -Wall -Wextra \

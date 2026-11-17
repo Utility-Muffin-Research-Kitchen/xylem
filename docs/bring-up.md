@@ -588,6 +588,58 @@ loop (pre-relocation driver model 14 ms, the console 7 ms, the live tree
 8 ms); and the repeated display-on and the DSI host's two-frame wait, which
 no longer hold the picture back.
 
+## From the button, not from U-Boot (2026-11-16)
+
+A video of a cold power-on, at 30 fps with the button's click in the audio,
+put the picture 1.11 to 1.14 s after the click, while the boot screen read
+0.77 s: U-Boot starts about 0.35 s after the click. That's the PMIC's 100 ms
+of button hold, then its power-up, the boot ROM, DDR training, the SPL
+reading u-boot.itb off the card, and BL31, none of which the counter sees
+(it restarts before U-Boot). The screens' backlights came on 0.91 s after the
+click, about 0.2 s before the picture.
+
+Measured with `local/xbench` (10 or 20 warm reboots, the boot screen's
+readout):
+
+- **The boot screen showed late.** Rockchip's DRM framebuffer has a
+  `dirty` callback, so fbdev hands userspace a shadow buffer with deferred
+  I/O: each page's first write trapped, and the drawing reached the real
+  framebuffer only after `fbdefio.delay` (50 ms), then a commit and a
+  vblank. The readout's PICTURE was when the splash finished drawing, not
+  when the screens showed it. `patches/linux/0009` drops `dirty` (it's for
+  self-refreshing panels; these are DSI panels in video mode), so fbdev maps
+  the framebuffer and what's drawn shows at the next scan. This doesn't move
+  the readout; it moves the real picture, by 50 ms or more.
+- **U-Boot's timing records**, 22 ms: `u-boot/0018` writes them as one
+  property, `/bootstage/records` ("name=us;" each), instead of a node and two
+  properties per record: 1.45 ms. The splash and `local/xtime` read it.
+- **A smaller U-Boot for the SPL to read**: unused commands, their help,
+  the other decompressors, SPI, ext4 and the eMMC driver out
+  (`rgdsplus.config`). U-Boot 506 to 366 KB, u-boot.itb 790 to 650 KB. Before
+  U-Boot, so not on the readout either. `fatwrite` (test kernels) checked.
+- **A black boot screen background** (it was 0x0f1512, very nearly black):
+  the framebuffer starts zeroed, so the first picture only draws the text.
+  About 2 ms. Drawing straight into the uncached framebuffer, pixel by
+  pixel, took 5.5 ms; now the text is drawn into ordinary memory and only
+  its rows and columns are copied. The time from the splash starting to the
+  picture stayed about 10 ms, though, so the rest is probably the splash and
+  libc being paged in from the card.
+- Tried and left: `loglevel=4` (4 ms, but it would cut the crash log that
+  reaches pstore through the console), turning off the speaker card (no
+  measurable change, kept off since it only failed; see the board DTS).
+
+U-Boot's last 10 ms before the jump, marked step by step (`u-boot/0019`,
+development): 2.5 ms in `fdt_chosen` (the KASLR seed from the hardware RNG
+among it), 2.5 ms in `arch_fixup_fdt`, 4 ms in the steps before.
+
+| From U-Boot's start | before | after |
+|---|---|---|
+| picture (readout) | 752.9 ms | 727.1 ms (707 to 741) |
+| SSH up | 873.2 ms | 845.6 ms (825 to 859) |
+
+(20 warm reboots in a row, all back, none needing the fallback.) The real
+picture, click to screen, wants another video.
+
 ## The LEDs (2026-11-16)
 
 The bring-up markers are gone (U-Boot's preboot and boot command, boot.cmd,

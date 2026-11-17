@@ -26,7 +26,6 @@
  * read by the background half once init has mounted /proc.
  * The result also goes to the kernel log, as "xylem-splash: ...".
  */
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
@@ -39,7 +38,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define BACKGROUND 0x0f1512
+#define BACKGROUND 0x000000	/* the framebuffer starts black: see show_first() */
 #define LOGO       0x7fd18b
 #define TEXT       0xb8c4bc
 #define DIM        0x5f6b64
@@ -63,38 +62,26 @@ static double kernel_s(void)
 	return now.tv_sec + now.tv_nsec / 1e9;
 }
 
-/* U-Boot's start_kernel stamp, in seconds on the counter; -1 if missing */
+/*
+ * U-Boot's start_kernel stamp, in seconds on the counter; -1 if missing. U-Boot
+ * (u-boot/0018) leaves its bootstage records in the device tree as one string,
+ * /bootstage/records: "name=us;" each.
+ */
 static double start_kernel_s(void)
 {
-	const char *base = "/proc/device-tree/bootstage";
-	DIR *dir = opendir(base);
-	struct dirent *entry;
-	double found = -1;
+	char records[8192], *p;
+	FILE *f = fopen("/proc/device-tree/bootstage/records", "r");
+	size_t n;
 
-	if (!dir)
+	if (!f)
 		return -1;
-	while (found < 0 && (entry = readdir(dir))) {
-		char path[512], name[64] = "";
-		unsigned char mark[4];
-		FILE *f;
-
-		snprintf(path, sizeof(path), "%s/%s/name", base, entry->d_name);
-		if (!(f = fopen(path, "r")))
-			continue;
-		if (fread(name, 1, sizeof(name) - 1, f) == 0)
-			name[0] = 0;
-		fclose(f);
-		if (strcmp(name, "start_kernel"))
-			continue;
-		snprintf(path, sizeof(path), "%s/%s/mark", base, entry->d_name);
-		if ((f = fopen(path, "r"))) {
-			if (fread(mark, 1, 4, f) == 4)
-				found = ((uint32_t)mark[0] << 24 | mark[1] << 16 | mark[2] << 8 | mark[3]) / 1e6;
-			fclose(f);
-		}
-	}
-	closedir(dir);
-	return found;
+	n = fread(records, 1, sizeof(records) - 1, f);
+	fclose(f);
+	records[n] = 0;
+	for (p = records; (p = strstr(p, "start_kernel=")); p++)
+		if (p == records || p[-1] == ';')
+			return strtoul(p + strlen("start_kernel="), NULL, 10) / 1e6;
+	return -1;
 }
 
 /*
@@ -157,16 +144,28 @@ static const struct {
 static uint32_t *image;
 static int width, height;
 
-/* Where fill() draws: the image in memory, or the framebuffer itself */
+/* Where fill() draws, and which rows and columns it has drawn on */
+#define MAX_ROWS 4096
 static uint32_t *canvas;
 static int canvas_stride;	/* in pixels */
+static unsigned char row_drawn[MAX_ROWS];
+static int drawn_left = 1 << 30, drawn_right = -1;
 
 static void fill(int x, int y, int w, int h, uint32_t color)
 {
-	for (int row = y; row < y + h && row < height; row++)
+	for (int row = y; row < y + h && row < height; row++) {
+		if (row < 0)
+			continue;
 		for (int col = x; col < x + w && col < width; col++)
-			if (row >= 0 && col >= 0)
+			if (col >= 0)
 				canvas[row * canvas_stride + col] = color;
+		if (row < MAX_ROWS)
+			row_drawn[row] = 1;
+	}
+	if (x < drawn_left)
+		drawn_left = x < 0 ? 0 : x;
+	if (x + w - 1 > drawn_right)
+		drawn_right = x + w - 1 < width ? x + w - 1 : width - 1;
 }
 
 static int text_width(const char *s, int scale)
@@ -251,22 +250,29 @@ static void show(const struct times *t, uint8_t *fb, int stride)
 }
 
 /*
- * The first picture, straight into the framebuffer: one row of background
- * copied to every row, then only the text's pixels, writes only (reading
- * the framebuffer is what's slow). The 3 MB image, its page faults and the
- * full copy cost about 6 ms of the boot here (17 ms to 11 ms).
+ * The first picture. The kernel hands over the framebuffer zeroed, black, and
+ * the background is black, so only the rows with text change: drawn into
+ * ordinary memory (zeroed by the kernel too, and only the pages touched get
+ * faulted in), then copied into the framebuffer, just the rows with text and
+ * just the columns it spans. The framebuffer is uncached, so 45,000
+ * single-pixel writes into it took 5.5 ms, and copying whole rows from the
+ * logo to the last line (1.7 MB) took as long. (Drawing the whole frame into
+ * memory and copying all of it, as updates do, cost about 6 ms more.)
  */
 static void show_first(const struct times *t, uint8_t *fb, int stride)
 {
-	uint32_t row[width];
-
-	for (int col = 0; col < width; col++)
-		row[col] = BACKGROUND;
-	for (int y = 0; y < height; y++)
-		memcpy(fb + (size_t)y * stride, row, (size_t)width * 4);
-	canvas = (uint32_t *)fb;
-	canvas_stride = stride / 4;
+	if (BACKGROUND != 0 || !(image = calloc((size_t)width * height, 4))) {
+		show(t, fb, stride);
+		return;
+	}
+	canvas = image;
+	canvas_stride = width;
 	render(t, 0);
+	for (int row = 0; row < height && row < MAX_ROWS; row++)
+		if (row_drawn[row] && drawn_right >= drawn_left)
+			memcpy(fb + (size_t)row * stride + (size_t)drawn_left * 4,
+			       image + (size_t)row * width + drawn_left,
+			       (size_t)(drawn_right - drawn_left + 1) * 4);
 }
 
 /* The kernel log time of "xylem: panels on", or -1 if it isn't there yet */
