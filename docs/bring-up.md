@@ -755,11 +755,48 @@ Tried and left:
   flag (0xef08a53c in PMU GRF OS_REG0, then a reset): the ROM booted the card
   as usual.
 
-Still open before U-Boot: u-boot.itb at SDR104 in the SPL (about 25 ms, but
-a cold card needs its I/O supply switched to 1.8 V over I2C from the SPL), and
-a smaller u-boot.itb. Bigger: the SPL loading the kernel itself, without
-U-Boot proper (about 0.1 s of U-Boot's start-up and its second card init),
-at the cost of boot.scr and its safety nets.
+**SDR104 in the SPL too.** With I2C, the RK8xx PMIC and regulators in the
+SPL (`rgdsplus.config`; `u-boot/0025` puts the I2C bus, the PMIC and the
+card's I/O supply, LDO5, in its device tree), the SPL switches a cold card to
+1.8 V itself and reads u-boot.itb at 150 MHz. On its own it gained nothing:
+the SPL grew 23 KB (6 ms more for the boot ROM), its card init went from 11
+to 23 ms, and u-boot.itb read at only 33 MB/s (a few small reads). Marks
+through the card init in the SPL (`u-boot/0026`, development) showed the
+same costs as in U-Boot proper, so each fix counts twice:
+
+- I2C0 at 400 kHz, as Linux runs it (the EVB tree leaves 100 kHz): the
+  PMIC's setup 5.6 to 1.8 ms.
+- No 100 us wait after every card command (`u-boot/0027`; Linux's dw_mmc
+  has none): the 36 tuning commands 4 ms to 0.4 ms.
+- The card's capabilities (the SCR and CMD6's status, 64 bytes on one data
+  line) read at 25 MHz once the card is selected, not at 400 kHz
+  (`u-boot/0028`): 2.6 ms to 0.07 ms.
+- A smaller SPL: no hashing, partitions, eMMC HS200 or banner; 115 to
+  112 KB. (The console stays: the drivers need the sprintf only it brings.)
+
+Against the committed mainline SPL, measured the same way (warm resets;
+`local/xpre` now times to the Mac's enumeration of the gadget, since macOS
+stopped logging the later network-link line, so its numbers sit higher than
+above):
+
+| | SPL at 50 MHz | SDR104 SPL |
+|---|---|---|
+| reset to U-Boot (`local/xpre`) | 345.8 ms | 327.0 ms |
+| U-Boot to `start_kernel` | 272 ms | 238 ms |
+| picture (readout) | 724 ms | 688 ms |
+| SSH up (readout) | 843 ms | 805 ms |
+
+A cold boot works: the SPL's card init is 20 ms there (10 of it the clock
+held off for the voltage switch), and U-Boot finds the card at 1.8 V. On
+video (30 fps): the LED amber about 0.41 s after the click, U-Boot about
+0.46 s, the picture about **1.17 s** after the click (1.21 s before).
+
+Still open before U-Boot: the 88 to 94 ms before the SPL starts (the boot
+ROM and the DDR init, not ours), and the ACMD41 retry and 400 kHz
+identification commands in each card init (a few ms). Bigger: the SPL
+loading the kernel itself, without U-Boot proper (about 0.1 s of U-Boot's
+start-up and its second card init), at the cost of boot.scr and its safety
+nets.
 
 ## Open: the USB link after a warm reboot (2026-11-15)
 
