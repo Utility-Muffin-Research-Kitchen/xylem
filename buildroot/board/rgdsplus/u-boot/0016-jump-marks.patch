@@ -1,0 +1,109 @@
+From: xylem
+Subject: [PATCH] arm: bootm: counter marks up to the kernel jump (development)
+
+The counter's low 32 bits in the PMU GRF's spare OS registers 4 to 7 at the
+last steps before the kernel (after the start_kernel stamp), read back from
+Linux with devmem: to split the time from U-Boot's stamp to the kernel's
+start_kernel() between the two.
+---
+--- a/arch/arm/lib/bootm.c	2026-11-17 01:06:37.211461790 +0000
++++ b/arch/arm/lib/bootm.c	2026-11-17 01:08:09.911813208 +0000
+@@ -32,6 +32,22 @@
+ #include <bootm.h>
+ #include <vxworks.h>
+ #include <asm/cache.h>
++#include <asm/io.h>
++
++/*
++ * xylem, development: the counter's low 32 bits in the PMU GRF's spare OS
++ * registers 4 to 7 (0xfdc20210..21c, zero otherwise), at the last steps
++ * before the kernel, read back from Linux with devmem.
++ */
++static inline void xylem_jump_mark(int i)
++{
++#ifdef CONFIG_ARM64
++	u64 count;
++
++	asm volatile("isb; mrs %0, cntpct_el0" : "=r"(count));
++	(void)count; (void)i;
++#endif
++}
+ 
+ #ifdef CONFIG_ARMV7_NONSEC
+ #include <asm/armv7.h>
+@@ -60,6 +76,7 @@
+ #ifdef CONFIG_BOOTSTAGE_REPORT
+ 	bootstage_report();
+ #endif
++	xylem_jump_mark(0);
+ 
+ 	board_quiesce_devices();
+ 
+@@ -72,7 +89,9 @@
+ 	 * dm_remove_devices_active() ensures that vital devices are removed in
+ 	 * a second round.
+ 	 */
++	xylem_jump_mark(1);
+ 	dm_remove_devices_active();
++	xylem_jump_mark(2);
+ 
+ 	cleanup_before_linux();
+ }
+@@ -306,6 +325,7 @@
+ 		do_nonsec_virt_switch();
+ 
+ 		update_os_arch_secondary_cores(images->os.arch);
++		xylem_jump_mark(3);
+ 
+ #ifdef CONFIG_ARMV8_SWITCH_TO_EL1
+ 		armv8_switch_to_el2((u64)images->ft_addr, 0, 0, 0,
+--- a/common/bootstage.c	2026-11-17 01:08:09.785746048 +0000
++++ b/common/bootstage.c	2026-11-17 01:08:09.911662290 +0000
+@@ -266,6 +266,14 @@
+  * @param blob	Device tree blob
+  * Return: 0 on success, != 0 on failure.
+  */
++static inline void xylem_fdt_mark(int i)
++{
++	u64 count;
++
++	asm volatile("isb; mrs %0, cntpct_el0" : "=r"(count));
++	*(volatile u32 *)(0xfdc20210UL + 4 * i) = (u32)count;
++}
++
+ static int add_bootstages_devicetree(struct fdt_header *blob)
+ {
+ 	struct bootstage_data *data = gd->bootstage;
+@@ -276,6 +284,7 @@
+ 
+ 	if (!blob)
+ 		return 0;
++	xylem_fdt_mark(0);
+ 
+ 	/*
+ 	 * Create the node for bootstage.
+@@ -284,6 +293,7 @@
+ 	bootstage = fdt_add_subnode(blob, 0, "bootstage");
+ 	if (bootstage < 0)
+ 		return -EINVAL;
++	xylem_fdt_mark(1);
+ 
+ 	/*
+ 	 * Insert the timings to the device tree in the reverse order so
+@@ -295,6 +305,8 @@
+ 
+ 		if (rec->id != BOOTSTAGE_ID_AWAKE && rec->time_us == 0)
+ 			continue;
++		if (i == 20)
++			xylem_fdt_mark(2);
+ 
+ 		node = fdt_add_subnode(blob, bootstage, simple_itoa(i));
+ 		if (node < 0)
+@@ -311,6 +323,7 @@
+ 				rec->time_us))
+ 			return -EINVAL;
+ 	}
++	xylem_fdt_mark(3);
+ 
+ 	return 0;
+ }

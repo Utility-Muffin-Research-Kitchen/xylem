@@ -5,7 +5,7 @@
 # source. Native aarch64 in the build container, so no cross-compiler.
 #
 # The SPL on the card is Rockchip's rk356x_spl_v1.14, byte for byte the one
-# stock ships. Mainline SPL (built here too, with LED markers) hangs on this
+# stock ships. Mainline SPL (built here too) hangs on this
 # board before it loads u-boot.itb, found 2026-11-15 by loading each SPL over
 # USB in maskrom; Rockchip's loads our u-boot.itb and boots our kernel. Back to
 # mainline SPL once we know why.
@@ -46,8 +46,8 @@ rm -rf "$SRC"; mkdir -p "$SRC"
 tar -C "$SRC" --strip-components=1 -xzf "$tarball"
 cd "$SRC"
 
-# The board's U-Boot patches: bring-up LED markers in SPL, the caches on early,
-# and bootstage marks (board/rgdsplus/u-boot/*.patch, in order)
+# The board's U-Boot patches, in order (board/rgdsplus/u-boot/*.patch): each
+# says what it changes and why
 for p in /src/buildroot/board/rgdsplus/u-boot/*.patch; do
 	[ -f "$p" ] || continue
 	patch -p1 < "$p"

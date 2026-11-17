@@ -2,12 +2,13 @@
 /*
  * xylem-splash: the RG DS Plus's boot screen, with how long the boot took.
  *
- * Started by inittab first of all, before even /proc and /sys are mounted
- * (each mount is an exec of busybox, and the two cost 20 ms). It draws the
- * picture once, into ordinary memory, and copies
- * it to /dev/fb0 in one go (drawn straight into the framebuffer, plastron's
- * splash took a quarter of a second). fbdev mirrors fb0 onto both panels, and
- * what's drawn there stays after this exits.
+ * Started by the kernel as init, ahead of busybox's init, which it then
+ * becomes in the same process (see done()): the picture waits neither for
+ * busybox to start nor for any of inittab. The first picture goes straight
+ * into /dev/fb0, writes only (plastron's splash, which drew into the
+ * framebuffer pixel by pixel, took a quarter of a second); updates are drawn
+ * into ordinary memory and copied in one go. fbdev mirrors fb0 onto both
+ * panels, and what's drawn there stays after this exits.
  *
  * Then it forks, so init carries on at once, and the background half fills in
  * the readout as the boot gets there:
@@ -156,12 +157,16 @@ static const struct {
 static uint32_t *image;
 static int width, height;
 
+/* Where fill() draws: the image in memory, or the framebuffer itself */
+static uint32_t *canvas;
+static int canvas_stride;	/* in pixels */
+
 static void fill(int x, int y, int w, int h, uint32_t color)
 {
 	for (int row = y; row < y + h && row < height; row++)
 		for (int col = x; col < x + w && col < width; col++)
 			if (row >= 0 && col >= 0)
-				image[row * width + col] = color;
+				canvas[row * canvas_stride + col] = color;
 }
 
 static int text_width(const char *s, int scale)
@@ -206,11 +211,12 @@ static void seconds(char *out, size_t size, const char *label, double t)
 		snprintf(out, size, "%s %.2f s", label, t);
 }
 
-static void render(const struct times *t)
+static void render(const struct times *t, int clear)
 {
 	char line[128], a[48], b[48];
 
-	fill(0, 0, width, height, BACKGROUND);
+	if (clear)
+		fill(0, 0, width, height, BACKGROUND);
 	text(240, 18, LOGO, "xylem");
 
 	seconds(a, sizeof(a), "PICTURE", t->picture);
@@ -229,11 +235,38 @@ static void render(const struct times *t)
 	text(650, 2, DIM, "SECONDS FROM U-BOOT START");
 }
 
+/*
+ * Updates: drawn into ordinary memory and copied to the framebuffer in one
+ * go, so the readout doesn't flicker as it changes.
+ */
 static void show(const struct times *t, uint8_t *fb, int stride)
 {
-	render(t);
+	if (!image && !(image = malloc((size_t)width * height * 4)))
+		return;
+	canvas = image;
+	canvas_stride = width;
+	render(t, 1);
 	for (int row = 0; row < height; row++)
 		memcpy(fb + (size_t)row * stride, image + (size_t)row * width, (size_t)width * 4);
+}
+
+/*
+ * The first picture, straight into the framebuffer: one row of background
+ * copied to every row, then only the text's pixels, writes only (reading
+ * the framebuffer is what's slow). The 3 MB image, its page faults and the
+ * full copy cost about 6 ms of the boot here (17 ms to 11 ms).
+ */
+static void show_first(const struct times *t, uint8_t *fb, int stride)
+{
+	uint32_t row[width];
+
+	for (int col = 0; col < width; col++)
+		row[col] = BACKGROUND;
+	for (int y = 0; y < height; y++)
+		memcpy(fb + (size_t)y * stride, row, (size_t)width * 4);
+	canvas = (uint32_t *)fb;
+	canvas_stride = stride / 4;
+	render(t, 0);
 }
 
 /* The kernel log time of "xylem: panels on", or -1 if it isn't there yet */
@@ -253,7 +286,43 @@ static double panels_on(int kmsg)
 	return -1;
 }
 
-int main(void)
+/*
+ * Started by the kernel as init (init=/usr/bin/xylem-splash on the command
+ * line), this is PID 1: once the picture is up it hands over to the real
+ * init, busybox, in this same process, whatever happened to the picture. A
+ * PID 1 that exits panics the kernel.
+ */
+static int pid1;
+static char **init_argv;
+
+/*
+ * The top LED: U-Boot lit it amber (red and green) at power-on, and the
+ * kernel kept it so. Red off now that the picture is up: green, running.
+ * Through /sys, so once init has mounted it; 1 when done.
+ */
+static int led_running(void)
+{
+	int fd = open("/sys/class/leds/red:status/brightness", O_WRONLY);
+	int ok;
+
+	if (fd < 0)
+		return 0;
+	ok = write(fd, "0", 1) == 1;
+	close(fd);
+	return ok;
+}
+
+static int done(int status)
+{
+	if (pid1) {
+		init_argv[0] = "/sbin/init";
+		execv("/sbin/init", init_argv);
+		execl("/bin/sh", "sh", (char *)NULL);
+	}
+	return status;
+}
+
+int main(int argc, char **argv)
 {
 	struct times t = { .uboot = -1, .init = counter_s(), .picture = -1, .ssh = -1 };
 	double offset = counter_s() - kernel_s();   /* kernel log time -> counter */
@@ -261,31 +330,36 @@ int main(void)
 	struct fb_fix_screeninfo fix;
 	double drawn;
 	uint8_t *fb;
-	int fd, kmsg;
+	int fd, kmsg, led_done = 0;
+
+	(void)argc;
+	pid1 = getpid() == 1;
+	init_argv = argv;
 
 	fd = open("/dev/fb0", O_RDWR);
 	if (fd < 0 || ioctl(fd, FBIOGET_VSCREENINFO, &var) || ioctl(fd, FBIOGET_FSCREENINFO, &fix) ||
 	    var.bits_per_pixel != 32)
-		return 1;
+		return done(1);
 	width = var.xres;
 	height = var.yres;
 	fb = mmap(NULL, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	image = malloc((size_t)width * height * 4);
-	if (fb == MAP_FAILED || !image)
-		return 1;
+	if (fb == MAP_FAILED)
+		return done(1);
 
-	show(&t, fb, fix.line_length);
+	show_first(&t, fb, fix.line_length);
 	drawn = counter_s();
 
 	/* init carries on; the rest waits for the boot in the background */
 	if (fork() != 0)
-		return 0;
+		return done(0);
 	setsid();
 
 	kmsg = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
 	for (double deadline = counter_s() + 15; counter_s() < deadline;) {
 		int changed = 0;
 
+		if (!led_done)
+			led_done = led_running();
 		if (t.uboot < 0 && (t.uboot = start_kernel_s()) >= 0)
 			changed = 1;
 		if (t.picture < 0 && kmsg >= 0) {

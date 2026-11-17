@@ -20,15 +20,6 @@
 # comments. U-Boot's old shell took one inside a quoted echo as a quote, gave
 # up on the script before it booted anything, and the card had to come out.
 #
-# Bring-up LED markers (no serial console yet). U-Boot's preboot and bootcmd
-# set the earlier ones (bootcmd leaves the top amber, bottom on, once the card
-# answers). Here: script started = top LED red, bottom still on; about to start
-# Linux = top red, bottom off. The kernel's LED drivers then turn the top green
-# and leave the bottom off. panic=0 keeps a kernel panic from rebooting, so the
-# LEDs stay at the stage it died in.
-mw.l 0xfdd60004 0x00100000
-mw.l 0xfe760000 0x40004000
-#
 # The quicker power button (the RK817 powering on after 100 ms instead of
 # 500) is set by Linux's RK817 driver now, patches/linux/0007: here it was an
 # I2C write, 12 ms of every boot.
@@ -62,11 +53,14 @@ setenv kloaded 0
 if load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${kernel}; then setenv kloaded 1; fi
 setenv kload ${load_ms}
 xmark x:kernel_loaded
-# driver_async_probe: the Goodix touch controller probes in the background.
+# panic=1: a kernel panic reboots after a second; ramoops keeps its log for
+# the next boot (/sys/fs/pstore). init=: the boot screen runs as init, then becomes busybox's init
+# (package/xylem-splash). driver_async_probe: the Goodix touch controller
+# probes in the background.
 # Its reset sequence sleeps about 90 ms, and the I2C drivers probe one after
 # the other ahead of the root mount.
-setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=0 driver_async_probe=Goodix-TS xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.apll=${apll0},${apll1},${crumode},${clksel0},${clksel2}"
+setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait rw rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-splash driver_async_probe=Goodix-TS xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.apll=${apll0},${apll1},${crumode},${clksel0},${clksel2}"
 setenv dloaded 0
 if load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb}; then setenv dloaded 1; fi
 xmark x:dtb_loaded
-test ${kloaded} = 1 && test ${dloaded} = 1 && mw.l 0xfdd60004 0x00300000 && booti ${kernel_addr_r} - ${fdt_addr_r}
+test ${kloaded} = 1 && test ${dloaded} = 1 && booti ${kernel_addr_r} - ${fdt_addr_r}

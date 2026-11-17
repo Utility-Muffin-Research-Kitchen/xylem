@@ -3,5 +3,5 @@ config BR2_PACKAGE_XYLEM_SPLASH
 	help
 	  The RG DS Plus's boot screen: the xylem name on both panels, from
 	  the moment they light, with how long the boot took (to the picture
-	  and to SSH over the cable). Started by inittab as the first thing
-	  after /proc and /sys are mounted.
+	  and to SSH over the cable). The kernel starts it as init
+	  (init=/usr/bin/xylem-splash); it then becomes busybox's init.

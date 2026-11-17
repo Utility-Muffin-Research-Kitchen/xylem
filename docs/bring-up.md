@@ -532,12 +532,84 @@ U-Boot's main loop now starts at 49.5 ms. 20 warm reboots in a row, all
 back, none needing the fallback: the kernel starting at 0.267 to 0.281 s,
 the picture at 0.814 to 0.846 s, SSH up at 0.923 to 0.957 s.
 
-Still on the table: the 34 ms from init to the splash (busybox and the
-splash are linked against glibc and paged in from the card); the kernel's
-66 ms before `start_kernel()` and 53 ms inside it before its clock starts;
-U-Boot's 49.5 ms before its main loop (pre-relocation driver model 14 ms,
-the console 7 ms, the live tree 8 ms); and the repeated display-on and the
-DSI host's two-frame wait, which no longer hold the picture back.
+**The kernel's "66 ms before start_kernel()" was U-Boot.** With the counter
+written to the PMU GRF's spare OS registers 4 to 7 at the last steps before
+the jump (`u-boot/0016`, development) and read back with devmem, the kernel
+reached `start_kernel()` 3 ms after U-Boot's jump. Before the jump, after
+its start_kernel stamp, U-Boot spent 72 ms in `bootstage_fdt_add_report()`,
+adding its timing records to the kernel's device tree: 58 records at about
+1.2 ms each. libfdt puts `/bootstage` near the start of the tree, so every
+node and property shifts the rest of the tree along, and U-Boot's memmove
+copied overlapping data to a higher address byte by byte. `u-boot/0017`
+copies it backwards by words where the ends line up (bytes first until the
+source end is aligned): 22 ms, and it's safe before the MMU too. `nokaslr`
+changed nothing, so KASLR stays. The splash's KERNEL figure is U-Boot's
+stamp, which comes before this step: the win shows from init on.
+
+| From U-Boot's start | before | after |
+|---|---|---|
+| init | 0.82 to 0.86 s | 0.756 to 0.783 s |
+| picture | 0.81 to 0.85 s | 0.765 to 0.792 s |
+| SSH up | 0.92 to 0.96 s | 0.874 to 0.900 s |
+
+(20 warm reboots in a row, all back, none needing the fallback.)
+
+**The splash as init.** From init to the splash running took 34 ms: busybox
+init starting (dynamically linked, from a cold page cache), then forking and
+execing the splash. The kernel now starts the splash itself
+(`init=/usr/bin/xylem-splash` in boot.cmd); it draws, forks its background
+half, and becomes busybox's init in the same process (PID 1), so inittab
+runs as before, minus the splash. The splash started 25 ms sooner. Linking
+it statically was slower (12 ms over 10 boots): the static binary reads more
+of itself from the card than the dynamic one spends loading glibc.
+
+**The first picture straight into the framebuffer.** The splash drew into a
+3 MB image (allocated, so 768 page faults, filled, then copied), 17 ms from
+its start to the picture. Now the first picture is one row of background
+copied to every framebuffer row, then just the text's pixels, writes only:
+11 ms. Updates to the readout still go through the image, so they don't
+flicker. Both screens checked by eye.
+
+**Deferred struct pages** (`DEFERRED_STRUCT_PAGE_INIT`): a few ms, U-Boot's
+kernel stamp to init 492 ms against 496 over 10 and 20 boots.
+
+| From U-Boot's start | before | after |
+|---|---|---|
+| picture | 0.765 to 0.792 s | 0.739 to 0.767 s |
+| SSH up | 0.874 to 0.900 s | 0.858 to 0.895 s |
+
+(20 warm reboots in a row, all back, none needing the fallback.)
+
+Still on the table: the 22 ms that's left of U-Boot's timing records (fewer
+once the development marks go); the 11 ms of the splash's first picture,
+most of it filling 3 MB of background; the kernel's 53 ms in
+`start_kernel()` before its clock starts; U-Boot's 49.5 ms before its main
+loop (pre-relocation driver model 14 ms, the console 7 ms, the live tree
+8 ms); and the repeated display-on and the DSI host's two-frame wait, which
+no longer hold the picture back.
+
+## The LEDs (2026-11-16)
+
+The bring-up markers are gone (U-Boot's preboot and boot command, boot.cmd,
+S10usbgadget, and the SPL patch that was never on the card). The top LED is
+green (GPIO0_C4) and red (GPIO3_B6), amber together; the bottom one is amber
+only (GPIO0_C5), the charging LED, and the boot leaves it alone.
+
+- **Amber: starting.** U-Boot's preboot lights the top LED amber about 50 ms
+  after power-on (each pin's level, then its direction, then the pin to GPIO,
+  so it doesn't flicker): the press registered.
+- **Green: running.** The kernel keeps it amber: green's default-state is on,
+  red's is now keep in the board DTS. The boot screen turns red off once it
+  has drawn, as soon as /sys is mounted.
+- An LED that stays amber means the boot never got to the picture.
+
+Checked by eye: amber at once, no blink at the kernel's handover, green with
+the picture. Plans for later (green when Leaf is ready, red for trouble) are
+in umrk-workspace's plans/xylem/leds.md.
+
+A kernel panic reboots after a second now (`panic=1`; it hung with
+`panic=0`, which kept the markers at the stage it died in). ramoops keeps its
+log for the next boot.
 
 ## Open: the USB link after a warm reboot (2026-11-15)
 
@@ -550,7 +622,7 @@ USB 2 PHY keeps its state across the warm reset. Next: reset the OTG
 controller and its PHY early in the boot (U-Boot's preboot, beside the card
 power cycle, or Linux). Cold power-on hasn't shown it.
 
-2026-11-16: not seen in 40 warm reboots (two soaks of 20) since U-Boot's SD
+2026-11-16: not seen in more than a hundred warm reboots since U-Boot's SD
 driver changed for SDR104 (above). Watching before calling it gone.
 
 ## The power button (2026-11-15)

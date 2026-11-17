@@ -1,12 +1,11 @@
-# xylem's inittab, in place of Buildroot's default: show the boot screen, mount
-# the basics, and run rcS (the USB-cable network and dropbear).
+# xylem's inittab, in place of Buildroot's default: mount the basics and run
+# rcS (the USB-cable network and dropbear).
 #
-# The boot screen starts first, ahead of even the /proc and /sys mounts (it
-# reads U-Boot's timing from /proc/device-tree later, in the background), and
-# forks so init doesn't wait for it. No getty anywhere: the kernel has no
-# serial driver (the debug UART isn't wired), and nothing shows a console on
-# the panels.
-::sysinit:/usr/bin/xylem-splash
+# The boot screen isn't here: the kernel starts it as init
+# (init=/usr/bin/xylem-splash in boot.cmd), and it becomes this init once the
+# picture is up, leaving its background half to fill in the readout. No getty
+# anywhere: the kernel has no serial driver (the debug UART isn't wired), and
+# nothing shows a console on the panels.
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sysfs /sys
 # pstore (ramoops): the last boot's console log, a panic included, survives a reset

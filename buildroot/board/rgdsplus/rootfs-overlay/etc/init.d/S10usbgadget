@@ -42,9 +42,6 @@ start)
 	ip link set usb0 up
 	ip addr add 10.60.0.1/24 dev usb0
 	udhcpd /etc/udhcpd.conf
-	# Bring-up marker: top LED red on beside the kernel's green (looks amber)
-	# once the gadget is bound to the UDC.
-	[ -n "$(cat UDC)" ] && for l in /sys/class/leds/*red*/brightness; do echo 255 > "$l"; done
 	;;
 stop)
 	killall udhcpd 2>/dev/null

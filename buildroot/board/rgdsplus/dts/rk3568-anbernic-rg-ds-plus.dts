@@ -148,7 +148,13 @@
 
 		red_led: led-2 {
 			color = <LED_COLOR_ID_RED>;
-			default-state = "off";
+			/*
+			 * xylem: keep. U-Boot lights the top LED amber (red and
+			 * green) at power-on; with green on here too it stays amber
+			 * through the kernel, and the boot screen turns red off when
+			 * it draws (package/xylem-splash): green, running.
+			 */
+			default-state = "keep";
 			function = LED_FUNCTION_STATUS;
 			gpios = <&gpio3 RK_PB6 GPIO_ACTIVE_HIGH>;
 		};

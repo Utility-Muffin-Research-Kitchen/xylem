@@ -83,8 +83,11 @@ On Linux, the same with `/dev/sdX` (check with `lsblk` first).
   100 ms instead of 500, and the setting stays while the battery is connected.
   Hold it for about 6 s to force it off.
 
-Both screens show the xylem boot screen, with how long the boot took: the
-picture (about 0.83 s from the bootloader's start) and SSH up (about 0.94 s).
+The top LED goes amber as soon as the bootloader runs, then green when the
+screens light. Both screens show the xylem boot screen, with how long the boot
+took: the picture (about 0.75 s from the bootloader's start) and SSH up
+(about 0.88 s). An LED that stays amber means the boot never got to the
+picture.
 
 ## 6. Log in
 
@@ -102,20 +105,18 @@ after a reboot, unplug the cable and plug it back in: see known issues.
 
 ## Known issues
 
-- **After a warm reboot, the USB link sometimes doesn't come up** (about one
-  boot in five): the screen shows the boot finished, but the computer never
-  sees the unit. Unplugging and replugging the cable brings it back. Being
-  worked on; `bring-up.md` has what's known.
-- **Night one is boot to shell and the screens.** No Wi-Fi, Bluetooth, audio
-  out, GPU acceleration or Leaf yet.
-- **Bring-up leftovers:** the LEDs still change color through the boot (they
-  were the only way to see how far a boot got before there was SSH), and a
-  kernel panic hangs instead of rebooting. Both are coming out.
+- **The USB link after a warm reboot** sometimes didn't come up on the first
+  night (about one boot in five): the screen showed the boot finished, but
+  the computer never saw the unit. It hasn't happened since the SD card
+  changes of 2026-11-16, over more than a hundred warm reboots. If it does,
+  unplug the cable and plug it back in; `bring-up.md` has what's known.
+- **Boot to shell and the screens so far.** No Wi-Fi, Bluetooth, audio out,
+  GPU acceleration or Leaf yet.
 
 ## If something goes wrong
 
-- **A kernel panic** before SSH comes up: press reset, log in, and read
-  `/sys/fs/pstore/console-ramoops-0`. It holds the previous boot's kernel
+- **A kernel panic** reboots the unit after a second. Log in and read
+  `/sys/fs/pstore/console-ramoops-0`: it holds the previous boot's kernel
   log, the panic included.
 - **No card, or a card that doesn't boot:** with the cable in DC/USB and no
   card in, a reset puts the chip in Rockchip's maskrom mode, which shows up on
