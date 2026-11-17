@@ -870,6 +870,8 @@ Found on the way:
 
 ## Under a second: the CPU clock (2026-11-17)
 
+![The power button to the picture, step by step](press-to-picture.png)
+
 Everything before Linux's cpufreq runs at the CPU clock the boot loader
 sets: the SPL, U-Boot, unpacking the kernel, and the kernel's own boot up to
 its late probes, where cpufreq-dt comes in. U-Boot's RK3568 clock driver set
