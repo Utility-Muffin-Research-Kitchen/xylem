@@ -941,7 +941,8 @@ both screens it averages 0.986 s, and 2 of 19 runs were a few ms over
 
 Headroom if it's wanted: 1416 MHz would need the SPL to raise vdd_cpu to
 1025 mV first (VSEL0, 0x80 plus 25: one I2C write, at 400 kHz in the SPL
-already), and 1800 MHz 1150 mV, what Linux runs at.
+already), and 1800 MHz 1150 mV, what Linux runs at. The SPL now runs it at
+1992 MHz: see "The CPU at 1416, then 1800, then 1992 MHz" below.
 
 ## The root mount and the panels (2026-11-17, evening)
 
@@ -1002,6 +1003,108 @@ Tried and left:
   16.6 ms on two boots in ten: the GPT is read one 4 KiB page at a time. An
   MBR partition table would be one read; that and a root made without
   `orphan_file` wait for a full card write.
+
+## The CPU at 1416, then 1800, then 1992 MHz (2026-11-17, night)
+
+The SPL now raises the CPU to 1992 MHz, in three steps over the night.
+First 1416 MHz. `u-boot/0030`: the SPL's board init (`spl_board_init`,
+`CONFIG_SPL_BOARD_INIT`) writes 1025 mV to vdd_cpu's running voltage (a Silergy SYR827 at I2C0 0x40,
+VSEL0 = 0x80 + 25), reads it back, waits 100 us for the ramp, then raises the
+CPU from 1104 to 1416 MHz. If the write or the read-back fails, the CPU stays
+at 1104 MHz, which vdd_cpu's power-on 1000 mV carries. U-Boot proper's clock
+driver keeps 1416 MHz when it finds it and sets 1104 MHz otherwise, so it
+never raises the clock without the voltage. Linux finds 1416 MHz at 1025 mV,
+one of its operating points, until cpufreq takes over. A warm reboot finds
+vdd_cpu where Linux left it (1150 mV at 1992 MHz) and sets 1025 mV the same.
+
+10 clean warm reboots, from U-Boot's start:
+
+| | 1104 MHz | 1416 MHz |
+|---|---|---|
+| U-Boot's main loop | 37.8 ms | 31.9 ms |
+| `start_kernel` | 206.1 ms | 189.2 ms |
+| init | 471.6 ms | 427.3 ms |
+| picture (readout) | 481.6 ms | 437.1 ms |
+| SSH up | 601.8 ms | 558.1 ms |
+
+The 1104 MHz column is the 300-boot soak's means (U-Boot's main loop from
+the earlier bench). About 44 ms off the picture and SSH: most of it in the
+kernel's boot before cpufreq, the rest in U-Boot and the kernel's unpacking.
+The SPL's own reads of u-boot.itb run after the raise too, so a cold boot
+gains a little more before U-Boot's start, which the readout doesn't see.
+
+Then 100 warm reboots in a row: all 100 reached Linux, none fell back
+(picture 439.4 ms, SSH 559.9 ms over the 99 with a readout). Boot 100's USB
+link never came up, for a reason that has nothing to do with the clock: the
+cable port's USB PHY failed to probe ("failed to register extcon device",
+-EEXIST). The extcon class is created by the first extcon device to
+register, with no lock; with `driver_async_probe=*` both USB PHYs register
+at once, and now and then both try to create it. Before async probing they
+probed one after the other.
+
+### 1992 and 1800 MHz: the core clock bits, measured
+
+1992 MHz (1150 mV, BL31's PLL and divider settings) hung right after the
+SPL lit the LED, twice, and so did 1800 MHz; each time the card went back to
+1416 MHz in the reader. The same register steps done by hand from Linux
+(`devmem`, the step number written to the boot flag's page first, which a
+reset keeps) found the cause, at the cost of a reset each:
+
+- From BL31's setup the steps reached 1800 MHz. From U-Boot's (a boot with
+  `cpufreq.off=1`, so the clocks stay as U-Boot left them) they hung at
+  step 7, powering the APLL down to relock it.
+- A timed busy loop, with one bit changed at a time, shows what the bits do.
+  U-Boot's driver has them wrong. The cores run from the APLL after its
+  slow-mode switch, or from GPLL with clksel0 bit 6. clksel0 bit 7 (U-Boot's
+  `CLK_CORE_PRE_SEL`) takes them from the APLL ahead of that switch, so
+  powering the APLL down stops them. clksel2 (`sclk_core`) isn't the cores'
+  clock at all but the cluster's shared clock: halving it cost about 5%.
+  (So `u-boot/0029`'s "halved CPU" was this shared clock at half the rate;
+  the cores ran at 816 MHz.) Moved onto the APLL undivided at 1992 MHz under
+  Linux, it hung the CPU.
+- CPU GRF 0x010 and 0x110, the core PVTPLL's ring length (U-Boot sets 0x2b):
+  BL31 sets 0x53, 0x43, 0x3b and 0x33 at 900, 1025, 1100 and 1150 mV. Not
+  the cause (Linux ran 3 s at 1992 MHz with 0x43), but set as BL31 does.
+
+So the raise now parks the shared clock and then the cores on GPLL, sets the
+dividers, relocks the APLL at 1800 MHz, and moves the cores back, with the
+shared clock at half the APLL, as BL31 runs it at 1416 MHz. Tested by hand
+from U-Boot's setup first (four cores flat out for 3 s), then in the SPL:
+
+| | 1416 MHz | 1800 MHz |
+|---|---|---|
+| U-Boot's main loop | 31.9 ms | 27.6 ms |
+| `start_kernel` | 189.2 ms | 181.2 ms |
+| init | 427.3 ms | 410.2 ms |
+| picture (readout) | 437.1 ms | 420.1 ms |
+| SSH up | 558.1 ms | 541.1 ms |
+
+Then 100 warm reboots in a row, all back, none fell back: picture 419.4 ms
+(the slowest 442), SSH 539.9 ms. About 17 ms more than 1416 MHz, less than
+the clock alone would give: the shared clock is at 900 MHz here, where the
+1416 MHz SPL ran it at 1416.
+
+Then 1992 MHz, the top of the operating points and what Linux runs this CPU
+at, with the same park: the same 1150 mV and GRF setting, the PLL at 24 MHz
+x 83 and the GIC, debug and peripheral clocks at 1/7, as BL31 sets them. By
+hand from U-Boot's setup first, then in the SPL; the shared clock is at
+996 MHz.
+
+| | 1800 MHz | 1992 MHz |
+|---|---|---|
+| U-Boot's main loop | 27.6 ms | 25.9 ms |
+| `start_kernel` | 181.2 ms | 176.0 ms |
+| init | 410.2 ms | 396.4 ms |
+| picture (readout) | 420.1 ms | 406.4 ms |
+| SSH up | 541.1 ms | 529.4 ms |
+
+Then 50 warm reboots in a row, all back, none fell back: picture 409.0 ms
+(the slowest 434), SSH 531.2 ms. Cold boots (a power-off and the button,
+vdd_cpu from its power-on 1000 mV) came up the same way: three at 1800 MHz
+(picture 0.448 s on the last), two at 1992 MHz (0.433 s). The 1800 MHz
+SPL had development LED marks for each step (which is how its hang showed
+up inside the raise); they're gone, and 10 reboots without them read
+picture 409.3 ms, SSH 531.6 ms.
 
 ## Open: the USB link after a warm reboot (2026-11-15)
 
