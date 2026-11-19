@@ -3,7 +3,7 @@
 IMAGE := xylem-builder
 VOLUME := xylem-work
 
-.PHONY: all builder volume image toolchain linux-rebuild bootloader shell clean copy-out
+.PHONY: all builder volume image rebuild toolchain linux-rebuild bootloader shell clean copy-out
 
 all: image
 
@@ -60,6 +60,16 @@ copy-out:
 		[ "$$want" = "$$got" ] || { echo "copy-out: sdcard.img came out different, not using it" >&2; exit 1; }; \
 		chown $(shell id -u):$(shell id -g) /out/sdcard.img.part; mv /out/sdcard.img.part /out/sdcard.img'
 	@ls -l out
+
+# Everything again from what's in the repository: run this after a pull.
+# Buildroot builds each package once and doesn't notice when its inputs here
+# change (the kernel patches, linux.config, the DTS, boot.cmd, the splash, the
+# defconfig), and it never deletes files from the root that the overlay no
+# longer has, so a plain `make` after a pull can mix new and old. This keeps
+# the downloads and Buildroot itself, drops the rest of the build.
+rebuild: builder volume
+	docker run --rm -v $(VOLUME):/work $(IMAGE) rm -rf /work/output
+	$(MAKE) image
 
 clean:
 	docker volume rm $(VOLUME) 2>/dev/null || true

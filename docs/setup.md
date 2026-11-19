@@ -50,9 +50,17 @@ never goes into git.
 make
 ```
 
-The first build takes a while: it builds the cross-compiler first. After that
-`make` only rebuilds what changed. The result is `out/sdcard.img`. Logs go to
-the terminal; `make shell` gives you a shell in the build container.
+The first build takes a while: it builds the cross-compiler first. The result
+is `out/sdcard.img`. Logs go to the terminal; `make shell` gives you a shell in
+the build container.
+
+**After a pull, run `make rebuild`, not `make`.** Buildroot builds each part
+once and doesn't notice when its inputs in the repository change: a plain
+`make` after a pull keeps the old kernel, device tree, boot script and boot
+screen, but takes the new root files and the new bootloader. That mix may not
+boot (the top LED stays amber). `make rebuild` keeps the downloads and builds
+everything else again from the repository, the cross-compiler included, so it
+takes about as long as the first build.
 
 The bootloader is already in the repository
 (`buildroot/board/rgdsplus/bootloader/`), so `make` uses it as is.
