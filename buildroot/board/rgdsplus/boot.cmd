@@ -44,7 +44,7 @@ setenv try 0
 if test ${run_main} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /Image.try && test ! -e ${devtype} ${devnum}:${distro_bootpart} /tried; then setenv try 1; fi
 if test ${try} = 1; then fatwrite ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} /tried 1; setenv kernel /Image.try; fi
 if test ${try} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try.dtb; then setenv dtb /try.dtb; fi
-# The CPU clock is the boot loader's: 1992 MHz, set by the SPL once it has
+# The CPU clock is the boot loader's: 1800 MHz, set by the SPL once it has
 # raised vdd_cpu (u-boot/0029, 0030). Until 2026-11-17 a write here undid
 # U-Boot's halving of it.
 xmark x:try_checks

@@ -1,18 +1,18 @@
 From: xylem
-Subject: [PATCH] rockchip: rk3568: the CPU at 1992 MHz from the SPL's board init on
+Subject: [PATCH] rockchip: rk3568: the CPU at 1800 MHz from the SPL's board init on
 
-1992 MHz, the top of the RK3568's operating points and what Linux runs this
-CPU at, needs 1150 mV; vdd_cpu (a Silergy SYR827 at I2C0 0x40) comes up at
+1800 MHz needs 1150 mV; vdd_cpu (a Silergy SYR827 at I2C0 0x40) comes up at
 1000 mV, enough for the 1104 MHz the clock driver sets (u-boot/0029). The
 SPL's board init writes 1150 mV to the regulator's running voltage, reads it
 back, waits for the ramp, sets the CPU GRF field BL31 sets at that voltage,
-then raises the CPU clock with the PLL and divider settings BL31 uses for
-1992 MHz. The raise parks the cores and the cluster's shared clock on GPLL
-while the APLL relocks: U-Boot's own path takes the cores off the APLL ahead
-of its slow-mode switch, so powering the APLL down stopped them. U-Boot
-proper's clock driver keeps the raised clock; any other it finds goes to
-1104 MHz as before, so a failed write leaves the CPU at a clock its voltage
-carries.
+then raises the CPU clock to 1800 MHz. Not 1992 MHz, the top of the RK3568's
+operating points: raised to it here, a second RG DS Plus never booted,
+though its chip runs 1992 MHz under Linux. The raise parks the cores and the
+cluster's shared clock on GPLL while the APLL relocks: U-Boot's own path
+takes the cores off the APLL ahead of its slow-mode switch, so powering the
+APLL down stopped them. U-Boot proper's clock driver keeps the raised clock;
+any other it finds goes to 1104 MHz as before, so a failed write leaves the
+CPU at a clock its voltage carries.
 ---
 --- a/arch/arm/include/asm/arch-rockchip/cru_rk3568.h
 +++ b/arch/arm/include/asm/arch-rockchip/cru_rk3568.h
@@ -24,7 +24,7 @@ carries.
 + * xylem: the SPL raises the CPU to this once it has raised vdd_cpu for it
 + * (rk3568.c, spl_board_init), and U-Boot proper keeps it.
 + */
-+#define APLL_RAISED_HZ	(1992 * MHz)
++#define APLL_RAISED_HZ	(1800 * MHz)
  #define GPLL_HZ		(1188 * MHz)
  #define CPLL_HZ		(1000 * MHz)
  #define PPLL_HZ		(200 * MHz)
@@ -45,12 +45,12 @@ carries.
  
  static struct rockchip_cpu_rate_table rk3568_cpu_rates[] = {
 +	/*
-+	 * xylem: 1992 MHz for the SPL's raise (APLL_RAISED_HZ), with the
-+	 * dividers BL31 sets for it when Linux asks for 1992 MHz (read from
-+	 * the CRU on the RG DS Plus): the core's bus clocks at 1/2, the GIC,
-+	 * debug and peripheral clocks at 1/7.
++	 * xylem: 1800 MHz for the SPL's raise (APLL_RAISED_HZ), with the
++	 * dividers of 1416 MHz below: the core's bus clocks at 1/2, the GIC,
++	 * debug and peripheral clocks at 1/6. (1992 MHz, with BL31's 1/7 for
++	 * it, booted one RG DS Plus but not another; see rk3568.c.)
 +	 */
-+	RK3568_CPUCLK_RATE(1992000000, 1, 6),
++	RK3568_CPUCLK_RATE(1800000000, 1, 5),
  	RK3568_CPUCLK_RATE(1416000000, 1, 5),
  	RK3568_CPUCLK_RATE(1296000000, 1, 5),
  	RK3568_CPUCLK_RATE(1200000000, 1, 3),
@@ -58,8 +58,8 @@ carries.
  
  static struct rockchip_pll_rate_table rk3568_pll_rates[] = {
  	/* _mhz, _refdiv, _fbdiv, _postdiv1, _postdiv2, _dsmpd, _frac */
-+	/* xylem: as BL31 and Linux set it, 24 MHz x 83 */
-+	RK3036_PLL_RATE(1992000000, 1, 83, 1, 1, 1, 0),
++	/* xylem: as BL31 and Linux set it, 24 MHz x 75 */
++	RK3036_PLL_RATE(1800000000, 1, 75, 1, 1, 1, 0),
  	RK3036_PLL_RATE(1608000000, 1, 67, 1, 1, 1, 0),
  	RK3036_PLL_RATE(1416000000, 1, 118, 2, 1, 1, 0),
  	RK3036_PLL_RATE(1296000000, 1, 108, 2, 1, 1, 0),
@@ -183,21 +183,26 @@ carries.
  
  #define PMUGRF_BASE			0xfdc20000
  #define GRF_BASE			0xfdc60000
-@@ -166,6 +169,57 @@
+@@ -166,6 +169,62 @@
  	return 0;
  }
  
 +#ifdef CONFIG_XPL_BUILD
 +/*
-+ * xylem, RG DS Plus: the CPU at 1992 MHz from here on, for the rest of the
-+ * SPL, U-Boot and the kernel's boot up to cpufreq: the top of the RK3568's
-+ * operating points, what Linux runs this CPU at. It needs 1150 mV, and
++ * xylem, RG DS Plus: the CPU at 1800 MHz from here on, for the rest of the
++ * SPL, U-Boot and the kernel's boot up to cpufreq. It needs 1150 mV, and
 + * vdd_cpu (a Silergy SYR827 at I2C0 0x40, 712.5 mV plus 12.5 mV a step,
 + * VSEL0 the running voltage) comes up at 1000 mV. So the voltage first, read
 + * back, then the CPU GRF setting BL31 uses at that voltage, then the clock.
 + * If the write or the read-back fails, the CPU stays at APLL_HZ (1104 MHz),
 + * which 1000 mV carries. A warm reboot finds vdd_cpu where Linux left it,
 + * 1150 mV at 1992 MHz.
++ *
++ * Not 1992 MHz, the top of the RK3568's operating points and what Linux runs
++ * this CPU at: raised to it here, one RG DS Plus booted and another didn't
++ * (the LED stayed amber), though that one's chip runs 1992 MHz under Linux.
++ * Waiting 1 ms for the voltage, with the ramp set to Linux's 4 mV/us, didn't
++ * change that. 1800 MHz boots both, about 10 ms behind 1992.
 + */
 +#define VDD_CPU_I2C_ADDR	0x40
 +#define VDD_CPU_VSEL0		0x00

@@ -942,7 +942,8 @@ both screens it averages 0.986 s, and 2 of 19 runs were a few ms over
 Headroom if it's wanted: 1416 MHz would need the SPL to raise vdd_cpu to
 1025 mV first (VSEL0, 0x80 plus 25: one I2C write, at 400 kHz in the SPL
 already), and 1800 MHz 1150 mV, what Linux runs at. The SPL now runs it at
-1992 MHz: see "The CPU at 1416, then 1800, then 1992 MHz" below.
+1800 MHz (1992 MHz for a few days): see "The CPU at 1416, then 1800, then
+1992 MHz" below.
 
 ## The root mount and the panels (2026-11-17, evening)
 
@@ -1006,7 +1007,8 @@ Tried and left:
 
 ## The CPU at 1416, then 1800, then 1992 MHz (2026-11-17, night)
 
-The SPL now raises the CPU to 1992 MHz, in three steps over the night.
+The SPL raised the CPU to 1992 MHz, in three steps over the night, and went
+back to 1800 MHz on 2026-11-20 (the end of this section).
 First 1416 MHz. `u-boot/0030`: the SPL's board init (`spl_board_init`,
 `CONFIG_SPL_BOARD_INIT`) writes 1025 mV to vdd_cpu's running voltage (a Silergy SYR827 at I2C0 0x40,
 VSEL0 = 0x80 + 25), reads it back, waits 100 us for the ramp, then raises the
@@ -1105,6 +1107,30 @@ vdd_cpu from its power-on 1000 mV) came up the same way: three at 1800 MHz
 SPL had development LED marks for each step (which is how its hang showed
 up inside the raise); they're gone, and 10 reboots without them read
 picture 409.3 ms, SSH 531.6 ms.
+
+### Back to 1800 MHz (2026-11-20)
+
+A second RG DS Plus, a developer's, never booted the 1992 MHz SPL: the LED
+stayed amber over several cold boots. Their bisect put it exactly at the
+1992 MHz commit (66c0d39); the 1104 MHz SPL before it boots. Yet that chip
+holds 1992 MHz under Linux. Stepped through 1416, 1608, 1800 and 1992 MHz
+with four cores flat out for 20 s at each, it read the same clock settings
+and vdd_cpu as this unit (1150 mV at 1800 and 1992 MHz). Only the CPU GRF
+field differs, one step up at every voltage: 0x4b, 0x43 and 0x3b at 1025,
+1100 and 1150 mV, against 0x43, 0x3b and 0x33 here. BL31 picks it per chip,
+so the two chips are binned differently; the SPL writes 0x3b, what that chip
+runs at 1150 mV anyway.
+
+The 1800 MHz SPL boots it (picture 0.68 s there; its boots run slower than
+this unit's for a reason not looked into yet). A 1992 MHz SPL that set
+vdd_cpu's ramp to Linux's 4 mV/us and waited 1 ms instead of 200 us still
+left it amber. On this unit that build booted as before, and showed the
+SYR827 powering on at its fastest ramp, 64 mV/us (control register 0x80), so
+a slow ramp was never the cause. Cause not found: with no serial console on
+that unit, nothing says where it stops.
+
+So the SPL raises the CPU to 1800 MHz again, the rate soaked here at 100 of
+100 (picture 419.4 ms, about 10 ms behind 1992 MHz).
 
 ## Open: the USB link after a warm reboot (2026-11-15)
 
