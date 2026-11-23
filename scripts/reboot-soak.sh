@@ -34,7 +34,9 @@
 # stuck boot needs them at the unit.
 #
 # The log goes to local/soak-<date>-<host>.log (-o to change it): one line
-# per boot, then the full report of every boot that wasn't all good. SSH as
+# per boot, then the full report of every boot that wasn't all good, which
+# also goes to <log>-details.log as the soak runs; for a boot that reset by
+# itself or got stuck, with the whole pstore console of that boot. SSH as
 # root with the key in XYLEM_SSH_KEY if set, else ssh's own choice. No
 # host-key check: dropbear's keys are on a tmpfs, new every boot.
 set -eu
@@ -122,8 +124,8 @@ id=$(boot_id)
 prev_seq=
 stuck=0
 hidden=0
-details=$(mktemp)
-trap 'rm -f "$details"' EXIT
+details="${out%.log}-details.log"
+: > "$details"
 
 i=1
 while [ "$i" -le "$n" ]; do
@@ -156,17 +158,32 @@ while [ "$i" -le "$n" ]; do
 	init=$(printf '%s\n' "$readout" | sed -n 's/.*init \([0-9.]*\).*/\1/p')
 	sshup=$(printf '%s\n' "$readout" | sed -n 's/.*ssh \([0-9.]*\).*/\1/p')
 	log "$i	${seq:--}	${deg:--}	$secs	$(field "$b" script)	$(field "$b" last)	$(field "$b" cycled)	${init:--}	${sshup:--}	$(field "$b" lphase)	$(field "$b" pstore | cut -c1-40)	$(field "$b" mmcerr | cut -c1-120)${note:+	$note}"
-	case "$trail" in
-	*stopped*|-|"")
+	# A panic shows in pstore's last line (the first boot of a soak has
+	# no number before it to compare with)
+	case "$(field "$b" pstore)" in
+	*"Rebooting in"*|*"Kernel panic"*) note=${note:-panic} ;;
+	esac
+	stopped=
+	case "$trail" in *stopped*|-|"") stopped=1 ;; esac
+	if [ -n "$stopped" ] || [ -n "$note" ]; then
 		{
 			echo "## boot $i (trail $seq)${note:+, $note}"
 			echo "$trail"
 			ll=$(field "$b" lastlog)
 			[ -z "$ll" ] || echo "lastlog: $ll"
+			# The boot before this one reset by itself, panicked or got
+			# stuck: its whole console, as ramoops kept it (a crash's
+			# PC, with exception-trace or print-fatal-signals on). A
+			# stuck boot can be one the trail calls good: it got to
+			# Linux and was stuck there.
+			if [ -n "$note" ]; then
+				echo "pstore (the boot before):"
+				ssh_ 'cat /sys/fs/pstore/console-ramoops-0' 2>/dev/null |
+					sed 's/^/  /'
+			fi
 			echo "mmc: $(field "$b" mmc) tune: $(field "$b" tune) kload: $(field "$b" kload)"
 		} >> "$details"
-		;;
-	esac
+	fi
 	if [ "$note" = after-reset ] && [ "$stop_on_stuck" = 1 ]; then
 		break
 	fi
