@@ -1160,6 +1160,37 @@ After it, 300 warm reboots in a row (`local/xsoak2`) all came back, none
 through the fallback script and none with U-Boot's card retry: so far 1 in
 about 395.
 
+2026-11-23, on the Green Genes unit (its own card, a Netac, at SDR104): 3
+stuck in about 65 warm reboots, the top LED amber (so the SPL ran), pstore
+holding the boot before each time. And two boots through `boot.good.scr`
+whose boot before had cleared the mark: in between, a boot nobody saw got to
+`booti` and reset by itself. Nothing says where any of them stopped, so
+`u-boot/0031` adds a boot trail: each boot's steps, from the SPL's start to
+the jump to the kernel, and what the SPL and U-Boot print, in the boot
+flag's page, which a reset keeps. The next boot reports the two before it
+in `/proc/device-tree/chosen/xylem,trail` ("good", or where it stopped),
+and the log of a kernel that died before ramoops in `xylem,lastlog`. The
+SPL giving up and the end of the boot command now light the top LED red
+alone. `scripts/reboot-soak.sh` reboots over SSH and logs it all per boot.
+The evidence, the hypotheses and the way to a fix are in umrk-workspace's
+`plans/xylem/warm-reboot-hangs.md`.
+
+On the unit the same evening, the trail found its first failure in its own
+build: the SPL's read of atf-6 at SDR104 ends in a data CRC error
+(RINTSTS 0xa4) every boot, at card sectors 17474 and 17476, which hold data
+in the new u-boot.itb's layout and zeros in the old one. Linux reads them
+fine at its phase (40 degrees; the SPL's is 280). And with no stop command
+after a failed read, every read after it failed too, so the SPL gave up.
+`u-boot/0032` stops the read and tries it again; its re-tune finds the same
+phases and doesn't help. `u-boot/0033` steps down the bus mode from the
+second failure on (SD high speed, 50 MHz), stops the DMA wait at a data
+error, resets the FIFO and DMA after one, and flags each retry and
+step-down in the trail. 100 warm reboots on it: none stuck, every boot
+through the SPL's step-down, and 3 that reset by themselves, each a kernel
+panic because `xylem-splash` (PID 1) died of SIGSEGV. `scripts/read-trail.sh`
+reads the trail out of RAM over SSH, for a boot whose U-Boot didn't report
+it.
+
 ## The power button (2026-11-15)
 
 The RK817 powers on once the button has been held for 500 ms (its OTP
