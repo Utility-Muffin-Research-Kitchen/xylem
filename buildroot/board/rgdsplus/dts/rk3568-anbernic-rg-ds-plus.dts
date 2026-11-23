@@ -39,7 +39,10 @@
 		 * just before it starts the kernel, and Linux clears it once the
 		 * boot is through (/etc/init.d/S99bootdone). Finding the mark
 		 * still set, the next boot.scr leaves the boot to boot.good.scr.
-		 * RAM keeps it across a reset, as it keeps ramoops.
+		 * RAM keeps it across a reset, as it keeps ramoops. From 0x40 the
+		 * page holds the boot loader's boot trail (u-boot/0031), the steps
+		 * of the last three boots; U-Boot reports it to Linux in
+		 * /chosen/xylem,trail.
 		 */
 		bootflag@30040000 {
 			reg = <0x0 0x30040000 0x0 0x1000>;

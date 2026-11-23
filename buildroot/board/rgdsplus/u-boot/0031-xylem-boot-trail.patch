@@ -1,0 +1,985 @@
+From: xylem
+Subject: [PATCH] rockchip: rk3568: a boot trail in RAM that a reset keeps
+
+On 2026-11-23 the Green Genes RG DS Plus stuck on 3 of about 65 warm
+reboots: the top LED amber, pstore holding only the boot before. Two more
+boots reset by themselves after boot.cmd had set its boot mark. Nothing is
+wired to the UART, so nothing said where any of them stopped.
+
+Each boot now leaves a record in the page at 0x30040000, from 0x40 on (the
+first word stays boot.cmd's boot mark). The board's device tree reserves
+the page, and a warm reset or the reset button keeps it, as they keep
+ramoops. The SPL opens the record (the boot's number, the CRU's reset
+status, the boot mark as the boot before left it); the SPL's steps, every
+bootstage mark of U-Boot proper and the jump to the kernel add marks; an
+exception adds where it was (ELR, LR, ESR); the SPL's CPU raise marks
+the APLL's relock (its lock wait has no time limit) and each card tuning
+its window; and what the SPL and U-Boot
+print goes into a ring of the last 528 characters. Three records, each
+write cleaned out of the cache at once, since a hang never flushes it.
+
+When U-Boot starts the kernel it reports the two boots before in the
+kernel's device tree, /chosen/xylem,trail: "good", or where that boot
+stopped, with its marks and console. If the boot just before reached the
+kernel and never finished, that kernel's log is looked for in its .bss,
+which the next load doesn't reach, and goes in /chosen/xylem,lastlog.
+The device tree keeps 8 KB of room for this and the bootstage records.
+
+The SPL failing to load u-boot.itb now lights the top LED red alone, as
+the end of the boot command does (rgdsplus.config), plans/xylem/leds.md's
+"something's wrong".
+---
+diff --color -ruN a/arch/arm/lib/bootm.c b/arch/arm/lib/bootm.c
+--- a/arch/arm/lib/bootm.c	2026-11-23 14:13:28
++++ b/arch/arm/lib/bootm.c	2026-11-23 14:18:19
+@@ -37,6 +37,7 @@
+ #include <asm/armv7.h>
+ #endif
+ #include <asm/setup.h>
++#include <xylem_trail.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -297,9 +298,18 @@
+ 		(ulong) kernel_entry);
+ 	bootstage_mark(BOOTSTAGE_ID_RUN_OS);
+ 
++	/*
++	 * xylem: the boot trail's report on the boots before this one, in the
++	 * kernel's device tree (/chosen/xylem,trail; common/xylem_trail.c)
++	 */
++	if (!fake)
++		xylem_trail_fdt(images->ft_addr, images->ep);
++
+ 	announce_and_cleanup(fake);
+ 
+ 	if (!fake) {
++		/* xylem: the last mark of the boot trail, caches off */
++		xylem_trail_jump();
+ #ifdef CONFIG_ARMV8_PSCI
+ 		armv8_setup_psci();
+ #endif
+diff --color -ruN a/arch/arm/lib/interrupts_64.c b/arch/arm/lib/interrupts_64.c
+--- a/arch/arm/lib/interrupts_64.c	2026-11-23 14:18:56
++++ b/arch/arm/lib/interrupts_64.c	2026-11-23 14:19:15
+@@ -11,6 +11,7 @@
+ #include <linux/compiler.h>
+ #include <efi_loader.h>
+ #include <semihosting.h>
++#include <xylem_trail.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -83,7 +84,18 @@
+ 
+ void show_regs(struct pt_regs *regs)
+ {
++	ulong reloc = (gd->flags & GD_FLG_RELOC) ? gd->reloc_off : 0;
++	char phase = IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U';
+ 	int i;
++
++	/*
++	 * xylem: where it stopped, in the boot trail (common/xylem_trail.c),
++	 * as addresses in u-boot.map or u-boot-spl.map. The dump below goes
++	 * to the trail's console too, but its start may not fit.
++	 */
++	xylem_trail_markx(phase, "elr", regs->elr - reloc);
++	xylem_trail_markx(phase, "lr", regs->regs[30] - reloc);
++	xylem_trail_markx(phase, "esr", regs->esr);
+ 
+ 	if (gd->flags & GD_FLG_RELOC)
+ 		printf("elr: %016lx lr : %016lx (reloc)\n",
+diff --color -ruN a/arch/arm/mach-rockchip/rk3568/rk3568.c b/arch/arm/mach-rockchip/rk3568/rk3568.c
+--- a/arch/arm/mach-rockchip/rk3568/rk3568.c	2026-11-23 14:13:28
++++ b/arch/arm/mach-rockchip/rk3568/rk3568.c	2026-11-23 14:18:04
+@@ -15,6 +15,7 @@
+ #include <asm/arch-rockchip/hardware.h>
+ #include <dt-bindings/clock/rk3568-cru.h>
+ #include <linux/delay.h>
++#include <xylem_trail.h>
+ 
+ #define PMUGRF_BASE			0xfdc20000
+ #define GRF_BASE			0xfdc60000
+@@ -204,13 +205,25 @@
+ void spl_board_init(void)
+ {
+ 	struct udevice *chip, *cru;
++	int ret;
+ 
+-	if (i2c_get_chip_for_busnum(0, VDD_CPU_I2C_ADDR, 1, &chip))
++	/* xylem: each step in the boot trail (common/xylem_trail.c) */
++	ret = i2c_get_chip_for_busnum(0, VDD_CPU_I2C_ADDR, 1, &chip);
++	if (ret) {
++		xylem_trail_markv('S', "vdd_i2c", ret);
+ 		return;
+-	if (dm_i2c_reg_write(chip, VDD_CPU_VSEL0, VDD_CPU_RAISED))
++	}
++	ret = dm_i2c_reg_write(chip, VDD_CPU_VSEL0, VDD_CPU_RAISED);
++	if (ret) {
++		xylem_trail_markv('S', "vdd_w", ret);
+ 		return;
+-	if (dm_i2c_reg_read(chip, VDD_CPU_VSEL0) != VDD_CPU_RAISED)
++	}
++	ret = dm_i2c_reg_read(chip, VDD_CPU_VSEL0);
++	if (ret != VDD_CPU_RAISED) {
++		xylem_trail_markv('S', "vdd_r", ret);
+ 		return;
++	}
++	xylem_trail_mark('S', "vdd");
+ 	/* 150 mV up at the 2.3 mV/us of the board's device tree: 65 us */
+ 	udelay(200);
+ 
+@@ -221,7 +234,8 @@
+ 					DM_DRIVER_GET(rockchip_rk3568_cru),
+ 					&cru))
+ 		return;
+-	rk3568_armclk_raise(cru);
++	ret = rk3568_armclk_raise(cru);
++	xylem_trail_markv('S', "cpu", ret);
+ }
+ #endif
+ 
+diff --color -ruN a/arch/arm/mach-rockchip/spl.c b/arch/arm/mach-rockchip/spl.c
+--- a/arch/arm/mach-rockchip/spl.c	2026-11-23 14:13:28
++++ b/arch/arm/mach-rockchip/spl.c	2026-11-23 14:18:04
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <cpu_func.h>
++#include <xylem_trail.h>
+ #include <debug_uart.h>
+ #include <dm.h>
+ #include <hang.h>
+@@ -148,16 +149,24 @@
+ 	writel(1, 0xfe5f00b0);
+ 
+ 	xylem_spl_early_caches();
++	/*
++	 * xylem: this boot's record in the boot trail (common/xylem_trail.c),
++	 * once the MMU and caches are on: from here each step leaves a mark
++	 */
++	xylem_trail_start();
+ 	board_early_init_f();
+ 	xylem_spl_step(0);
+ 
+ 	ret = spl_early_init();
+ 	if (ret) {
+ 		printf("spl_early_init() failed: %d\n", ret);
++		xylem_trail_giveup('S', "early_init");
+ 		hang();
+ 	}
++	xylem_trail_mark('S', "dm");
+ 	xylem_spl_step(1);
+ 	arch_cpu_init();
++	xylem_trail_mark('S', "cpu_init");
+ 
+ 	rockchip_stimer_init();
+ 
+@@ -186,11 +195,15 @@
+ 	xylem_spl_step(4);
+ 	preloader_console_init();
+ 	xylem_spl_mark(1);
++	xylem_trail_mark('S', "init_f");
+ }
+ 
+ void spl_board_prepare_for_boot(void)
+ {
+ 	xylem_spl_mark(3);
++	/* xylem: the hand-over to BL31, in the boot trail */
++	xylem_trail_mark('S', "bl31");
++	xylem_trail_flag(XYLEM_TRAIL_BL31);
+ 	if (!IS_ENABLED(CONFIG_ARM64) || CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
+ 		return;
+ 
+diff --color -ruN a/boot/image-fdt.c b/boot/image-fdt.c
+--- a/boot/image-fdt.c	2026-11-23 14:18:56
++++ b/boot/image-fdt.c	2026-11-23 14:19:15
+@@ -701,9 +701,13 @@
+ 	if (CONFIG_IS_ENABLED(LMB) && lmb)
+ 		lmb_free(map_to_sysmem(blob), fdt_totalsize(blob), LMB_NONE);
+ 
+-	/* xylem (plastron's): leave room for the bootstage record added after this */
++	/*
++	 * xylem (plastron's): leave room for the bootstage record added after
++	 * this. 8 KB, not 4: the boot trail's report on a boot that stopped
++	 * goes in too (common/xylem_trail.c), and takes up to about 4 KB.
++	 */
+ 	bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "f:verify_event");	/* xylem, dev */
+-	ret = fdt_shrink_to_minimum(blob, 4096);
++	ret = fdt_shrink_to_minimum(blob, 8192);
+ 	if (ret < 0)
+ 		goto err;
+ 	of_size = ret;
+diff --color -ruN a/common/Makefile b/common/Makefile
+--- a/common/Makefile	2026-11-23 14:13:28
++++ b/common/Makefile	2026-11-23 14:18:04
+@@ -73,6 +73,8 @@
+ obj-$(CONFIG_HWCONFIG) += hwconfig.o
+ obj-$(CONFIG_BOUNCE_BUFFER) += bouncebuf.o
+ obj-$(CONFIG_$(PHASE_)SERIAL) += console.o
++# xylem: the RG DS Plus's boot trail, in the SPL and U-Boot both
++obj-$(CONFIG_ROCKCHIP_RK3568) += xylem_trail.o
+ 
+ obj-$(CONFIG_CROS_EC) += cros_ec.o
+ obj-y += dlmalloc.o
+diff --color -ruN a/common/bootstage.c b/common/bootstage.c
+--- a/common/bootstage.c	2026-11-23 14:13:28
++++ b/common/bootstage.c	2026-11-23 14:18:04
+@@ -11,6 +11,7 @@
+ #define LOG_CATEGORY	LOGC_BOOT
+ 
+ #include <bootstage.h>
++#include <xylem_trail.h>
+ #include <hang.h>
+ #include <log.h>
+ #include <malloc.h>
+@@ -118,6 +119,20 @@
+ {
+ 	struct bootstage_data *data = gd->bootstage;
+ 	struct bootstage_record *rec;
++
++	/*
++	 * xylem: every mark goes in the boot trail as well (common/
++	 * xylem_trail.c), so a boot that stops in U-Boot says where. A mark
++	 * without a name is a known one: its id.
++	 */
++	if (name) {
++		xylem_trail_mark('U', name);
++	} else {
++		char id_name[12];
++
++		snprintf(id_name, sizeof(id_name), "id%d", id);
++		xylem_trail_mark('U', id_name);
++	}
+ 
+ 	/*
+ 	 * initf_bootstage() is called very early during boot but since hang()
+diff --color -ruN a/common/console.c b/common/console.c
+--- a/common/console.c	2026-11-23 14:13:28
++++ b/common/console.c	2026-11-23 14:18:04
+@@ -22,6 +22,7 @@
+ #include <env_internal.h>
+ #include <video_console.h>
+ #include <watchdog.h>
++#include <xylem_trail.h>
+ #include <asm/global_data.h>
+ #include <linux/delay.h>
+ 
+@@ -714,6 +715,8 @@
+ 		return;
+ 
+ 	console_record_putc(c);
++	/* xylem: into the boot trail too (common/xylem_trail.c) */
++	xylem_trail_putc(c);
+ 
+ 	/* sandbox can send characters to stdout before it has a console */
+ 	if (IS_ENABLED(CONFIG_SANDBOX) && !(gd->flags & GD_FLG_SERIAL_READY)) {
+@@ -755,6 +758,8 @@
+ 		return;
+ 
+ 	console_record_puts(s);
++	/* xylem: into the boot trail too (common/xylem_trail.c) */
++	xylem_trail_puts(s);
+ 
+ 	/* sandbox can send characters to stdout before it has a console */
+ 	if (IS_ENABLED(CONFIG_SANDBOX) && !(gd->flags & GD_FLG_SERIAL_READY)) {
+diff --color -ruN a/common/spl/spl.c b/common/spl/spl.c
+--- a/common/spl/spl.c	2026-11-23 14:13:28
++++ b/common/spl/spl.c	2026-11-23 14:18:04
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <config.h>
++#include <xylem_trail.h>
+ #include <bloblist.h>
+ #include <binman_sym.h>
+ #include <bootstage.h>
+@@ -779,6 +780,8 @@
+ 			       ret);
+ 		else
+ 			puts(PHASE_PROMPT "failed to boot from all boot devices\n");
++		/* xylem: in the boot trail, and the top LED red alone */
++		xylem_trail_giveup('S', "nothing");
+ 		hang();
+ 	}
+ 
+diff --color -ruN a/common/spl/spl_mmc.c b/common/spl/spl_mmc.c
+--- a/common/spl/spl_mmc.c	2026-11-23 14:13:28
++++ b/common/spl/spl_mmc.c	2026-11-23 14:18:04
+@@ -6,6 +6,7 @@
+  * Aneesh V <aneesh@ti.com>
+  */
+ #include <dm.h>
++#include <xylem_trail.h>
+ #include <log.h>
+ #include <part.h>
+ #include <spl.h>
+@@ -380,7 +381,10 @@
+ 			return ret;
+ 		XYLEM_NOTE(2, xylem_count());
+ 
++		/* xylem: the card's init in the boot trail, and how it ended */
++		xylem_trail_mark('S', "mmc_init");
+ 		ret = mmc_init(mmc);
++		xylem_trail_markv('S', "mmc", ret);
+ 		XYLEM_NOTE(3, xylem_count());
+ 		XYLEM_NOTE(5, mmc->clock);
+ 		XYLEM_NOTE(6, mmc->bus_width);
+@@ -439,6 +443,7 @@
+ 						raw_sect +
+ 						spl_mmc_raw_uboot_offset(part));
+ 		XYLEM_NOTE(4, xylem_count());
++		xylem_trail_markv('S', "itb", ret);	/* xylem: u-boot.itb read */
+ 		if (!ret)
+ 			return 0;
+ #endif
+diff --color -ruN a/common/xylem_trail.c b/common/xylem_trail.c
+--- a/common/xylem_trail.c	1970-01-01 01:00:00
++++ b/common/xylem_trail.c	2026-11-23 14:32:57
+@@ -0,0 +1,525 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * xylem, RG DS Plus: the boot trail.
++ *
++ * On 2026-11-23 three warm reboots in about 65 never came back: the top LED
++ * stayed amber and pstore held only the boot before, so each stopped
++ * somewhere from the SPL lighting the LED to the kernel's ramoops. Two more
++ * reset by themselves after boot.cmd had set its boot mark (the boot after
++ * went through boot.good.scr). Nothing is wired to the UART, so nothing said
++ * where.
++ *
++ * Now each boot leaves a record in the page of RAM at 0x30040000, which the
++ * board's device tree reserves for this (no-map) and which a warm reset or
++ * the reset button keeps, as they keep ramoops beside it. The page's first
++ * word is boot.cmd's boot mark; the trail is from 0x40:
++ *
++ * - The SPL opens a record at its start: the boot's number, the CRU's reset
++ *   status, and the boot mark as the boot before left it (still set: that
++ *   boot's kernel never finished).
++ * - Each step adds a mark, the generic counter in us and a name: the SPL's
++ *   steps (its card init among them), then every bootstage mark of U-Boot
++ *   proper (its init, the card, boot.cmd's xmarks, booti), then the jump to
++ *   the kernel. The SPL's times are from the counter's start, U-Boot's from
++ *   BL31's restart of it.
++ * - Everything the SPL and U-Boot print goes into a ring of the last 528
++ *   characters: nothing reads the UART, but errors and an exception's
++ *   register dump end up here.
++ *
++ * Three records: this boot and the two before it. Each write is cleaned out
++ * of the data cache at once (the console's at each newline), since a hang
++ * never flushes it and the reset drops the caches.
++ *
++ * When U-Boot starts the kernel it reads the two boots before this one and
++ * puts them in the kernel's device tree, /chosen/xylem,trail: "good", or
++ * where that boot stopped, with its marks and its console. If the boot just
++ * before reached the kernel but never finished, that kernel's own log is
++ * looked for in RAM as well (/chosen/xylem,lastlog), for a kernel that died
++ * before ramoops could keep it: its log buffer is in its .bss, which the
++ * next kernel load doesn't reach.
++ *
++ * Cost on a good boot: a few us of marks and a short property.
++ */
++
++#include <cpu_func.h>
++#include <vsprintf.h>
++#include <xylem_trail.h>
++#include <asm/io.h>
++#include <linux/kernel.h>
++#include <linux/sizes.h>
++#include <linux/string.h>
++#ifndef CONFIG_XPL_BUILD
++#include <malloc.h>
++#include <linux/libfdt.h>
++#endif
++
++#define XT_PAGE		0x30040000UL	/* its first word: boot.cmd's boot mark */
++#define XT_BASE		(XT_PAGE + 0x40)
++#define XT_END		(XT_PAGE + 0x1000)
++#define XT_MAGIC	0x31544258	/* "XBT1" */
++#define XT_BOOTMARK	0x58594c42	/* boot.cmd's mark while a kernel runs */
++#define XT_RECS		3
++#define XT_MARKS	36
++#define XT_CON		528
++#define XT_LINE		64
++#define CRU_GLB_RST_ST	0xfdd200e0
++#define GPIO0_DR_H	0xfdd60004	/* the top LED's green, GPIO0_C4 */
++
++struct xt_mark {
++	u32 us;
++	char name[16];		/* the phase ('S' SPL, 'U' U-Boot), then the name */
++};
++
++struct xt_rec {
++	u32 seq;		/* the boot's number */
++	u32 rst;		/* CRU_GLB_RST_ST as the SPL found it */
++	u32 bootmark;		/* the boot mark as the SPL found it */
++	u32 flags;		/* XYLEM_TRAIL_* */
++	u32 nmarks;		/* marks made; the ring keeps the last XT_MARKS */
++	u32 ncon;		/* characters printed; the ring keeps the last XT_CON */
++	u32 spare[2];
++	struct xt_mark mark[XT_MARKS];
++	char con[XT_CON];
++};
++
++struct xt_page {
++	u32 magic;
++	u32 seq;		/* this boot's number */
++	u32 spare[14];
++	struct xt_rec rec[XT_RECS];
++};
++
++_Static_assert(sizeof(struct xt_rec) % XT_LINE == 0, "records in whole lines");
++_Static_assert(XT_BASE + sizeof(struct xt_page) <= XT_END, "the trail fits");
++
++static inline struct xt_page *xt_page(void)
++{
++	return (struct xt_page *)XT_BASE;
++}
++
++/* Out of the data cache to RAM now: a hang never flushes it */
++static void xt_clean(const void *p, size_t len)
++{
++	ulong start = (ulong)p & ~(ulong)(XT_LINE - 1);
++	ulong end = ALIGN((ulong)p + len, XT_LINE);
++
++	flush_dcache_range(start, end);
++}
++
++/* The generic counter (24 MHz) in us */
++static u32 xt_us(void)
++{
++	u64 count;
++
++	asm volatile("isb; mrs %0, cntpct_el0" : "=r"(count));
++	return (u32)(count / 24);
++}
++
++/* This boot's record, if the trail is whole */
++static struct xt_rec *xt_cur(void)
++{
++	struct xt_page *p = xt_page();
++	struct xt_rec *r;
++
++	if (p->magic != XT_MAGIC)
++		return NULL;
++	r = &p->rec[p->seq % XT_RECS];
++
++	return r->seq == p->seq ? r : NULL;
++}
++
++/* A record for a new boot: the SPL's start, or U-Boot's if no SPL of ours ran */
++static struct xt_rec *xt_open(u32 flags)
++{
++	struct xt_page *p = xt_page();
++	struct xt_rec *r;
++	u32 seq;
++
++	/* After a power-off the page is noise: start the trail again */
++	if (p->magic != XT_MAGIC || p->rec[p->seq % XT_RECS].seq != p->seq) {
++		memset(p, 0, sizeof(*p));
++		p->magic = XT_MAGIC;
++		xt_clean(p, sizeof(*p));
++	}
++	seq = p->seq + 1;
++	r = &p->rec[seq % XT_RECS];
++	memset(r, 0, sizeof(*r));
++	r->seq = seq;
++	r->rst = readl(CRU_GLB_RST_ST);
++	r->bootmark = readl(XT_PAGE);
++	r->flags = flags;
++	p->seq = seq;
++	xt_clean(r, sizeof(*r));
++	xt_clean(p, XT_LINE);
++
++	return r;
++}
++
++void xylem_trail_start(void)
++{
++	xt_open(0);
++	xylem_trail_mark('S', "start");
++}
++
++/* @fmt: 0 for the name alone, else 'd' or 'x' for @val after it */
++static void xt_add(char phase, const char *name, u32 val, char fmt)
++{
++	struct xt_rec *r = xt_cur();
++	struct xt_mark *m;
++
++	/*
++	 * U-Boot proper on a record the SPL never handed over, or one that
++	 * already reached the kernel: no SPL of ours ran this boot (Rockchip's,
++	 * sent over USB in maskrom, say). Open a record for it.
++	 */
++	if (phase == 'U' && (!r || !(r->flags & XYLEM_TRAIL_BL31) ||
++			     (r->flags & XYLEM_TRAIL_JUMPED)))
++		r = xt_open(XYLEM_TRAIL_NOSPL | XYLEM_TRAIL_BL31);
++	if (!r)
++		return;
++
++	/* U-Boot's names, shorter: "x:kernel_loaded" is "kernel_loaded" */
++	if (!strncmp(name, "xylem:", 6))
++		name += 6;
++	else if (name[0] && name[1] == ':')
++		name += 2;
++
++	m = &r->mark[r->nmarks % XT_MARKS];
++	m->us = xt_us();
++	m->name[0] = phase;
++	if (fmt == 'd')
++		snprintf(m->name + 1, sizeof(m->name) - 1, "%s%d", name, (int)val);
++	else if (fmt == 'x')
++		snprintf(m->name + 1, sizeof(m->name) - 1, "%s%x", name, val);
++	else
++		strlcpy(m->name + 1, name, sizeof(m->name) - 1);
++	/* boot.cmd's last resort, the end of U-Boot's boot command */
++	if (phase == 'U' && !strcmp(name, "nothing"))
++		r->flags |= XYLEM_TRAIL_GAVEUP;
++	r->nmarks++;
++	xt_clean(m, sizeof(*m));
++	xt_clean(&r->flags, 2 * sizeof(r->flags));
++}
++
++void xylem_trail_mark(char phase, const char *name)
++{
++	xt_add(phase, name ? name : "?", 0, 0);
++}
++
++void xylem_trail_markv(char phase, const char *name, int val)
++{
++	xt_add(phase, name, val, 'd');
++}
++
++void xylem_trail_markx(char phase, const char *name, u32 val)
++{
++	xt_add(phase, name, val, 'x');
++}
++
++void xylem_trail_flag(u32 flag)
++{
++	struct xt_rec *r = xt_cur();
++
++	if (!r)
++		return;
++	r->flags |= flag;
++	xt_clean(&r->flags, sizeof(r->flags));
++}
++
++/*
++ * The SPL or U-Boot found nothing to boot: say so, and the top LED red alone
++ * (green off; red stays as the SPL or the preboot lit it), the "something's
++ * wrong" of plans/xylem/leds.md
++ */
++void xylem_trail_giveup(char phase, const char *why)
++{
++	xylem_trail_mark(phase, why);
++	xylem_trail_flag(XYLEM_TRAIL_GAVEUP);
++	writel(0x00100000, GPIO0_DR_H);
++}
++
++void xylem_trail_putc(char c)
++{
++	struct xt_rec *r = xt_cur();
++
++	if (!r)
++		return;
++	r->con[r->ncon % XT_CON] = c;
++	r->ncon++;
++	if (c == '\n') {
++		xt_clean(r->con, XT_CON);
++		xt_clean(&r->ncon, sizeof(r->ncon));
++	}
++}
++
++void xylem_trail_puts(const char *s)
++{
++	while (*s)
++		xylem_trail_putc(*s++);
++}
++
++#ifndef CONFIG_XPL_BUILD
++/*
++ * The jump to the kernel, after cleanup_before_linux(): the MMU and the
++ * caches are off, so RAM is device memory here. Aligned word stores only,
++ * no library calls.
++ */
++void xylem_trail_jump(void)
++{
++	struct xt_page *p = xt_page();
++	struct xt_rec *r;
++	volatile u32 *m;
++
++	if (p->magic != XT_MAGIC)
++		return;
++	r = &p->rec[p->seq % XT_RECS];
++	if (r->seq != p->seq)
++		return;
++	m = (volatile u32 *)&r->mark[r->nmarks % XT_MARKS];
++	m[0] = xt_us();
++	m[1] = 0x6d756a55;	/* "Ujum" */
++	m[2] = 0x00000070;	/* "p" */
++	m[3] = 0;
++	m[4] = 0;
++	r->nmarks++;
++	r->flags |= XYLEM_TRAIL_JUMPED;
++	asm volatile("dsb sy" : : : "memory");
++}
++
++/* Printable, with newlines as " | ", for the device tree */
++static int xt_text(char *buf, int size, const char *s, int n)
++{
++	int len = 0, i;
++	bool sep = false;
++
++	for (i = 0; i < n && len < size - 4; i++) {
++		char c = s[i];
++
++		if (c == '\n' || c == '\r') {
++			sep = len > 0;
++			continue;
++		}
++		if (sep) {
++			len += scnprintf(buf + len, size - len, " | ");
++			sep = false;
++		}
++		buf[len++] = (c >= 0x20 && c < 0x7f) ? c : '.';
++	}
++	if (len < size)
++		buf[len] = '\0';
++
++	return len;
++}
++
++/*
++ * One boot for the report: "<seq> good (reset <how it started>)", or where
++ * it stopped, its marks (oldest first) and the end of what it printed. How
++ * a boot ended is how the next one started: the CRU's reset status, read by
++ * the next SPL (by U-Boot's cru.h: 0 power-on, bit 0 or 1 a soft reset as
++ * for reboot or U-Boot's reset, 2 or 3 the TSADC's thermal reset, 4 or 5
++ * the watchdog's). @next is the
++ * boot after it, whose record has the boot mark as this one left it.
++ */
++static int xt_describe(char *buf, int size, const struct xt_rec *r,
++		       const struct xt_rec *next)
++{
++	const struct xt_mark *m;
++	const char *where;
++	u32 n, first, i;
++	int len;
++
++	if (r->flags & XYLEM_TRAIL_JUMPED)
++		where = next->bootmark == XT_BOOTMARK ? "the kernel" : NULL;
++	else if (r->flags & XYLEM_TRAIL_GAVEUP)
++		where = "nothing to boot";
++	else if (r->flags & XYLEM_TRAIL_BL31)
++		where = "U-Boot";
++	else
++		where = "the SPL";
++	if (!where)
++		return scnprintf(buf, size, "%u good (reset %x)", r->seq, r->rst);
++
++	n = min_t(u32, r->nmarks, XT_MARKS);
++	first = r->nmarks - n;
++	len = scnprintf(buf, size,
++			"%u stopped in %s (reset %x, mark %x, flags %x, %u marks):",
++			r->seq, where, r->rst, r->bootmark, r->flags, r->nmarks);
++	for (i = 0; i < n; i++) {
++		char phase;
++
++		m = &r->mark[(first + i) % XT_MARKS];
++		phase = m->name[0] >= 0x20 && m->name[0] < 0x7f ? m->name[0] : '?';
++		len += scnprintf(buf + len, size - len, " %c:%.14s@%u",
++				 phase, m->name + 1, m->us);
++	}
++	len += scnprintf(buf + len, size - len, "; printed: ");
++	if (r->ncon <= XT_CON) {
++		len += xt_text(buf + len, size - len, r->con, r->ncon);
++	} else {
++		u32 at = r->ncon % XT_CON;
++
++		len += xt_text(buf + len, size - len, r->con + at, XT_CON - at);
++		len += xt_text(buf + len, size - len, r->con, at);
++	}
++
++	return len;
++}
++
++/* Room left at the end of the device tree, past its strings */
++static int xt_fdt_room(const void *blob)
++{
++	return fdt_totalsize(blob) - fdt_off_dt_strings(blob) -
++	       fdt_size_dt_strings(blob);
++}
++
++/*
++ * The log of a kernel that stopped before ramoops: in its .bss, at the same
++ * place as this kernel's (the same load address, and booti writes only the
++ * image, not its .bss), from "Booting Linux on physical CPU 0x0" (the first
++ * line; the format string in this kernel's image has "0x%0" there) up to
++ * the zeros the rest of the log buffer was left as. The text records of
++ * the printk ring are taken as runs of printable characters; the binary
++ * between them is left out.
++ */
++#define XT_LOG_HEAD	256
++#define XT_LOG_TAIL	1280
++
++static void xt_lastlog(void *blob, int chosen, ulong kernel)
++{
++	static const char first[] = "Booting Linux on physical CPU 0x0";
++	u64 image_size, want;
++	const char *p, *end, *log = NULL;
++	char *out, *tail;
++	int hl = 0, zeros = 0, run = 0, room;
++	ulong tn = 0, i;
++	char runbuf[8];
++
++	/* The arm64 Image header: image_size at 16, "ARM\x64" at 56 */
++	if (readl(kernel + 56) != 0x644d5241)
++		return;
++	image_size = readq(kernel + 16);
++	if (!image_size || image_size > SZ_64M)
++		return;
++	memcpy(&want, first, sizeof(want));
++	end = (const char *)(kernel + image_size);
++	for (p = (const char *)kernel; p + sizeof(first) < end; p += 8) {
++		if (*(const u64 *)p == want &&
++		    !memcmp(p, first, sizeof(first) - 1)) {
++			log = p;
++			break;
++		}
++	}
++
++	out = malloc(XT_LOG_HEAD + XT_LOG_TAIL + 16);
++	tail = malloc(XT_LOG_TAIL);
++	if (!out || !tail)
++		goto done;
++	if (!log) {
++		strcpy(out, "none found");
++		goto set;
++	}
++
++	/*
++	 * Runs of 4 or more printable characters, oldest first: the first
++	 * XT_LOG_HEAD characters and the last XT_LOG_TAIL, "|" before each run
++	 */
++#define XT_EMIT(c) do { \
++		if (hl < XT_LOG_HEAD) \
++			out[hl++] = (c); \
++		else \
++			tail[tn++ % XT_LOG_TAIL] = (c); \
++	} while (0)
++	for (p = log; p < end && zeros < 256; p++) {
++		char c = *p;
++
++		zeros = c ? 0 : zeros + 1;
++		if (c >= 0x20 && c < 0x7f) {
++			if (run < 3)
++				runbuf[run] = c;
++			else if (run == 3) {
++				XT_EMIT('|');
++				for (i = 0; i < 3; i++)
++					XT_EMIT(runbuf[i]);
++			}
++			if (run >= 3)
++				XT_EMIT(c);
++			run++;
++		} else {
++			run = 0;
++		}
++	}
++#undef XT_EMIT
++	if (tn > XT_LOG_TAIL) {
++		hl += scnprintf(out + hl, 8, " ... ");
++		for (i = 0; i < XT_LOG_TAIL; i++)
++			out[hl++] = tail[(tn + i) % XT_LOG_TAIL];
++	} else {
++		for (i = 0; i < tn; i++)
++			out[hl++] = tail[i];
++	}
++	out[hl] = '\0';
++set:
++	room = xt_fdt_room(blob) - 2560;
++	if (room > 64) {
++		if ((int)strlen(out) > room - 32)
++			out[room - 32] = '\0';
++		fdt_setprop_string(blob, chosen, "xylem,lastlog", out);
++	}
++done:
++	free(tail);
++	free(out);
++}
++
++/*
++ * The report, for Linux: this boot's number and reset status, then each of
++ * the two boots before it, in /chosen/xylem,trail. The bootstage records go
++ * in after this, so about 2.5 KB of the tree's room is left for them.
++ */
++#define XT_REPORT	4096
++
++void xylem_trail_fdt(void *blob, ulong kernel)
++{
++	struct xt_page *p = xt_page();
++	struct xt_rec *cur = xt_cur();
++	bool kernel_died = false;
++	int len, chosen, room, i;
++	char *buf;
++
++	if (!blob || !cur)
++		return;
++	chosen = fdt_path_offset(blob, "/chosen");
++	if (chosen < 0)
++		return;
++	buf = malloc(XT_REPORT);
++	if (!buf)
++		return;
++
++	len = scnprintf(buf, XT_REPORT, "boot %u, reset %x%s", cur->seq,
++			cur->rst, cur->flags & XYLEM_TRAIL_NOSPL ? ", no SPL" : "");
++	for (i = 2; i >= 1; i--) {
++		u32 seq = cur->seq - i;
++		const struct xt_rec *r = &p->rec[seq % XT_RECS];
++		const struct xt_rec *next = &p->rec[(seq + 1) % XT_RECS];
++
++		if (cur->seq <= (u32)i || r->seq != seq || next->seq != seq + 1)
++			continue;
++		len += scnprintf(buf + len, XT_REPORT - len, "; ");
++		len += xt_describe(buf + len, XT_REPORT - len, r, next);
++		/* only the boot just before: its kernel ran last at this address */
++		if (i == 1 && (r->flags & XYLEM_TRAIL_JUMPED) &&
++		    next->bootmark == XT_BOOTMARK)
++			kernel_died = true;
++	}
++
++	room = xt_fdt_room(blob) - 2560;
++	if (room > 64) {
++		if (len > room - 32)
++			buf[room - 32] = '\0';
++		fdt_setprop_string(blob, chosen, "xylem,trail", buf);
++	}
++	free(buf);
++
++	if (kernel_died)
++		xt_lastlog(blob, chosen, kernel);
++}
++#endif
+diff --color -ruN a/drivers/clk/rockchip/clk_rk3568.c b/drivers/clk/rockchip/clk_rk3568.c
+--- a/drivers/clk/rockchip/clk_rk3568.c	2026-11-23 14:27:50
++++ b/drivers/clk/rockchip/clk_rk3568.c	2026-11-23 14:27:50
+@@ -15,6 +15,7 @@
+ #include <dm/device-internal.h>
+ #include <dm/lists.h>
+ #include <dt-bindings/clock/rk3568-cru.h>
++#include <xylem_trail.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -2944,8 +2945,14 @@
+ 		     ACLK_CORE_NDFT_DIV_MASK,
+ 		     rate->aclk_div << ACLK_CORE_NDFT_DIV_SHIFT);
+ 
++	/*
++	 * xylem: in the boot trail, so a hang shows whether the APLL ever
++	 * locked (rockchip_pll_set_rate waits for it with no time limit)
++	 */
++	xylem_trail_mark('S', "apll");
+ 	ret = rockchip_pll_set_rate(&rk3568_pll_clks[APLL], priv->cru, APLL,
+ 				    APLL_RAISED_HZ);
++	xylem_trail_markv('S', "locked", ret);
+ 
+ 	/* the cores, then the shared clock, back on the APLL */
+ 	rk_clrsetreg(&cru->clksel_con[0], XYLEM_CORE_GPLL, 0);
+diff --color -ruN a/drivers/mmc/dw_mmc.c b/drivers/mmc/dw_mmc.c
+--- a/drivers/mmc/dw_mmc.c	2026-11-23 14:27:50
++++ b/drivers/mmc/dw_mmc.c	2026-11-23 14:27:50
+@@ -16,6 +16,7 @@
+ #include <env.h>
+ #include <time.h>
+ #include <wait_bit.h>
++#include <xylem_trail.h>
+ #include <asm/cache.h>
+ #include <linux/delay.h>
+ #include <power/regulator.h>
+@@ -923,10 +924,18 @@
+ 	if (best < 0 && good[0])	/* every phase good */
+ 		best = 0, best_len = n;
+ 
++	/*
++	 * xylem: the window in the boot trail (common/xylem_trail.c), in the
++	 * SPL too: "tune<first>+<length>", or "tune_none"
++	 */
+ 	if (best < 0) {
+ 		dwmci_tune_note("none");
++		xylem_trail_mark(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U',
++				 "tune_none");
+ 		return -EIO;
+ 	}
++	snprintf(info, sizeof(info), "tune%d+%d", best, best_len);
++	xylem_trail_mark(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', info);
+ 
+ 	degrees = DIV_ROUND_UP(((best + best_len / 2) % n) * 360, n);
+ 	host->set_sample_phase(host, degrees);
+diff --color -ruN a/drivers/mmc/mmc.c b/drivers/mmc/mmc.c
+--- a/drivers/mmc/mmc.c	2026-11-23 14:13:28
++++ b/drivers/mmc/mmc.c	2026-11-23 14:18:19
+@@ -17,6 +17,7 @@
+ #include <env.h>
+ #include <mmc.h>
+ #include <part.h>
++#include <xylem_trail.h>
+ #include <time.h>
+ #include <linux/bitops.h>
+ #include <linux/delay.h>
+@@ -46,6 +47,7 @@
+ 	asm volatile("isb; mrs %0, cntpct_el0" : "=r"(count)); \
+ 	if (xylem_spl_xm < 16) \
+ 		*(volatile u32 *)(0x3003fe80UL + 4 * xylem_spl_xm++) = (u32)count; \
++	xylem_trail_mark('S', name);	/* the boot trail, common/xylem_trail.c */ \
+ } while (0)
+ #endif
+ 
+diff --color -ruN a/include/xylem_trail.h b/include/xylem_trail.h
+--- a/include/xylem_trail.h	1970-01-01 01:00:00
++++ b/include/xylem_trail.h	2026-11-23 14:19:15
+@@ -0,0 +1,42 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * xylem, RG DS Plus: the boot trail (common/xylem_trail.c). Each boot leaves
++ * its steps, from the SPL's start to the jump to the kernel, in a page of
++ * RAM that a warm reset keeps, so a boot that stops says where.
++ */
++#ifndef __XYLEM_TRAIL_H
++#define __XYLEM_TRAIL_H
++
++#include <linux/types.h>
++
++/* The boot reached these: flags in its record */
++#define XYLEM_TRAIL_BL31	BIT(0)	/* the SPL handed over to BL31 */
++#define XYLEM_TRAIL_JUMPED	BIT(1)	/* U-Boot jumped to the kernel */
++#define XYLEM_TRAIL_GAVEUP	BIT(2)	/* the SPL or U-Boot found nothing to boot */
++#define XYLEM_TRAIL_NOSPL	BIT(3)	/* opened by U-Boot: no SPL of ours ran */
++
++#if IS_ENABLED(CONFIG_ROCKCHIP_RK3568)
++void xylem_trail_start(void);
++void xylem_trail_mark(char phase, const char *name);
++void xylem_trail_markv(char phase, const char *name, int val);
++void xylem_trail_markx(char phase, const char *name, u32 val);
++void xylem_trail_flag(u32 flag);
++void xylem_trail_giveup(char phase, const char *why);
++void xylem_trail_putc(char c);
++void xylem_trail_puts(const char *s);
++void xylem_trail_jump(void);
++void xylem_trail_fdt(void *blob, ulong kernel);
++#else
++static inline void xylem_trail_start(void) {}
++static inline void xylem_trail_mark(char phase, const char *name) {}
++static inline void xylem_trail_markv(char phase, const char *name, int val) {}
++static inline void xylem_trail_markx(char phase, const char *name, u32 val) {}
++static inline void xylem_trail_flag(u32 flag) {}
++static inline void xylem_trail_giveup(char phase, const char *why) {}
++static inline void xylem_trail_putc(char c) {}
++static inline void xylem_trail_puts(const char *s) {}
++static inline void xylem_trail_jump(void) {}
++static inline void xylem_trail_fdt(void *blob, ulong kernel) {}
++#endif
++
++#endif
