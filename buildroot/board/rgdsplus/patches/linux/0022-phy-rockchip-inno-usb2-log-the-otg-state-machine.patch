@@ -1,0 +1,60 @@
+From: xylem
+Subject: [PATCH] phy: rockchip: inno-usb2: log the OTG state machine
+
+For the rare boot with the gadget up and no link (linux/0020), whose log
+had no USB message at all: the OTG state machine's state, bvalid and the
+extcon's host state, each time that changes, and the first four ID
+interrupts. A good boot has two lines:
+
+  xylem: otg (null), bvalid 1, host 0          (2.08 s, OTG_STATE_UNDEFINED)
+  xylem: otg b_peripheral, bvalid 1, host 0    (4.13 s)
+
+So pstore of a bad boot says where the port stopped. 300 warm reboots
+with it (2026-11-24): those two lines on every boot, no ID interrupt.
+---
+--- a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
++++ b/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
+@@ -679,6 +679,28 @@
+ 	delay = OTG_SCHEDULE_DELAY;
+ 	dev_dbg(&rport->phy->dev, "%s otg sm work\n",
+ 		usb_otg_state_string(rport->state));
++
++	/*
++	 * xylem: what the state machine starts from, each time it changes, in
++	 * the kernel log (two lines on a good boot). For the rare boot with
++	 * the gadget up and no link (the RG DS Plus, boot 99 of 2026-11-24),
++	 * whose log had no USB message at all: pstore then says where the
++	 * port stopped.
++	 */
++	{
++		static int xylem_seen = -1;
++		int host = IS_ERR_OR_NULL(rphy->edev) ? -1 :
++			   extcon_get_state(rphy->edev, EXTCON_USB_HOST);
++		int now = rport->state << 8 | vbus_attach << 4 | (host & 0xf);
++
++		if (now != xylem_seen) {
++			xylem_seen = now;
++			dev_info(&rport->phy->dev,
++				 "xylem: otg %s, bvalid %d, host %d\n",
++				 usb_otg_state_string(rport->state),
++				 vbus_attach, host);
++		}
++	}
+ 
+ 	switch (rport->state) {
+ 	case OTG_STATE_UNDEFINED:
+@@ -1122,6 +1144,14 @@
+ 
+ 	id = property_enabled(rphy->grf, &rport->port_cfg->utmi_id);
+ 	extcon_set_state_sync(rphy->edev, EXTCON_USB_HOST, !id);
++
++	/* xylem: an ID change would take the port to host (see above) */
++	{
++		static int xylem_told;
++
++		if (xylem_told++ < 4)
++			dev_info(&rport->phy->dev, "xylem: id irq, id %d\n", id);
++	}
+ 
+ 	return IRQ_HANDLED;
+ }
