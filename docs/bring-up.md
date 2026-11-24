@@ -1155,7 +1155,7 @@ character per phase (`dmesg | grep tuning`), and sweeps again, up to twice,
 when the best run is under half the phases. Helaas's notes also cover the
 SPL's read errors at SDR104 (branch `agent/warm-reboot-trail`).
 
-## Open: the USB link after a warm reboot (2026-11-15)
+## The USB link after a warm reboot (2026-11-15, fixed 2026-11-23)
 
 After a warm reboot, about one boot in five (more in some runs), the USB
 gadget never reaches the computer until the cable is replugged. Logged on the
@@ -1168,6 +1168,28 @@ power cycle, or Linux). Cold power-on hasn't shown it.
 
 2026-11-16: not seen in more than a hundred warm reboots since U-Boot's SD
 driver changed for SDR104 (above). Watching before calling it gone.
+
+2026-11-23: back once in a few hundred warm reboots, and found. The boot
+finished and the gadget was up at 0.29 s, then at 2.749 s dwc3 logged
+`failed to enable ep0out` and the computer never saw the unit. The same
+line, at 2.738 s, is in a log from 2026-11-17. About 2 s after it probes,
+the USB 2 PHY's driver (`phy-rockchip-inno-usb2`) runs BC1.2 charger
+detection on the OTG port, with the gadget already up. Its data contact
+detection normally sees the host on its first 100 ms poll, and the port is
+a standard downstream port. On a bad boot it saw nothing on all 6 polls, so
+the driver took the port for a floating charger and powered the PHY off,
+for good. A test kernel that forced that timeout lost USB on every boot,
+with the PHY off at 2.7486 s, 0.3 ms before the real failure's line.
+
+Nothing on the board reads the charger type (the RK817 charger doesn't use
+the PHY's extcon), so `linux/0019` skips the detection: a port with VBUS is
+a standard downstream port straight away. Tested: the port set at 2.08 s on
+every boot, two cable replugs and a bounce on plug-in, the battery
+charging, and 30 warm reboots with the picture at 423.7 ms, as before. Why
+data contact detection missed the host on those boots isn't known; without
+the detection it no longer matters. The 2026-11-15 cases (pull-up on, link
+in Suspend, fixed by restarting dwc3) fit the same cause: a PHY powered off
+under a running controller.
 
 ## Open: a warm reboot that hung before Linux (2026-11-17)
 
