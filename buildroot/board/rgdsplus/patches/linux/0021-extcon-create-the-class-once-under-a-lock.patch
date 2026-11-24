@@ -1,0 +1,67 @@
+From: xylem
+Subject: [PATCH] extcon: create the class once, under a lock
+
+One warm boot in about 200 (boot 212 of a soak on 2026-11-24) came up with
+the top LED green, SSH up and no USB at all: "sysfs: cannot create
+duplicate filename '/class/extcon'", and the USB 2 PHY's probe failed with
+-EEXIST. extcon_dev_register() creates the class on first use, and
+extcon's own module_init() does too, at the same initcall level as the
+drivers that register. With driver_async_probe=* a probe ran at the same
+time as either; both saw no class, and the second class_create() failed.
+
+create_extcon_class() now checks and creates under a mutex. Tested: 300
+warm reboots on it (2026-11-24), none without USB.
+---
+--- a/drivers/extcon/extcon.c
++++ b/drivers/extcon/extcon.c
+@@ -23,6 +23,7 @@
+ #include <linux/err.h>
+ #include <linux/of.h>
+ #include <linux/slab.h>
++#include <linux/mutex.h>
+ #include <linux/sysfs.h>
+ 
+ #include "extcon.h"
+@@ -1020,17 +1021,35 @@
+ };
+ ATTRIBUTE_GROUPS(extcon);
+ 
++/*
++ * xylem: the class created once, under a lock. extcon_dev_register() makes it
++ * on first use and extcon's own module_init() does too, at the same initcall
++ * level as the drivers that register: with driver_async_probe=* a probe ran
++ * at the same time as either, both saw no class, and the second
++ * class_create("extcon") failed ("sysfs: cannot create duplicate filename
++ * '/class/extcon'"), and with it the RG DS Plus's USB 2 PHY probe (-EEXIST):
++ * no USB at all on that boot (2026-11-24, 1 boot in about 200).
++ */
++static DEFINE_MUTEX(extcon_class_lock);
++
+ static int create_extcon_class(void)
+ {
+-	if (extcon_class)
+-		return 0;
++	struct class *class;
++	int ret = 0;
+ 
+-	extcon_class = class_create("extcon");
+-	if (IS_ERR(extcon_class))
+-		return PTR_ERR(extcon_class);
+-	extcon_class->dev_groups = extcon_groups;
++	mutex_lock(&extcon_class_lock);
++	if (!extcon_class) {
++		class = class_create("extcon");
++		if (IS_ERR(class)) {
++			ret = PTR_ERR(class);
++		} else {
++			class->dev_groups = extcon_groups;
++			extcon_class = class;
++		}
++	}
++	mutex_unlock(&extcon_class_lock);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static void extcon_dev_release(struct device *dev)
