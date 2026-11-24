@@ -8,6 +8,13 @@ controller waited out the data timeout (150 ms asked, about 112 ms after the
 24-bit TMOUT cap at 150 MHz). The other 81 phases took 3 ms in all. Cap the
 data timeout at 1 ms while tuning, through the driver's set_data_timeout
 hook; other requests get the generic timeout as before.
+
+From 2026-11-17 to 2026-11-23 the cap was 100 us, on the idea that a tuning
+block arrives within microseconds. One card takes about 370 us per block, so
+nearly every phase timed out and the few that got through picked the phase,
+sometimes one beside the bad ones: wrong reads, ext4 errors and an init that
+died of SIGSEGV (Helaas's unit). At 1 ms Linux finds the same window as
+U-Boot on every boot.
 ---
 --- a/drivers/mmc/host/dw_mmc-rockchip.c	2026-06-27 10:08:18.000000000 +0000
 +++ b/drivers/mmc/host/dw_mmc-rockchip.c	2026-11-16 23:36:18.905090400 +0000
@@ -29,12 +36,12 @@ hook; other requests get the generic timeout as before.
 + * mid-tuning confuses it), and when no data comes it waits out the whole data
 + * timeout: tuning asks for 150 ms, which the 24-bit TMOUT field caps at about
 + * 112 ms at 150 MHz. On the RG DS Plus one such phase was 126 ms of a 129 ms
-+ * tuning; the other 81 phases took 3 ms between them. A tuning block arrives
-+ * within microseconds: 100 us is ample (at 1 ms, the 15 or so phases that
-+ * fail still took 15 ms between them).
++ * tuning; the other 81 phases took 3 ms between them. 1 ms bounds that, and
++ * a slow card still answers in time: one takes about 370 us per tuning block,
++ * so at 100 us nearly every phase timed out and a lucky few decided.
 + * Everything else keeps the generic timeout, computed as dw_mmc.c does.
 + */
-+#define DW_MCI_RK_TUNING_TIMEOUT_NS	(100 * NSEC_PER_USEC)
++#define DW_MCI_RK_TUNING_TIMEOUT_NS	(1 * NSEC_PER_MSEC)
 +
 +static void dw_mci_rk3288_set_data_timeout(struct dw_mci *host,
 +					   unsigned int timeout_ns)

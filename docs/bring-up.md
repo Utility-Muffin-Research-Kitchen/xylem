@@ -839,7 +839,8 @@ about 1.03 s from the press to the picture, to be checked on video.
   around a switch only the host makes: 1 ms (`0014`). And a tuning phase
   that gets no data waits out dw_mmc's software timer, the hardware timeout
   plus 10 ms of spare: 1 ms of spare while tuning (`0015`). Tuning in 36
-  steps, not 90 (DTS), and a 100 us data timeout while tuning (`0003`).
+  steps, not 90 (DTS), and a 100 us data timeout while tuning (`0003`;
+  back to 1 ms on 2026-11-23, see below).
 - **The display.** The DSI host polled its command status every 1 ms
   (`readl_poll_timeout`, a 250 to 1000 us sleep after the first look), and
   each of a panel's ~50 init commands takes tens of microseconds: every
@@ -1131,6 +1132,26 @@ that unit, nothing says where it stops.
 
 So the SPL raises the CPU to 1800 MHz again, the rate soaked here at 100 of
 100 (picture 419.4 ms, about 10 ms behind 1992 MHz).
+
+### Tuning blind: 0003 back to 1 ms (2026-11-23)
+
+On Helaas's unit (a Netac card), Linux's tuning sweep mostly timed out: the
+card takes about 370 us to send each tuning block, and `0003` had cut the
+data timeout to 100 us. The few phases that got through picked the sample
+phase, usually 40 (inside the good range) but sometimes 120, beside the bad
+phases at 90 and 100. Reads there came back wrong: init (`xylem-splash`)
+died of SIGSEGV and the unit reset, ext4 found checksum errors, and once the
+root mount hung on amber. With the cap at 1 ms the sweep reads
+`+++++++++c.+++++++++++++++++++++++++`, the good range is 110 to 80 degrees
+(34 of 36), and Linux sets 280 on every boot, as U-Boot does. The sweep
+takes 13.4 to 17.2 ms instead of 1.6 ms, while other drivers probe. His 100
+warm reboots on it: no self-resets, no SD errors, init 0.477 s on average
+against 0.489 s and never over 0.518 s (about one boot in five had been
+about 110 ms late). On ours, 20 warm reboots at 1800 MHz: picture 423.1 ms,
+SSH 544.0 ms, the same as before (423.1, 543.4). Our own logs had Linux at
+about 40 on some boots and 205 on others, which fits the same blind tuning
+(not checked phase by phase). Helaas's notes also cover the SPL's read
+errors at SDR104 (branch `agent/warm-reboot-trail`).
 
 ## Open: the USB link after a warm reboot (2026-11-15)
 
