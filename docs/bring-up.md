@@ -1253,11 +1253,13 @@ fixes a race creating the extcon class under async probe, which failed the
 USB 2 PHY's probe on one boot in about 200 (green, SSH up, no USB).
 `linux/0020` (a guess that never fired) and `linux/0022` (a log of the OTG
 state machine) are for one boot with the gadget up and no link, still
-unexplained. On 0034, 0035 and `linux/0021`: 314 warm reboots (12 after 3
+unexplained. On 0034, 0035 and `linux/0021`: 354 warm reboots (52 after 3
 minutes of load, 302 idle) and 3 cold boots, none stuck, none reset by
-themselves, no SPL retry or step-down, USB on every boot. `reboot-soak.sh
--c` keeps what its command prints per boot in `<log>-pre.log`, and
-`read-trail.sh` prints the SPL's first failed read.
+themselves, no SPL retry or step-down where the flags were read, USB on
+every boot. `reboot-soak.sh
+-c` keeps what its command prints per boot in `<log>-pre.log` and notes a
+boot whose SPL or U-Boot retried ("retried"), and `read-trail.sh` prints
+the SPL's first failed read.
 
 ## The power button (2026-11-15)
 
