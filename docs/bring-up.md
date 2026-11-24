@@ -1236,6 +1236,29 @@ panic because `xylem-splash` (PID 1) died of SIGSEGV. `scripts/read-trail.sh`
 reads the trail out of RAM over SSH, for a boot whose U-Boot didn't report
 it.
 
+2026-11-24: three warm reboots, each right after minutes of GPU load,
+stopped red the same way: U-Boot's tuning sweep timed out on every phase
+after 90, and nothing could reset the controller, since dw_mmc had no
+reinit op. `u-boot/0034` adds one; after a failed tuning phase it waits up
+to 2 ms for the data state machine and resets the controller only if it's
+still busy (a reset at once broke cold boots). If the boot command finds
+nothing to boot, it resets the SoC once (`xreset`). It also keeps the
+SPL's first failed read in the trail. That showed why the SPL failed atf-6
+on every boot, cold or warm: U-Boot's dw_mmc never set the card read
+threshold (`CDTHRCTL`), so the controller stopped the card clock in the
+middle of a block whenever its FIFO filled, which SDR104 doesn't allow. It
+filled because the DMA into SRAM drained it slower than the card filled it.
+`u-boot/0035` sets the threshold as Linux does. In Linux, `linux/0021`
+fixes a race creating the extcon class under async probe, which failed the
+USB 2 PHY's probe on one boot in about 200 (green, SSH up, no USB).
+`linux/0020` (a guess that never fired) and `linux/0022` (a log of the OTG
+state machine) are for one boot with the gadget up and no link, still
+unexplained. On 0034, 0035 and `linux/0021`: 314 warm reboots (12 after 3
+minutes of load, 302 idle) and 3 cold boots, none stuck, none reset by
+themselves, no SPL retry or step-down, USB on every boot. `reboot-soak.sh
+-c` keeps what its command prints per boot in `<log>-pre.log`, and
+`read-trail.sh` prints the SPL's first failed read.
+
 ## The power button (2026-11-15)
 
 The RK817 powers on once the button has been held for 500 ms (its OTP
