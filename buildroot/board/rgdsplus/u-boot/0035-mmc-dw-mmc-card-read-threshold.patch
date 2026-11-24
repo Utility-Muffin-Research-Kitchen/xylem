@@ -1,0 +1,76 @@
+From: xylem
+Subject: [PATCH] mmc: dw_mmc: the card read threshold in SDR104
+
+The SPL's read of BL31's last part (atf-6, 8 KB for SRAM at 0xfdcd0000)
+failed with a data CRC at SDR104 on every boot, cold and warm: u-boot/0034's
+spare words said d, RINTSTS 0xa4, 0 blocks in, from atf-6's first block,
+whichever sector that block sat at. u-boot/0033's step-down to SD high speed
+got past it every time. Linux reads the same blocks at the same clock
+(150 MHz) and phase (280 degrees) without an error.
+
+The difference: Linux sets the card read threshold (CDTHRCTL) for SDR104
+and HS200, U-Boot never did. In those modes the card clock mustn't stop in
+the middle of a block, and without the threshold the controller stops it
+whenever its FIFO is full. The FIFO fills when the DMA drains it slower than
+the card fills it, as when it writes to SRAM rather than DDR. SD high speed
+allows the clock to stop anywhere, which is why the step-down helped.
+
+Set the threshold for reads in SDR104 and HS200 to the block size, as
+Linux's dw_mci_ctrl_thld does, and clear it otherwise.
+---
+--- a/include/dwmmc.h	2026-11-24 16:33:28
++++ b/include/dwmmc.h	2026-11-24 16:33:36
+@@ -44,6 +44,9 @@
+ #define DWMCI_UHS_VOLT_18	BIT(0)
+ #define DWMCI_BMOD		0x080
+ #define DWMCI_PLDMND		0x084
++#define DWMCI_CDTHRCTL		0x100
++#define DWMCI_CDTHRCTL_RD_EN	BIT(0)
++#define DWMCI_CDTHRCTL_SIZE(x)	(((x) & 0xfff) << 16)
+ #define DWMCI_DATA		0x200
+ /* Registers to support IDMAC 32-bit address mode */
+ #define DWMCI_DBADDR		0x088
+--- a/drivers/mmc/dw_mmc.c	2026-11-24 16:33:28
++++ b/drivers/mmc/dw_mmc.c	2026-11-24 16:33:44
+@@ -152,6 +152,33 @@
+ 	else
+ 		data_end = (ulong)desc32;
+ 	flush_dcache_range(data_start, roundup(data_end, ARCH_DMA_MINALIGN));
++}
++
++/*
++ * xylem: the card read threshold, set as Linux's dw_mci_ctrl_thld sets it.
++ * In SDR104 and HS200 the card clock mustn't stop in the middle of a block.
++ * Without the threshold the controller stops it whenever its FIFO is full,
++ * and the FIFO fills when the DMA drains it slower than the card fills it.
++ * The SPL loads BL31's last part straight into SRAM at 0xfdcd0000, and the
++ * read of its first block failed with a data CRC on every boot (u-boot/0034's
++ * spare words: d, RINTSTS 0xa4, 0 blocks in). With the threshold the
++ * controller starts a block only with room in the FIFO for all of it, so the
++ * clock stops between blocks, which the card allows. The register is there
++ * from version 2.40a on (the RK3568 has 2.70a).
++ */
++static void dwmci_card_threshold(struct dwmci_host *host, struct mmc_data *data)
++{
++	enum bus_mode mode = host->mmc->selected_mode;
++	u32 val = 0;
++
++	if ((dwmci_readl(host, DWMCI_VERID) & 0xffff) < 0x240a)
++		return;
++	if (data->flags == MMC_DATA_READ &&
++	    (mode == UHS_SDR104 || mode == MMC_HS_200) &&
++	    data->blocksize / 4 <= host->fifo_depth)
++		val = DWMCI_CDTHRCTL_SIZE(data->blocksize) |
++		      DWMCI_CDTHRCTL_RD_EN;
++	dwmci_writel(host, DWMCI_CDTHRCTL, val);
+ }
+ 
+ static void dwmci_prepare_data(struct dwmci_host *host, struct mmc_data *data,
+@@ -473,6 +500,7 @@
+ 	dwmci_writel(host, DWMCI_RINTSTS, DWMCI_INTMSK_ALL);
+ 
+ 	if (data) {
++		dwmci_card_threshold(host, data);
+ 		if (host->fifo_mode) {
+ 			dwmci_writel(host, DWMCI_BLKSIZ, data->blocksize);
+ 			dwmci_writel(host, DWMCI_BYTCNT,
