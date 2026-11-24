@@ -13,7 +13,8 @@
 #   U-Boot writes from its record of each boot (u-boot/0031): this boot's
 #   number, and "good" or where each of the two boots before it stopped. A
 #   number that jumps by more than one means boots in between that reset by
-#   themselves;
+#   themselves, and a good boot whose SPL or U-Boot retried a read or
+#   stepped the bus down is noted "retried";
 # - /chosen/xylem,lastlog when there is one: the log of a kernel that died
 #   before ramoops kept it;
 # - the command line's xylem.script, last, cycled, mmc, tune and kload;
@@ -162,6 +163,10 @@ while [ "$i" -le "$n" ]; do
 		note=reset-by-itself
 	fi
 	prev_seq=$seq
+	# A good boot whose SPL or U-Boot retried a read or stepped the bus
+	# down says so in the report's last part (the boot just before this
+	# one): noted on its line, and its report in the details
+	case "${trail##*;}" in *retried*|*stepped*) note=${note:-retried} ;; esac
 	readout=$(field "$b" readout)
 	init=$(printf '%s\n' "$readout" | sed -n 's/.*init \([0-9.]*\).*/\1/p')
 	sshup=$(printf '%s\n' "$readout" | sed -n 's/.*ssh \([0-9.]*\).*/\1/p')
