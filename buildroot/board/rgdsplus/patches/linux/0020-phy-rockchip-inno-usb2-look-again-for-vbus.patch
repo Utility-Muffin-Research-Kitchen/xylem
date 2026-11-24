@@ -1,0 +1,65 @@
+From: xylem
+Subject: [PATCH] phy: rockchip: inno-usb2: look again for VBUS the first look missed
+
+A guess, not a proven fix. Boot 99 of a soak on 2026-11-24 (with
+linux/0019) came up with the top LED green, SSH up and the gadget bound,
+and the computer never saw the unit; the kernel log had no USB message at
+all. One way to get there: the OTG state machine's first look, about 2 s
+after probe, reads bvalid low, suspends the PHY and waits for the bvalid
+interrupt, which fires on a rising edge only. On a warm reboot VBUS never
+drops, so no edge would come.
+
+So when it sees no VBUS it looks again every OTG_SCHEDULE_DELAY, and the
+kernel log says once when it saw no VBUS and when VBUS came. In the 619
+boots whose logs were read since (2026-11-24), it never fired: boot 99's
+cause is still open, and linux/0022 logs the state machine to find it.
+---
+--- a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
++++ b/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
+@@ -656,6 +656,11 @@
+ 	.owner		= THIS_MODULE,
+ };
+ 
++/* xylem: when the OTG state machine first saw no VBUS, and whether it said
++ * VBUS came after (once a boot, for the kernel log) */
++static unsigned long xylem_no_vbus_since;
++static bool xylem_vbus_told;
++
+ static void rockchip_usb2phy_otg_sm_work(struct work_struct *work)
+ {
+ 	struct rockchip_usb2phy_port *rport =
+@@ -739,8 +744,34 @@
+ 			notify_charger = true;
+ 			rphy->chg_state = USB_CHG_STATE_UNDEFINED;
+ 			rphy->chg_type = POWER_SUPPLY_TYPE_UNKNOWN;
++			/*
++			 * xylem: look again in OTG_SCHEDULE_DELAY rather than
++			 * wait for the bvalid interrupt, which fires on a rising
++			 * edge only. A guess at the RG DS Plus's rare warm boot
++			 * with the gadget up and no link (boot 99 of 2026-11-24,
++			 * no USB message at all): VBUS never drops on a warm
++			 * reboot, so if the first look, about 2 s after probe,
++			 * read bvalid low, the PHY was suspended above and no
++			 * edge would come. Once a boot, the kernel log says when
++			 * it saw no VBUS and when VBUS came.
++			 */
++			if (!xylem_no_vbus_since)
++				dev_info(&rport->phy->dev,
++					 "xylem: no VBUS in %s, looking again\n",
++					 usb_otg_state_string(rport->state));
++			if (!xylem_no_vbus_since)
++				xylem_no_vbus_since = jiffies;
++			sch_work = true;
+ 		}
+ 
++		if (vbus_attach && xylem_no_vbus_since &&
++		    !xylem_vbus_told) {
++			xylem_vbus_told = true;
++			dev_info(&rport->phy->dev,
++				 "xylem: VBUS after %u ms without\n",
++				 jiffies_to_msecs(jiffies - xylem_no_vbus_since));
++		}
++
+ 		if (rport->vbus_attached != vbus_attach) {
+ 			rport->vbus_attached = vbus_attach;
+ 
