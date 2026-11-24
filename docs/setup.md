@@ -107,17 +107,17 @@ ssh root@10.60.0.1
 ```
 
 The unit is 10.60.0.1; the computer gets 10.60.0.2. If it doesn't answer
-after a reboot, unplug the cable and plug it back in: see known issues.
+after a reboot on a build from before 2026-11-23, unplug the cable and plug
+it back in: see known issues.
 
 `reboot` and `poweroff` work over SSH.
 
 ## Known issues
 
-- **The USB link after a warm reboot** sometimes didn't come up on the first
-  night (about one boot in five): the screen showed the boot finished, but
-  the computer never saw the unit. It hasn't happened since the SD card
-  changes of 2026-11-16, over more than a hundred warm reboots. If it does,
-  unplug the cable and plug it back in; `bring-up.md` has what's known.
+- **The USB link after a warm reboot** sometimes didn't come up: the screen
+  showed the boot finished, but the computer never saw the unit. Fixed on
+  2026-11-23 (`linux/0019`; `bring-up.md` has the cause). On an older build,
+  unplug the cable and plug it back in.
 - **Boot to shell and the screens so far.** No Wi-Fi, Bluetooth, audio out,
   GPU acceleration or Leaf yet.
 
