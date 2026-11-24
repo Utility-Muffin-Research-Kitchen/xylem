@@ -1150,8 +1150,10 @@ against 0.489 s and never over 0.518 s (about one boot in five had been
 about 110 ms late). On ours, 20 warm reboots at 1800 MHz: picture 423.1 ms,
 SSH 544.0 ms, the same as before (423.1, 543.4). Our own logs had Linux at
 about 40 on some boots and 205 on others, which fits the same blind tuning
-(not checked phase by phase). Helaas's notes also cover the SPL's read
-errors at SDR104 (branch `agent/warm-reboot-trail`).
+(not checked phase by phase). `0018` logs every sweep in that form, one
+character per phase (`dmesg | grep tuning`), and sweeps again, up to twice,
+when the best run is under half the phases. Helaas's notes also cover the
+SPL's read errors at SDR104 (branch `agent/warm-reboot-trail`).
 
 ## Open: the USB link after a warm reboot (2026-11-15)
 

@@ -1,33 +1,26 @@
 From: xylem
-Subject: [PATCH] mmc: dw_mmc-rockchip: tune with a 1 ms timeout, and log each sweep
+Subject: [PATCH] mmc: dw_mmc-rockchip: log each tuning sweep, and retry a bad one
 
-Patch 0003 capped the data timeout while tuning at 100 us. The RG DS
-Plus's card answers a tuning command in about 370 us, in Linux and in
-U-Boot alike, so nearly every phase timed out and the few commands that
-got through chose the phase. Usually that was 40 degrees, inside the good
-range; on a few boots in a hundred it was 120, next to the phases that
-fail (90 and 100), where reads came back wrong. Init (xylem-splash) died
-of SIGSEGV and the kernel panicked, ext4 found bad checksums
-("Requested init ... failed (error -74)"), or the root mount hung after
-an I/O error (2026-11-23, the Green Genes unit).
-
-The cap is now 1 ms. The sweep then finds what U-Boot's does, 110 to 80
-degrees (34 of 36 phases) and phase 280, every boot, and takes about
-14 ms instead of 1.6, alongside the other probes: over 100 warm reboots
-init came at 0.477 s on average and never after 0.518 s, with no reset
-and no SD error.
-
-Also, one line per sweep in the kernel log, each phase's result (+ the
+One line per tuning sweep in the kernel log: each phase's result (+ the
 block came back, t a timeout, c a CRC error, m a wrong pattern, x anything
 else, . skipped), the longest run and the time:
 
   xylem: tuning +++++++++c.+++++++++++++++++++++++++, best 110-80 (34 of 36), 14609 us
 
+While 0003 capped the data timeout while tuning at 100 us (until
+2026-11-23), nearly every phase timed out and the few commands that got
+through chose the phase, on a few boots in a hundred one next to the
+phases that fail. This line shows a sweep like that in one boot's dmesg.
+
 And a sweep whose longest run is under half the phases is tried again, up
 to twice.
+
+With 0003 at 1 ms, over 100 warm reboots on the Green Genes unit init came
+at 0.477 s on average and never after 0.518 s, with no reset and no SD
+error.
 ---
---- a/drivers/mmc/host/dw_mmc-rockchip.c	2026-11-23 20:39:26
-+++ b/drivers/mmc/host/dw_mmc-rockchip.c	2026-11-23 22:13:40
+--- a/drivers/mmc/host/dw_mmc-rockchip.c
++++ b/drivers/mmc/host/dw_mmc-rockchip.c
 @@ -12,6 +12,7 @@
  #include <linux/mmc/slot-gpio.h>
  #include <linux/pm_runtime.h>
@@ -36,33 +29,7 @@ to twice.
  
  #include "dw_mmc.h"
  #include "dw_mmc-pltfm.h"
-@@ -297,12 +298,21 @@
-  * mid-tuning confuses it), and when no data comes it waits out the whole data
-  * timeout: tuning asks for 150 ms, which the 24-bit TMOUT field caps at about
-  * 112 ms at 150 MHz. On the RG DS Plus one such phase was 126 ms of a 129 ms
-- * tuning; the other 81 phases took 3 ms between them. A tuning block arrives
-- * within microseconds: 100 us is ample (at 1 ms, the 15 or so phases that
-- * fail still took 15 ms between them).
-+ * tuning; the other 81 phases took 3 ms between them. With a cap, a phase
-+ * that fails waits out only the cap.
-  * Everything else keeps the generic timeout, computed as dw_mmc.c does.
-+ *
-+ * 1 ms, not the 100 us this started with: the RG DS Plus's card answers a
-+ * tuning command in about 370 us, in Linux and in U-Boot alike, so at
-+ * 100 us nearly every phase timed out and the few that got through chose
-+ * the phase. Usually that was 40 degrees, inside the good range; sometimes
-+ * 120, next to the phases that fail, where reads came back wrong: init died
-+ * of SIGSEGV, ext4 found bad checksums, the root mount hung (2026-11-23).
-+ * At 1 ms the sweep finds what U-Boot's does (110 to 80 degrees, phase 280)
-+ * and takes about 14 ms, alongside the other probes; 100 warm reboots
-+ * reached init as soon as before.
-  */
--#define DW_MCI_RK_TUNING_TIMEOUT_NS	(100 * NSEC_PER_USEC)
-+#define DW_MCI_RK_TUNING_TIMEOUT_NS	(1000 * NSEC_PER_USEC)
- 
- static void dw_mci_rk3288_set_data_timeout(struct dw_mci *host,
- 					   unsigned int timeout_ns)
-@@ -335,23 +345,52 @@
+@@ -335,23 +336,52 @@
  #define TUNING_ITERATION_TO_PHASE(i, num_phases) \
  		(DIV_ROUND_UP((i) * 360, num_phases))
  
@@ -120,7 +87,7 @@ to twice.
  
  	if (IS_ERR(priv->sample_clk)) {
  		dev_err(host->dev, "Tuning clock (sample_clk) not defined.\n");
-@@ -359,9 +398,21 @@
+@@ -359,8 +389,20 @@
  	}
  
  	ranges = kmalloc_objs(*ranges, priv->num_phases / 2 + 1);
@@ -131,7 +98,7 @@ to twice.
 +		ret = -ENOMEM;
 +		goto free;
 +	}
- 
++
 +retry:
 +	t0 = ktime_get();
 +	memset(seen, '.', priv->num_phases);
@@ -140,11 +107,10 @@ to twice.
 +	longest_range_len = -1;
 +	longest_range = -1;
 +	prev_v = false;
-+
+ 
  	/* Try each phase and extract good ranges */
  	priv->tuning = true;
- 	for (i = 0; i < priv->num_phases; ) {
-@@ -370,7 +421,9 @@
+@@ -370,7 +412,9 @@
  						i,
  						priv->num_phases));
  
@@ -155,7 +121,7 @@ to twice.
  
  		if (i == 0)
  			first_v = v;
-@@ -403,6 +456,8 @@
+@@ -403,6 +447,8 @@
  	priv->tuning = false;
  
  	if (range_count == 0) {
@@ -164,7 +130,7 @@ to twice.
  		dev_warn(host->dev, "All phases bad!");
  		ret = -EIO;
  		goto free;
-@@ -443,14 +498,18 @@
+@@ -443,13 +489,17 @@
  		);
  	}
  
@@ -183,14 +149,13 @@ to twice.
 +					   priv->num_phases),
 +		 longest_range_len, priv->num_phases,
 +		 ktime_us_delta(ktime_get(), t0));
- 
++
 +	if (longest_range_len * 2 < priv->num_phases && ++attempt < 3)
 +		goto retry;
-+
+ 
  	middle_phase = ranges[longest_range].start + longest_range_len / 2;
  	middle_phase %= priv->num_phases;
- 	phase = TUNING_ITERATION_TO_PHASE(middle_phase, priv->num_phases);
-@@ -459,6 +518,7 @@
+@@ -459,6 +509,7 @@
  	rockchip_mmc_set_phase(host, true, phase);
  
  free:
