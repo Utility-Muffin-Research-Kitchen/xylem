@@ -36,7 +36,8 @@
 # The log goes to local/soak-<date>-<host>.log (-o to change it): one line
 # per boot, then the full report of every boot that wasn't all good, which
 # also goes to <log>-details.log as the soak runs; for a boot that reset by
-# itself or got stuck, with the whole pstore console of that boot. SSH as
+# itself or got stuck, with the whole pstore console of that boot. What -c's
+# command prints goes to <log>-pre.log, under the boot it ran on. SSH as
 # root with the key in XYLEM_SSH_KEY if set, else ssh's own choice. No
 # host-key check: dropbear's keys are on a tmpfs, new every boot.
 set -eu
@@ -129,7 +130,14 @@ details="${out%.log}-details.log"
 
 i=1
 while [ "$i" -le "$n" ]; do
-	[ -z "$pre" ] || ssh_ "$pre" >/dev/null 2>&1 || true
+	# -c's command runs on the boot just read (boot i - 1); what it prints
+	# goes to <log>-pre.log under that boot's number
+	if [ -n "$pre" ]; then
+		{
+			echo "## boot $((i - 1)) (trail ${prev_seq:--})"
+			ssh_ "$pre" 2>&1
+		} >> "${out%.log}-pre.log" || true
+	fi
 	# the SoC's hottest zone as the reboot starts, in degrees
 	deg=$(ssh_ 'cat /sys/class/thermal/thermal_zone*/temp' 2>/dev/null | sort -n | tail -n 1)
 	deg=${deg:+$((deg / 1000))}

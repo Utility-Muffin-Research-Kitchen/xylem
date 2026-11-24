@@ -38,6 +38,10 @@ for i in range(3):
                                 (16, "S:retried"), (32, "S:stepped-down"),
                                 (64, "U:retried"), (128, "U:stepped-down")) if fl & b) or "-",
         nm, nc))
+    sp0, sp1 = struct.unpack_from("<2I", page, off + 24)
+    if sp0 or sp1:
+        print("  first failed read in the SPL (u-boot/0034): %s, status %04x, %d blocks in, from block %x" % (
+            chr(sp0 >> 24) if 32 < (sp0 >> 24) < 127 else "?", (sp0 >> 8) & 0xffff, sp0 & 0xff, sp1))
     n = min(nm, NM)
     for k in range(nm - n, nm):
         mo = off + 32 + (k % NM) * 20
