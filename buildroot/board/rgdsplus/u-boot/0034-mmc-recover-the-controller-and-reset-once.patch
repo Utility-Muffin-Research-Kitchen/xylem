@@ -1,0 +1,263 @@
+From: xylem
+Subject: [PATCH] mmc: get a stuck controller back, and reset once if nothing booted
+
+Three warm reboots of the Green Genes RG DS Plus, each right after minutes
+of GPU load, stopped red the same way to the millisecond (2026-11-23 and
+24): U-Boot proper's tuning sweep found phases 0 to 90 good and then every
+later phase timed out at 27 ms each ("tune0+10" in 351 ms), every bus mode
+failed after it, and the boot command's retry (the card's power cut, a new
+init) couldn't even send CMD0. Only a reset of the SoC brought it back. The
+controller was stuck, not the card: CMD0 needs no answer. And nothing could
+unstick it, because dw_mmc had no reinit op, so mmc_reinit() did nothing
+and the controller was reset only at probe.
+
+- A reinit op: a whole controller reset (dwmci_init) at every card init.
+- After a tuning phase that failed, a wait of up to 2 ms for the data
+  state machine to finish, and only if it doesn't, the controller reset as
+  Linux's dw_mci_reset() does it: controller, FIFO and DMA, the
+  interrupts, the IDMAC, and the clock settings sent to the CIU again. In
+  the boot trail, "t<phase>:" with RINTSTS and STATUS, and "T<phase>:"
+  when it was reset. A reset at once, the first version of this, fixed the
+  stuck boots after load but broke cold boots: there a phase can fail with
+  no answer from the card and the data state machine busy for a moment,
+  and a reset then left the card answering nothing (red, 2026-11-24).
+- xreset, at the end of the boot command when nothing booted: a reset of
+  the SoC, once ("x:reset"). A second boot in a row with nothing to boot
+  stays red ("x:stay").
+- The SPL's first failed read in the record's two spare words (status
+  and blocks, and the first block), which U-Boot's marks push out of the
+  ring otherwise.
+---
+diff -ruN a/common/xylem_trail.c b/common/xylem_trail.c
+--- a/common/xylem_trail.c	2026-11-24 09:22:52
++++ b/common/xylem_trail.c	2026-11-24 10:15:36
+@@ -41,6 +41,7 @@
+  * Cost on a good boot: a few us of marks and a short property.
+  */
+ 
++#include <command.h>
+ #include <cpu_func.h>
+ #include <vsprintf.h>
+ #include <xylem_trail.h>
+@@ -227,6 +228,22 @@
+ }
+ 
+ /*
++ * xylem: the record's two spare words, each kept at its first value: the
++ * SPL's first failed read (u-boot/0034), which U-Boot's marks would push out
++ * of the ring. Word 0: the controller's status and blocks, as the "d"/"e"/"i"
++ * marks have them; word 1: the read's first block.
++ */
++void xylem_trail_first(int i, u32 val)
++{
++	struct xt_rec *r = xt_cur();
++
++	if (!r || i < 0 || i > 1 || r->spare[i])
++		return;
++	r->spare[i] = val;
++	xt_clean(&r->spare[i], sizeof(r->spare[i]));
++}
++
++/*
+  * The SPL or U-Boot found nothing to boot: say so, and the top LED red alone
+  * (green off; red stays as the SPL or the preboot lit it), the "something's
+  * wrong" of plans/xylem/leds.md
+@@ -532,4 +549,35 @@
+ 	if (kernel_died)
+ 		xt_lastlog(blob, chosen, kernel);
+ }
++#endif
++
++#if !IS_ENABLED(CONFIG_XPL_BUILD) && IS_ENABLED(CONFIG_CMDLINE)
++/*
++ * xylem: the boot command's last resort when nothing booted, before it sits
++ * red at the prompt: a reset of the SoC, once. A reset brought back every
++ * boot that stopped this way (2026-11-23 and 24); a second boot in a row that
++ * finds nothing to boot stays red, so a card that is really gone doesn't
++ * loop. Both show in the trail: "x:reset" or "x:stay", and the boot numbers.
++ */
++static int do_xreset(struct cmd_tbl *cmdtp, int flag, int argc,
++		     char *const argv[])
++{
++	struct xt_page *p = xt_page();
++	struct xt_rec *cur = xt_cur(), *prev;
++
++	if (!cur)
++		return CMD_RET_FAILURE;
++	prev = &p->rec[(p->seq + XT_RECS - 1) % XT_RECS];
++	if (prev->seq + 1 == cur->seq && (prev->flags & XYLEM_TRAIL_GAVEUP)) {
++		xylem_trail_mark('U', "x:stay");
++		return CMD_RET_FAILURE;
++	}
++	xylem_trail_mark('U', "x:reset");
++	do_reset(NULL, 0, 0, NULL);
++
++	return CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(xreset, 1, 0, do_xreset,
++	   "reset the SoC once after nothing booted (boot trail)", "");
+ #endif
+diff -ruN a/drivers/mmc/dw_mmc.c b/drivers/mmc/dw_mmc.c
+--- a/drivers/mmc/dw_mmc.c	2026-11-24 09:22:52
++++ b/drivers/mmc/dw_mmc.c	2026-11-24 13:11:20
+@@ -237,6 +237,14 @@
+ 	xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', name,
+ 			  status << 16 |
+ 			  (dwmci_readl(host, DWMCI_TCMCNT) >> 9 & 0xffff));
++	/* xylem: the SPL's first failed read, kept past the mark ring */
++	if (IS_ENABLED(CONFIG_XPL_BUILD) &&
++	    (cmd->cmdidx == MMC_CMD_READ_SINGLE_BLOCK ||
++	     cmd->cmdidx == MMC_CMD_READ_MULTIPLE_BLOCK)) {
++		xylem_trail_first(0, (u32)what << 24 | (status & 0xffff) << 8 |
++				  (dwmci_readl(host, DWMCI_TCMCNT) >> 9 & 0xff));
++		xylem_trail_first(1, cmd->cmdarg);
++	}
+ }
+ 
+ static int dwmci_data_transfer(struct dwmci_host *host, struct mmc_data *data)
+@@ -879,6 +887,9 @@
+ 
+ 	if (!dwmci_wait_reset(host, DWMCI_RESET_ALL)) {
+ 		debug("%s[%d] Fail-reset!!\n", __func__, __LINE__);
++		xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U',
++				  "rstfail",
++				  dwmci_readl(host, DWMCI_CTRL));
+ 		return -EIO;
+ 	}
+ 
+@@ -908,6 +919,33 @@
+ 	return dwmci_init(mmc);
+ }
+ 
++/*
++ * xylem: a whole controller reset at every card init, not only at probe.
++ * Without a reinit op mmc_reinit() did nothing, so a controller left stuck
++ * by a failed command stayed stuck: on the RG DS Plus, after a tuning sweep
++ * that went wrong, the boot command's retry (the card's power cut, a new
++ * init) couldn't even send CMD0, and only a reset of the SoC brought it back
++ * (2026-11-23 and 24, three boots, the top LED red).
++ */
++static int dwmci_reinit(struct udevice *dev)
++{
++	struct mmc *mmc = mmc_get_mmc_dev(dev);
++	struct dwmci_host *host = mmc->priv;
++	int ret = dwmci_init(mmc);
++
++	/*
++	 * dwmci_init() leaves the card clock off but host->clock at the
++	 * 400 kHz it set, and dwmci_setup_bus() skips a rate it already has:
++	 * without this the clock never came back on and nothing reached the
++	 * card (the first build of this, 2026-11-24, red at every boot).
++	 */
++	host->clock = 0;
++	host->clk_gated = false;
++	host->volt_switch = false;
++
++	return ret;
++}
++
+ /* xylem: DAT0's level, for the voltage switch and busy waits */
+ static int dwmci_wait_dat0(struct udevice *dev, int state, int timeout_us)
+ {
+@@ -943,6 +981,64 @@
+  * Development: the window and the time it took go in the environment as
+  * mmc_tune ("first-last/num_phases@degrees,us"), for the command line.
+  */
++/*
++ * xylem: after a phase that failed, wait for the controller to finish on its
++ * own, and reset it only if it doesn't. In the trail first, the phase and the
++ * controller's state: "t<phase>:" and, in hex, RINTSTS in the top half and
++ * STATUS in the bottom; "T<phase>:" with STATUS again if it had to be reset.
++ *
++ * On the RG DS Plus, after minutes of GPU load, a phase failed with the
++ * card's answer in (STATUS response index 19) and the data state machine
++ * (STATUS bit 10) busy for good: every later phase timed out (27 ms each,
++ * "tune0+10" in 351 ms), and so did the init after it. That needs the reset,
++ * as Linux's dw_mci_reset() does it: the controller, FIFO and DMA, the
++ * interrupts, the IDMAC, and the clock settings sent to the CIU again (a
++ * controller reset needs that; with no wait for DAT0, which a stuck card may
++ * hold). But on a cold boot a phase can fail with no answer from the card and
++ * the data state machine busy for a moment, and a reset then left the card
++ * answering nothing (every later phase failed, CMD13 timed out, the boot went
++ * red; 2026-11-24). So the reset only after 2 ms, twice the data timeout the
++ * sweep sets.
++ */
++#define DWMCI_DATA_SM_BUSY	BIT(10)
++
++static void dwmci_tune_recover(struct dwmci_host *host, int phase)
++{
++	u32 ints = dwmci_readl(host, DWMCI_RINTSTS);
++	u32 status = dwmci_readl(host, DWMCI_STATUS);
++	ulong start = timer_get_us();
++	int timeout = 10000;
++	char name[8];
++
++	snprintf(name, sizeof(name), "t%d:", phase);
++	xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', name,
++			  (ints & 0xffff) << 16 | (status & 0xffff));
++
++	while ((status = dwmci_readl(host, DWMCI_STATUS)) &
++	       (DWMCI_DATA_SM_BUSY | DWMCI_BUSY))
++		if (timer_get_us() - start > 2000)
++			break;
++	if (!(status & (DWMCI_DATA_SM_BUSY | DWMCI_BUSY)))
++		return;
++
++	snprintf(name, sizeof(name), "T%d:", phase);
++	xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', name,
++			  status & 0xffff);
++	if (!dwmci_wait_reset(host, DWMCI_RESET_ALL))
++		xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U',
++				  "rstfail", dwmci_readl(host, DWMCI_CTRL));
++	dwmci_writel(host, DWMCI_RINTSTS, 0xffffffff);
++	dwmci_writel(host, DWMCI_BMOD,
++		     dwmci_readl(host, DWMCI_BMOD) | DWMCI_BMOD_IDMAC_RESET);
++	dwmci_writel(host, DWMCI_CMD, DWMCI_CMD_START | DWMCI_CMD_UPD_CLK);
++	while (dwmci_readl(host, DWMCI_CMD) & DWMCI_CMD_START)
++		if (timeout-- < 0) {
++			xylem_trail_mark(IS_ENABLED(CONFIG_XPL_BUILD) ?
++					 'S' : 'U', "updclk_fail");
++			break;
++		}
++}
++
+ static int dwmci_execute_tuning(struct udevice *dev, uint opcode)
+ {
+ 	struct mmc *mmc = mmc_get_mmc_dev(dev);
+@@ -964,6 +1060,8 @@
+ 	for (i = 0; i < n; ) {
+ 		host->set_sample_phase(host, DIV_ROUND_UP(i * 360, n));
+ 		good[i] = !mmc_send_tuning(mmc, opcode);
++		if (!good[i])
++			dwmci_tune_recover(host, i);
+ 		if (good[i] || i == n - 1) {
+ 			i++;
+ 		} else {
+@@ -1018,6 +1116,7 @@
+ const struct dm_mmc_ops dm_dwmci_ops = {
+ 	.send_cmd	= dwmci_send_cmd,
+ 	.set_ios	= dwmci_set_ios,
++	.reinit		= dwmci_reinit,
+ 	.wait_dat0	= dwmci_wait_dat0,
+ #if CONFIG_IS_ENABLED(MMC_SUPPORTS_TUNING)
+ 	.execute_tuning	= dwmci_execute_tuning,
+diff -ruN a/include/xylem_trail.h b/include/xylem_trail.h
+--- a/include/xylem_trail.h	2026-11-24 09:22:52
++++ b/include/xylem_trail.h	2026-11-24 10:15:36
+@@ -25,6 +25,7 @@
+ void xylem_trail_markv(char phase, const char *name, int val);
+ void xylem_trail_markx(char phase, const char *name, u32 val);
+ void xylem_trail_flag(u32 flag);
++void xylem_trail_first(int i, u32 val);
+ void xylem_trail_giveup(char phase, const char *why);
+ void xylem_trail_putc(char c);
+ void xylem_trail_puts(const char *s);
+@@ -36,6 +37,7 @@
+ static inline void xylem_trail_markv(char phase, const char *name, int val) {}
+ static inline void xylem_trail_markx(char phase, const char *name, u32 val) {}
+ static inline void xylem_trail_flag(u32 flag) {}
++static inline void xylem_trail_first(int i, u32 val) {}
+ static inline void xylem_trail_giveup(char phase, const char *why) {}
+ static inline void xylem_trail_putc(char c) {}
+ static inline void xylem_trail_puts(const char *s) {}
