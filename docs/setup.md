@@ -118,6 +118,9 @@ it back in: see known issues.
   showed the boot finished, but the computer never saw the unit. Fixed on
   2026-11-23 (`linux/0019`; `bring-up.md` has the cause). On an older build,
   unplug the cable and plug it back in.
+- **Windows didn't take the cable** ("USB device not recognized") on a build
+  from before 2026-12-07; Linux and macOS did. Fixed: the gadget has a serial
+  number now (`bring-up.md` has the cause).
 - **Boot to shell and the screens so far.** No Wi-Fi, Bluetooth, audio out,
   GPU acceleration or Leaf yet.
 

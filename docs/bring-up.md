@@ -1189,6 +1189,34 @@ the detection it no longer matters. The 2026-11-15 cases (pull-up on, link
 in Suspend, fixed by restarting dwc3) fit the same cause: a PHY powered off
 under a running controller.
 
+## Windows and the cable's empty serial string (2026-12-07)
+
+Windows 11 never took the cable's gadget: "USB device not recognized",
+Device Manager's "USB Composite Device" with Code 10, and the gadget on the
+unit stuck at `addressed` (no SET_CONFIGURATION). Found on the MLP1 under
+Green Genes, which runs this `S10usbgadget` with its own address; the DS
+Plus's is the same apart from the address and names, on the same 7.1.2
+kernel.
+
+The device descriptor names a serial string (index 3) even though nothing
+writes `strings/0x409/serialnumber`: configfs sets `iSerialNumber` from its
+string table whether the string is empty or not (`configfs.c`). A module that
+logged the gadget's control requests showed each of Windows' tries: the
+device descriptor, the configuration, the BOS, the MS OS string, then string
+3, answered with an empty string descriptor (`02 03`). Then nothing for
+500 ms, a bus reset, and after four tries Windows gave the port up. Linux
+and macOS take the empty string. Ruled out first, one at a time: the
+composite class codes (EF/02/01), the MS OS descriptors, the mass storage
+function beside NCM, NCM alone, and the PHY's L1 sleep signal (`ENBLSLPM`).
+
+`S10usbgadget` now writes the serial `XYLEM-60`, the cable network's number,
+as the MACs are (Green Genes' MLP1 and RG DS use their own numbers, 61 and
+up, so units on one computer keep apart). With a serial, Windows went on at
+once: the strings, SET_CONFIGURATION, the WINNCM compatible ID, NCM up,
+DHCP, ping. Tested on the MLP1 with Windows 11 (25H2), Linux Mint 22.3 and
+macOS; not yet on a DS Plus. One write in rcS before the gadget binds: no
+boot time to measure.
+
 ## Open: a warm reboot that hung before Linux (2026-11-17)
 
 One warm reboot in about 95 that evening never came back: no USB device on
