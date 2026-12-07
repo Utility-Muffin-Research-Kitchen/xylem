@@ -14,8 +14,7 @@ driving force of all xylem work.
 
 ## Working rules
 
-- A UMRK repo. It sits in the workspace with the others (`~/Developer/UMRK/`),
-  and is private until the first release image ships.
+- A UMRK repo. It sits in the workspace with the others (`~/Developer/UMRK/`).
 - Eric and Helaas both work here. Changes go through PRs to a protected `main`.
 - Commit and push only when Eric asks, each time.
 - `local/` and `attic/` are git-ignored. `local/` is each person's own space

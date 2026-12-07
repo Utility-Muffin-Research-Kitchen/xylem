@@ -9,14 +9,14 @@ The RG DS Plus has no eMMC and no SPI flash: the card is the whole system, and
 the only boot source. xylem is as little as it takes to boot fast and run
 Leaf's launcher. Xylem is the tissue that carries water up to the leaves.
 
-Working name; private while it's brought up.
+Working name.
 
 ## Status
 
 It boots. On the RG DS Plus, xylem comes up to a shell over the USB cable and
 shows its boot screen on both panels: from the bootloader's start, the
-picture is up in about 0.49 s and SSH in about 0.61 s, and the picture is
-drawn about 0.96 s after the power button is pressed. No Wi-Fi, audio or
+picture is up in about 0.42 s and SSH in about 0.54 s, and the picture is
+drawn about 0.9 s after the power button is pressed. No Wi-Fi, audio or
 Leaf yet. `docs/setup.md` gets a unit running it; `docs/bring-up.md` has how
 it got here, with measurements, and what's open.
 
