@@ -77,6 +77,10 @@ ln -s ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
 install -D -m 0644 "$BR2_EXTERNAL_XYLEM_PATH/../THIRD-PARTY.md" \
 	"$TARGET_DIR/usr/share/licenses/xylem/THIRD-PARTY.md"
 
+# libstdc++ comes with a helper for a debugger on the build machine. Nothing
+# on the unit reads it.
+rm -f "$TARGET_DIR"/usr/lib/libstdc++.so.*-gdb.py
+
 # A development image lists what this build puts in the root, one path per
 # line: scripts/push.sh takes out of a running unit what a newer build no
 # longer has, and replaces the list with the new build's. A release isn't
