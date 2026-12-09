@@ -1,0 +1,315 @@
+#!/bin/sh
+# The debug report (from Green Genes' beta 1):
+# xylem-report.txt at the top of the LEAF drive, written when USB storage mode
+# starts (S55usbstorage), so a tester who holds Volume Up at power-on, or picks
+# Connect to a computer in Leaf, finds a fresh one there to send. After a hang
+# and the reset button, it holds the hung boot's kernel log.
+#
+# Device facts only, as Green Genes' lab boot report was: nothing that
+# names the unit or its owner. No serial numbers, hostnames, Wi-Fi names or
+# Wi-Fi addresses, no card labels, and every MAC-shaped string in a kernel log
+# masked. Leaf's own logs stay where they are on the drive.
+#
+#   xylem-report keep        every boot (xylem-setup boot): the previous
+#                            boot's kernel log from pstore, which RAM keeps
+#                            through a restart or the reset button but not a
+#                            power-off, copied to /data/xylem/last-boot (the
+#                            two before it as .1 and .2). A panic's record
+#                            (dmesg-ramoops), which pstore keeps until it's
+#                            deleted, is deleted once copied, so it's told
+#                            once, with the boot it ended; a boot that ended
+#                            in one is also kept as last-panic (and .1), which
+#                            later boots without one don't push out. Once a
+#                            boot.
+#   xylem-report write DIR   DIR/xylem-report.txt (DIR: LEAF, mounted)
+#
+# Leaf's folders on the drive, when it is there, are named for the board,
+# XYLEM_BOARD in the board file (/etc/xylem/board).
+#
+# XYLEM_DATA_MOUNT, XYLEM_PSTORE and XYLEM_RUN move the data partition, pstore
+# and the run folder, and XYLEM_BOOT_ID stands in for the boot's id (tests).
+
+DATA=${XYLEM_DATA_MOUNT:-/data}/xylem
+PSTORE=${XYLEM_PSTORE:-/sys/fs/pstore}
+RUN=${XYLEM_RUN:-/run/xylem}
+KEPT=$DATA/last-boot
+PANIC=$DATA/last-panic
+REPORT_FILE=xylem-report.txt
+XYLEM_BOARD=
+[ ! -r /etc/xylem/board ] || . /etc/xylem/board
+PLATFORM=${XYLEM_BOARD:-unknown}
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+say() { echo "xylem-report: $*" > /dev/kmsg 2> /dev/null; }
+boot_id() { echo "${XYLEM_BOOT_ID:-$(cut -c1-8 /proc/sys/kernel/random/boot_id)}"; }
+
+# MAC addresses masked, Windows-safe line ends left to the reader
+mask() {
+	sed -E 's/[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}/xx:xx:xx:xx:xx:xx/g'
+}
+
+lock() {
+	mkdir -p "$RUN"
+	exec 9> "$RUN/report.lock"
+	flock 9
+}
+
+keep() {
+	lock
+	[ -d "${DATA%/*}" ] || return 0
+	this=$(boot_id)
+	[ "$(cat "$RUN/report-kept" 2> /dev/null)" = "$this" ] && return 0
+	if ls "$PSTORE"/* > /dev/null 2>&1; then
+		mkdir -p "$DATA"
+		rm -rf "$KEPT.2" "$KEPT.new"
+		[ ! -d "$KEPT.1" ] || mv "$KEPT.1" "$KEPT.2"
+		[ ! -d "$KEPT" ] || mv "$KEPT" "$KEPT.1"
+		mkdir "$KEPT.new" &&
+			cp "$PSTORE"/* "$KEPT.new"/ &&
+			echo "$(date '+%Y-%m-%d %H:%M:%S') boot $this" > "$KEPT.new/saved" &&
+			mv "$KEPT.new" "$KEPT" && sync
+		if [ -d "$KEPT" ] && [ "$(cut -d' ' -f4 "$KEPT/saved")" = "$this" ]; then
+			for f in "$PSTORE"/dmesg-ramoops-*; do
+				[ -e "$f" ] && [ -e "$KEPT/${f##*/}" ] && rm -f "$f"
+			done
+			if panicked "$KEPT"; then
+				rm -rf "$PANIC.1"
+				[ ! -d "$PANIC" ] || mv "$PANIC" "$PANIC.1"
+				cp -R "$KEPT" "$PANIC" && sync
+			fi
+		else
+			say "couldn't keep the previous boot's log on the data partition"
+		fi
+	fi
+	echo "$this" > "$RUN/report-kept"
+}
+
+# A kept set's panic or oops, if it ended in one
+panicked() { ls "$1"/dmesg-ramoops-* > /dev/null 2>&1; }
+
+reg() { devmem "$1" 32 2> /dev/null || echo "?"; }
+
+# The disk root is on (as /etc/init.d/storage finds it), e.g. mmcblk1
+root_disk() {
+	while read -r _ _ dev _ point _; do
+		[ "$point" = / ] || continue
+		link=$(readlink "/sys/dev/block/$dev") || return 1
+		link=${link%/*}
+		echo "${link##*/}"
+		return 0
+	done < /proc/self/mountinfo
+	return 1
+}
+
+# A size in 512-byte sectors
+size() { awk -v s="$1" 'BEGIN { if (s < 2097152) printf "%d MiB", s / 2048; else printf "%.1f GiB", s / 2097152 }'; }
+
+# Whether kept set $1 is the boot before this one's
+before_this() { [ -d "$1" ] && [ "$(cut -d' ' -f4 "$1/saved" 2> /dev/null)" = "$(boot_id)" ]; }
+
+# The kept panics that aren't the boot before's, newest first
+earlier_panics() {
+	for k in "$PANIC" "$PANIC.1"; do
+		[ -d "$k" ] || continue
+		before_this "$KEPT" && cmp -s "$k/saved" "$KEPT/saved" && continue
+		echo "$k"
+	done
+}
+
+report() {
+	dir=$1
+	echo "xylem debug report"
+	echo "Written $(date '+%Y-%m-%d %H:%M:%S') (the unit's clock), boot $(boot_id)."
+	echo "Device facts only: nothing here names you or your unit (no serial numbers,"
+	echo "hostnames, Wi-Fi names or addresses; MAC addresses masked)."
+	echo
+
+	echo "== Software"
+	# Read, not sourced: os-release sets NAME, and more
+	os=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2> /dev/null)
+	build=$(sed -n 's/^BUILD_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2> /dev/null)
+	echo "OS: ${os:-unknown} (build ${build:-unknown})"
+	echo "Kernel: $(uname -r) $(uname -v)"
+	leaf=$(sed -n 's/^version=//p' "$dir/.system/leaf/platforms/$PLATFORM/launcher/xylem-release" 2> /dev/null)
+	echo "Leaf: ${leaf:-not installed}"
+	echo
+
+	echo "== How it booted"
+	src=$(reg 0xfdcc0010)
+	case $src in
+	"?") how="unreadable" ;;
+	*) case $(( src )) in
+		2) how="eMMC (stock's first stage, then this card's U-Boot)" ;;
+		5) how="this card's own first stage" ;;
+		*) how="other" ;;
+		esac ;;
+	esac
+	echo "First stage: $how (boot ROM record $src)"
+	# 0x80 the power button, 0x40 a charger, 0x02 a restart; off: how the
+	# boot before ended, as the PMIC saw it
+	p=$(dmesg | sed -n 's/.*xylem-poweron: //p' | head -n 1)
+	echo "Power on/off: ${p:-not recorded}"
+	for f in chain script try last; do
+		v=$(tr ' ' '\n' < /proc/cmdline | sed -n "s/^xylem\.$f=//p")
+		echo "Boot $f: ${v:-none}"
+	done
+	v=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^androidboot\.fwver=//p')
+	echo "Firmware: ${v:-not given}"
+	echo
+
+	echo "== How the boot before ended"
+	if before_this "$KEPT"; then
+		if panicked "$KEPT"; then
+			echo "In a kernel panic or oops (its record is under \"The boot before: panic\")."
+		else
+			echo "By a restart, the reset button or a hang: its kernel log is kept (below)."
+		fi
+		echo "Its last lines:"
+		cat "$KEPT"/console-ramoops-* 2> /dev/null | tail -n 40 | mask | sed 's/^/  /'
+	else
+		echo "No log of it: the power was off before this boot (RAM keeps it only"
+		echo "through a restart or the reset button)."
+	fi
+	for k in $(earlier_panics); do
+		echo "An earlier boot ended in a panic (kept $(cut -d' ' -f1,2 "$k/saved"); its record is below)."
+	done
+	[ ! -d "$KEPT.1" ] || echo "The two boots before that are kept too: their last lines are at the end."
+	echo
+
+	echo "== Device"
+	echo "Model: $( { tr -d '\0' < /proc/device-tree/model; } 2> /dev/null)"
+	echo "Memory: $(sed -n 's/^MemTotal: *//p' /proc/meminfo)"
+	found=
+	for d in /sys/bus/sdio/devices/*; do
+		[ -r "$d/vendor" ] || continue
+		v=$(cat "$d/vendor") p=$(cat "$d/device")
+		case "$v:$p" in
+		0x024c:0xd723) chip=RTL8723DS ;;
+		0x024c:0xc821) chip=RTL8821CS ;;
+		0x024c:0xb733) chip="RTL8733BS (no driver for its Wi-Fi or Bluetooth)" ;;
+		*) chip=unknown ;;
+		esac
+		echo "Wi-Fi chip: ${v#0x}:${p#0x} $chip"
+		found=1
+	done
+	[ -n "$found" ] || echo "Wi-Fi chip: none found"
+	for s in /sys/class/power_supply/*; do
+		[ -r "$s/uevent" ] || continue
+		case ${s##*/} in
+		*battery*) echo "Battery: $(cat "$s/capacity" 2> /dev/null)%, $(cat "$s/status" 2> /dev/null)" ;;
+		*charger*) echo "Charger: $( [ "$(cat "$s/online" 2> /dev/null)" = 1 ] && echo plugged in || echo not plugged in)" ;;
+		esac
+	done
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ -r "$z/temp" ] && echo "Temperature (${z##*/}): $(( $(cat "$z/temp") / 1000 )) C"
+	done
+	echo
+
+	echo "== Cards"
+	disk=$(root_disk)
+	for b in /sys/block/mmcblk*; do
+		[ -r "$b/size" ] || continue
+		d=${b##*/}
+		case $d in *boot* | *rpmb) continue ;; esac
+		role="second slot"
+		[ "$d" = "$disk" ] && role="this card (boot)"
+		echo "$d, $role: $(size "$(cat "$b/size")"), $(cat "$b/device/name" 2> /dev/null) maker $(cat "$b/device/manfid" 2> /dev/null), made $(cat "$b/device/date" 2> /dev/null)"
+		for p in "$b/$d"*; do
+			[ -r "$p/partition" ] || continue
+			n=$(sed -n 's/^PARTNAME=//p' "$p/uevent")
+			t=$(blkid -s TYPE -o value "/dev/${p##*/}" 2> /dev/null)
+			echo "  ${p##*/} ${n:-}: $(size "$(cat "$p/size")") ${t:-}"
+		done
+	done
+	df -k "$dir" 2> /dev/null | awk 'NR == 2 { printf "LEAF: %.1f GiB free of %.1f GiB\n", $4 / 1048576, $2 / 1048576 }'
+	s=$(dmesg | sed -n -E 's/.*\] (storage|usb-storage|leaf-storage-repair): /\1: /p' | mask)
+	echo "${s:-No storage messages this boot (a normal boot writes none).}"
+	echo
+
+	echo "== SSH and the cable"
+	if command -v xylem-ssh > /dev/null; then
+		xylem-ssh info | sed -n -E 's/^(state|running|keys|fingerprint)=/SSH \1: /p'
+	fi
+	c=$(cat "$RUN/cable" 2> /dev/null)
+	if [ -n "$c" ]; then
+		echo "Cable network: the unit at $c, the computer at ${c%.1}.2"
+	else
+		echo "Cable network: not up"
+	fi
+	w=$(ls -d /sys/class/net/wlan* 2> /dev/null | head -n1)
+	if [ -n "$w" ]; then
+		case $(cat "$w/operstate" 2> /dev/null) in
+		up) echo "Wi-Fi: on, connected" ;;
+		down | dormant) echo "Wi-Fi: on, not connected" ;;
+		*) echo "Wi-Fi: on" ;;
+		esac
+	else
+		echo "Wi-Fi: off"
+	fi
+	echo
+
+	echo "== Display"
+	rates= rate=
+	if command -v xylem-display > /dev/null; then
+		rates=$(xylem-display info 2> /dev/null | sed -n 's/^rates=//p')
+		rate=$(xylem-display info 2> /dev/null | sed -n 's/^rate=//p')
+	fi
+	echo "Panel rates: ${rates:-the panel's own only}${rates:+ Hz}"
+	echo "Chosen: ${rate:-the panel's own}${rate:+ Hz}"
+	echo
+
+	echo "== Leaf's logs"
+	echo "On this drive, in .userdata/$PLATFORM/logs/ (a hidden folder): leaf-xylem-session.log"
+	echo "is Leaf's last session, leaf-xylem-session.log.1 the one before it. xylem.log,"
+	echo "beside this file, says what the system did with the drive and the setup files."
+	echo
+
+	echo "== This boot's kernel log"
+	dmesg | mask
+	echo
+	if before_this "$KEPT"; then
+		echo "== The boot before: kernel log"
+		cat "$KEPT"/console-ramoops-* 2> /dev/null | mask
+		echo
+		for f in "$KEPT"/dmesg-ramoops-*; do
+			[ -e "$f" ] || continue
+			echo "== The boot before: panic (${f##*/})"
+			mask < "$f"
+			echo
+		done
+	fi
+	# A unit that froze, was reset and started normally: the frozen boot is
+	# one of these
+	for k in "$KEPT.1" "$KEPT.2"; do
+		[ -d "$k" ] || continue
+		echo "== An earlier boot (ended before $(cut -d' ' -f1,2 "$k/saved")): its last 60 lines"
+		cat "$k"/console-ramoops-* 2> /dev/null | tail -n 60 | mask
+		echo
+	done
+	for k in $(earlier_panics); do
+		for f in "$k"/dmesg-ramoops-*; do
+			echo "== An earlier boot's panic (kept $(cut -d' ' -f1,2 "$k/saved"), ${f##*/})"
+			mask < "$f"
+			echo
+		done
+	done
+}
+
+case "$1" in
+keep) keep ;;
+write)
+	[ -d "${2:-}" ] || { echo "usage: xylem-report write DIR" >&2; exit 2; }
+	keep
+	report "$2" > "$2/.$REPORT_FILE.tmp" 2> /dev/null && mv -f "$2/.$REPORT_FILE.tmp" "$2/$REPORT_FILE" || {
+		rm -f "$2/.$REPORT_FILE.tmp"
+		say "couldn't write $2/$REPORT_FILE"
+		exit 1
+	}
+	sync
+	say "wrote $REPORT_FILE"
+	;;
+*)
+	echo "usage: xylem-report keep | write DIR" >&2
+	exit 2
+	;;
+esac
