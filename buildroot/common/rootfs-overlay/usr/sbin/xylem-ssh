@@ -1,0 +1,125 @@
+#!/bin/sh
+# SSH: the system's Dropbear, off out of the box on a release image. A
+# release carries no SSH key, and Dropbear runs only once SSH has been turned
+# on, by the setup file on the LEAF drive (xylem-setup) or by an app that runs
+# this (Leaf's SSH server app). A development image (make DEV=1) starts
+# Dropbear from rcS with the key baked in; this then finds it running.
+#
+#   xylem-ssh on       SSH on, now and at every start; the host key is made
+#                      the first time
+#   xylem-ssh off      SSH off, now and from the next start; sessions already
+#                      open stay until they end
+#   xylem-ssh status   on or off: what was chosen
+#   xylem-ssh info     key=value lines, for an app: state (on|off), running
+#                      (yes|no), port, keys (root's authorized keys),
+#                      fingerprint (the ED25519 host key's, once made)
+#   xylem-ssh boot     init (xylem-setup boot, after storage): Dropbear if on
+#
+# on and off exit 1 with a message when they fail (no data partition, Dropbear
+# didn't start); status and info always answer.
+#
+# Everything is on the data partition, in /data/xylem/ssh (root's, 0700):
+#
+#   state                 on or off; none is off
+#   authorized_keys       root's keys (Dropbear's -D), from the setup file
+#   dropbear_*_host_key   the host keys: ED25519 made by `on` or at the first
+#                         start, the others by Dropbear when a client asks
+#                         (-R); /etc/dropbear is a link here
+#
+# Key logins only (-s): root has no password, and none is ever asked.
+# Messages go to the kernel log.
+
+DIR=/data/xylem/ssh
+STATE=$DIR/state
+KEYS=$DIR/authorized_keys
+HOSTKEY=$DIR/dropbear_ed25519_host_key
+PID=/run/dropbear.pid
+PORT=22
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# Dropbear wants root's key folders writable by root only (/data/xylem too)
+umask 022
+
+log() { echo "xylem-ssh: $*" > /dev/kmsg; }
+fail() {
+	echo "xylem-ssh: $*" >&2
+	log "$*"
+	exit 1
+}
+
+data() { mountpoint -q /data; }
+chosen() { cat "$STATE" 2> /dev/null || echo off; }
+running() { [ -s "$PID" ] && kill -0 "$(cat "$PID")" 2> /dev/null; }
+
+remember() {
+	mkdir -p "$DIR" && chmod 700 "$DIR" &&
+		echo "$1" > "$STATE.new" && mv "$STATE.new" "$STATE" && { sync "$STATE" 2> /dev/null; true; }
+}
+
+start() {
+	running && return 0
+	mkdir -p "$DIR" && chmod 700 "$DIR" || return 1
+	if [ ! -s "$HOSTKEY" ]; then
+		rm -f "$HOSTKEY"
+		dropbearkey -t ed25519 -f "$HOSTKEY" > /dev/null 2>&1 || { log "couldn't make the host key"; return 1; }
+		sync "$HOSTKEY" 2> /dev/null
+		log "host key made"
+	fi
+	start-stop-daemon -S -q -p "$PID" --exec /usr/sbin/dropbear -- \
+		-R -s -D "$DIR" -P "$PID" -p "$PORT" || { log "Dropbear didn't start"; return 1; }
+	# It writes its pid once it has forked into the background
+	n=20
+	until running; do
+		[ "$n" -gt 0 ] || { log "Dropbear didn't start"; return 1; }
+		n=$((n - 1))
+		usleep 100000
+	done
+	log "on"
+}
+
+stop() {
+	running || { rm -f "$PID"; return 0; }
+	start-stop-daemon -K -q -p "$PID"
+	n=20
+	while running && [ "$n" -gt 0 ]; do
+		n=$((n - 1))
+		usleep 100000
+	done
+	rm -f "$PID"
+	log "off"
+}
+
+case "${1:-}" in
+on)
+	data || fail "no data partition at /data: SSH can't be turned on"
+	remember on || fail "couldn't write $STATE"
+	start || fail "Dropbear didn't start"
+	;;
+off)
+	if data; then
+		remember off || fail "couldn't write $STATE"
+	fi
+	stop
+	;;
+status)
+	chosen
+	;;
+info)
+	echo "state=$(chosen)"
+	if running; then echo running=yes; else echo running=no; fi
+	echo "port=$PORT"
+	n=$(grep -c -E '^[^#[:space:]]' "$KEYS" 2> /dev/null)
+	echo "keys=${n:-0}"
+	fp=
+	[ -s "$HOSTKEY" ] && fp=$(dropbearkey -y -f "$HOSTKEY" 2> /dev/null | sed -n 's/^Fingerprint: *//p')
+	echo "fingerprint=$fp"
+	;;
+boot)
+	data || exit 0
+	[ "$(chosen)" = on ] || exit 0
+	start
+	;;
+*)
+	echo "usage: xylem-ssh on|off|status|info|boot" >&2
+	exit 2
+	;;
+esac

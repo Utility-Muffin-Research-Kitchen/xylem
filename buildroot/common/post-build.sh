@@ -1,12 +1,14 @@
 #!/bin/sh
 # What every board's root gets once Buildroot has filled it, on every build.
 #
-# A release, the default, has no way in: no SSH key and no dropbear at boot.
-# Until the card's setup file can bring a key and turn SSH on, that means
-# nobody can log in, which is what an image for someone else wants.
+# A release, the default, has no SSH key and no dropbear at boot: the setup
+# file on the card's LEAF drive brings a key and turns SSH on
+# (/usr/sbin/xylem-setup, xylem-ssh), so nobody logs in who hasn't put a key
+# there, which is what an image for someone else wants.
 # `make DEV=1` (XYLEM_DEV) makes a development image: your key from
 # local/authorized_keys and dropbear started by rcS. local/ is gitignored, so
-# the key never lands in the repository. The root is the same otherwise.
+# the key never lands in the repository. The root is the same otherwise, but
+# for where dropbear keeps its host keys.
 #
 # Both come from one build folder, so each step here undoes the other
 # variant's: Buildroot never takes a file out of the root by itself.
@@ -23,10 +25,17 @@ if [ -n "${XYLEM_DEV:-}" ]; then
 	# dropbear's script back under the name rcS runs, if a release build
 	# here moved it aside
 	[ -f "$INITD/S50dropbear" ] || mv "$INITD/dropbear" "$INITD/S50dropbear"
+	# Host keys in RAM, made again every boot, as Buildroot has them: rcS
+	# starts dropbear before /data/xylem/ssh can be counted on
+	ln -sfn /var/run/dropbear "$TARGET_DIR/etc/dropbear"
 else
 	rm -rf "$TARGET_DIR/root/.ssh"
-	# Kept, under a name rcS doesn't run, for whatever turns SSH on later
+	# Kept, under a name rcS doesn't run: xylem-ssh starts dropbear once the
+	# setup file has turned SSH on
 	[ ! -f "$INITD/S50dropbear" ] || mv -f "$INITD/S50dropbear" "$INITD/dropbear"
+	# Host keys on the data partition, where xylem-ssh makes them, so the
+	# unit keeps its key from one boot to the next
+	ln -sfn /data/xylem/ssh "$TARGET_DIR/etc/dropbear"
 fi
 
 # rcS runs only what xylem needs: the USB gadget (S10usbgadget, which also
@@ -125,6 +134,18 @@ if [ -z "${XYLEM_DEV:-}" ]; then
 	done
 	if [ -e "$INITD/S50dropbear" ]; then
 		echo "post-build: a release's rcS would start dropbear (etc/init.d/S50dropbear)" >&2
+		bad=1
+	fi
+	# The way in a release has: the setup file, the SSH switch, the debug
+	# report, and init running the setup file
+	for f in usr/sbin/xylem-setup usr/sbin/xylem-ssh usr/sbin/xylem-report; do
+		[ -x "$TARGET_DIR/$f" ] || { echo "post-build: not in a release's root, or not executable: $f" >&2; bad=1; }
+	done
+	grep -qx '::once:/usr/sbin/xylem-setup boot' "$TARGET_DIR/etc/inittab" ||
+		{ echo "post-build: a release's inittab doesn't run xylem-setup" >&2; bad=1; }
+	# The root stays read-only in use: nothing in init's table may remount it
+	if grep -v '^#' "$TARGET_DIR/etc/inittab" | grep -q 'remount,rw'; then
+		echo "post-build: etc/inittab would remount the root read-write" >&2
 		bad=1
 	fi
 	[ -z "$bad" ] || { echo "post-build: not a release; stopping (make DEV=1 for a development image)" >&2; exit 1; }

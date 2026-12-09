@@ -37,6 +37,10 @@
 # computer over the cable until a button or the cable pulled restarts; on
 # any other boot this ends at once
 ::once:/etc/init.d/S55usbstorage run
+# The setup file on the LEAF drive (hostname, SSH keys, the cable's number),
+# the hostname kept on the data partition, SSH if it was turned on, and the
+# last boot's kernel log kept for the debug report: once storage is up
+::once:/usr/sbin/xylem-setup boot
 
 ::ctrlaltdel:/sbin/reboot
 # The games partition and the second card unmounted cleanly first, or the
