@@ -73,6 +73,10 @@ VARIANT_ID=$board
 EOT
 ln -s ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
 
+# What in the image isn't xylem's, and where it comes from
+install -D -m 0644 "$BR2_EXTERNAL_XYLEM_PATH/../THIRD-PARTY.md" \
+	"$TARGET_DIR/usr/share/licenses/xylem/THIRD-PARTY.md"
+
 # A release is checked, or the build stops: no key anywhere in the root, and
 # nothing that starts SSH at boot
 if [ -z "${XYLEM_DEV:-}" ]; then
