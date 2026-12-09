@@ -120,6 +120,31 @@ it back in: see known issues.
 
 `reboot` and `poweroff` work over SSH.
 
+## 7. After a change: push it, and measure it
+
+Once a unit runs a development image, a new build goes to it over the cable
+instead of through the card reader:
+
+```sh
+make DEV=1
+scripts/push.sh rgdsplus 10.60.0.1
+```
+
+It sends the files that differ, takes out what the new build no longer has,
+and boots a new kernel once on trial: if that boot doesn't come up, a press of
+reset boots the old kernel again. `--plan` shows what it would send without
+sending it. It won't replace what keeps the unit reachable (busybox, libc,
+the boot screen, dropbear, the cable network) unless told to with `--allow`,
+and it won't push a release. The top of `scripts/push.sh` has the rest.
+
+What a change costs at boot, as medians over ten reboots:
+
+```sh
+scripts/boots.sh -l before 10.60.0.1
+```
+
+Run it before and after, and put both tables in the PR.
+
 ## Known issues
 
 - **The USB link after a warm reboot** sometimes didn't come up: the screen

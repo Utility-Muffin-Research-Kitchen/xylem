@@ -77,6 +77,23 @@ ln -s ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
 install -D -m 0644 "$BR2_EXTERNAL_XYLEM_PATH/../THIRD-PARTY.md" \
 	"$TARGET_DIR/usr/share/licenses/xylem/THIRD-PARTY.md"
 
+# A development image lists what this build puts in the root, one path per
+# line: scripts/push.sh takes out of a running unit what a newer build no
+# longer has, and replaces the list with the new build's. A release isn't
+# pushed to, and has no list. Written last among the root's files, to a
+# place outside the root first, so it doesn't list itself half-made.
+if [ -n "${XYLEM_DEV:-}" ]; then
+	(
+		cd "$TARGET_DIR"
+		find . \( -type f -o -type l \) | sed 's#^\./##' |
+			grep -v -E '^(dev|proc|sys|run|tmp)/|^etc/xylem/files$|^THIS_IS_NOT_YOUR_ROOT_FILESYSTEM$' |
+			LC_ALL=C sort
+	) > "$BUILD_DIR/.xylem-files"
+	install -m 0644 "$BUILD_DIR/.xylem-files" "$TARGET_DIR/etc/xylem/files"
+else
+	rm -f "$TARGET_DIR/etc/xylem/files"
+fi
+
 # A release is checked, or the build stops: no key anywhere in the root, and
 # nothing that starts SSH at boot
 if [ -z "${XYLEM_DEV:-}" ]; then
