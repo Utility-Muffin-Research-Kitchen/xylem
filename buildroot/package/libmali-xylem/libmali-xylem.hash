@@ -1,0 +1,5 @@
+# From Leaf/stage/mlp1-graphics/aarch64-mali.lock.json (JeffyCN/mirrors 4233031d)
+sha256  605e3a5caf1be62bb48d97b1168434257355d56db5e3be9b515cfa742c173118  libmali-bifrost-g52-g29p1.so
+sha256  a78acc73de9909efb879800d4daa4640c4aaa55cd751238a133954aba15e4285  END_USER_LICENCE_AGREEMENT.txt
+# The hook from the same tree and commit (hook/hook.c)
+sha256  26596376b0259ebd5a7b3290b463879442fe3233323feecf62b71c42508631d5  hook.c

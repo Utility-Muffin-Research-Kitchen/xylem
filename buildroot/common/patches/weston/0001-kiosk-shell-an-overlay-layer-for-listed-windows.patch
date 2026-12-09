@@ -1,0 +1,153 @@
+From: Green Genes
+Subject: [PATCH] kiosk-shell: an overlay layer for listed windows
+
+Green Genes, after step 13 (2026-11-24). The kiosk shell shows one window
+tree per output: when another top-level window maps, the previous tree goes
+to the hidden layer and loses focus. An on-screen display that is a
+transparent fullscreen window of its own (Jawaka's jawaka-osd, Leaf's
+volume and brightness toasts) therefore hides the game behind black, takes
+its keyboard focus and activated state, and the hidden game gets no frame
+callbacks.
+
+Windows whose app id is in weston.ini's [shell] overlay-app-ids, or whose
+title is in overlay-titles (comma-separated, matched whole, as the
+[output] app-ids are), now go into a layer of their own above everything
+else (WESTON_LAYER_POSITION_TOP_UI) when they map. They don't become the
+active tree, so what is below stays visible, and they are never activated,
+by mapping, clicks or touches, so the focused window keeps its focus. When
+one goes away, focus is left as it is.
+
+Not upstreamed. Titles are matched so an unchanged jawaka-osd (title
+"Jawaka OSD", no app id) can be tested; an app id is the better key.
+---
+diff -ru a/kiosk-shell/kiosk-shell.c b/kiosk-shell/kiosk-shell.c
+--- a/kiosk-shell/kiosk-shell.c	2026-11-24 19:28:04.137405594 +0000
++++ b/kiosk-shell/kiosk-shell.c	2026-11-24 19:28:04.153712760 +0000
+@@ -924,6 +924,12 @@
+ 	if (!shsurf)
+ 		return;
+ 
++	/* An overlay never had focus or the active tree: nothing to hand on */
++	if (shsurf->is_overlay) {
++		kiosk_shell_surface_destroy(shsurf);
++		return;
++	}
++
+ 	seat = get_kiosk_shell_first_seat(shell);
+ 	kiosk_seat = get_kiosk_shell_seat(seat);
+ 
+@@ -972,6 +978,23 @@
+ 	kiosk_shell_surface_destroy(shsurf);
+ }
+ 
++/* Whether a window is listed as an overlay (by app id or by title) */
++static bool
++kiosk_shell_surface_is_overlay(struct kiosk_shell_surface *shsurf)
++{
++	struct kiosk_shell *shell = shsurf->shell;
++	const char *app_id =
++		weston_desktop_surface_get_app_id(shsurf->desktop_surface);
++	const char *title =
++		weston_desktop_surface_get_title(shsurf->desktop_surface);
++
++	if (app_id && kiosk_shell_output_has_app_id(shell->overlay_app_ids, app_id))
++		return true;
++	if (title && kiosk_shell_output_has_app_id(shell->overlay_titles, title))
++		return true;
++	return false;
++}
++
+ static void
+ desktop_surface_committed(struct weston_desktop_surface *desktop_surface,
+ 			  struct weston_coord_surface buf_offset, void *data)
+@@ -1037,6 +1060,20 @@
+ 		weston_view_update_transform(shsurf->view);
+ 	}
+ 
++	if (!weston_surface_is_mapped(surface) &&
++	    kiosk_shell_surface_is_overlay(shsurf)) {
++		/* An overlay goes above the active tree: it doesn't become
++		 * the active tree, so what is below stays visible, and it
++		 * isn't activated, so the focused window keeps its focus */
++		shsurf->is_overlay = true;
++		weston_surface_map(surface);
++		weston_view_move_to_layer(shsurf->view,
++					  &shsurf->shell->overlay_layer.view_list);
++		shsurf->last_width = surface->width;
++		shsurf->last_height = surface->height;
++		return;
++	}
++
+ 	if (!weston_surface_is_mapped(surface)) {
+ 		struct weston_seat *seat =
+ 			get_kiosk_shell_first_seat(shsurf->shell);
+@@ -1259,7 +1296,7 @@
+ 	struct kiosk_shell_seat *kiosk_seat =
+ 		get_kiosk_shell_seat(seat);
+ 
+-	if (!shsurf || !kiosk_seat)
++	if (!shsurf || !kiosk_seat || shsurf->is_overlay)
+ 		return;
+ 
+ 	kiosk_shell_surface_activate(shsurf, kiosk_seat, flags);
+@@ -1436,6 +1473,9 @@
+ 	weston_layer_fini(&shell->background_layer);
+ 	kiosk_shell_destroy_surfaces_on_layer(&shell->normal_layer);
+ 	kiosk_shell_destroy_surfaces_on_layer(&shell->inactive_layer);
++	kiosk_shell_destroy_surfaces_on_layer(&shell->overlay_layer);
++	free(shell->overlay_app_ids);
++	free(shell->overlay_titles);
+ 
+ 	wl_list_for_each_safe(shseat, shseat_next, &shell->seat_list, link) {
+ 		kiosk_shell_seat_destroy(shseat);
+@@ -1502,6 +1542,7 @@
+ 	weston_layer_init(&shell->background_layer, ec);
+ 	weston_layer_init(&shell->normal_layer, ec);
+ 	weston_layer_init(&shell->inactive_layer, ec);
++	weston_layer_init(&shell->overlay_layer, ec);
+ 
+ 	weston_layer_set_position(&shell->background_layer,
+ 				  WESTON_LAYER_POSITION_BACKGROUND);
+@@ -1511,6 +1552,18 @@
+ 	 * are placed at NORMAL+1, are visible.  */
+ 	weston_layer_set_position(&shell->normal_layer,
+ 				  WESTON_LAYER_POSITION_NORMAL);
++	weston_layer_set_position(&shell->overlay_layer,
++				  WESTON_LAYER_POSITION_TOP_UI);
++	{
++		struct weston_config_section *section =
++			weston_config_get_section(wet_get_config(ec), "shell",
++						  NULL, NULL);
++
++		weston_config_section_get_string(section, "overlay-app-ids",
++						 &shell->overlay_app_ids, NULL);
++		weston_config_section_get_string(section, "overlay-titles",
++						 &shell->overlay_titles, NULL);
++	}
+ 
+ 	shell->desktop = weston_desktop_create(ec, &kiosk_shell_desktop_api,
+ 					       shell);
+diff -ru a/kiosk-shell/kiosk-shell.h b/kiosk-shell/kiosk-shell.h
+--- a/kiosk-shell/kiosk-shell.h	2026-11-24 19:28:04.137470635 +0000
++++ b/kiosk-shell/kiosk-shell.h	2026-11-24 19:28:04.153500385 +0000
+@@ -42,6 +42,12 @@
+ 	struct weston_layer background_layer;
+ 	struct weston_layer normal_layer;
+ 	struct weston_layer inactive_layer;
++	/* Windows listed in weston.ini's [shell] overlay-app-ids or
++	 * overlay-titles (an on-screen display): shown above the active
++	 * window tree, never activated, and never hiding what is below */
++	struct weston_layer overlay_layer;
++	char *overlay_app_ids;
++	char *overlay_titles;
+ 
+ 	struct wl_list output_list;
+ 	struct wl_list seat_list;
+@@ -80,6 +86,7 @@
+ 	} xwayland;
+ 
+ 	bool appid_output_assigned;
++	bool is_overlay;
+ };
+ 
+ struct kiosk_shell_seat {

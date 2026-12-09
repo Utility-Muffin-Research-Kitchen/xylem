@@ -1,0 +1,112 @@
+From: Green Genes
+Subject: [PATCH] wayland: offer an opaque surface
+
+The Wayland surface offered premultiplied and inherited alpha only, so a
+program that asks for VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR (vkmark: "Opaque
+not supported"; most games) got no swapchain.
+
+Offer opaque too. An opaque swapchain hands the compositor its buffers
+under the format's variant without alpha (ARGB8888 as XRGB8888, ABGR8888
+as XBGR8888, and the 10-bit and RGBA/BGRA ones the same), so the
+compositor ignores the alpha channel. The idea is in
+github.com/Sky1-Linux/vulkan-wsi-layer (8dfe4f4a9b), which does it for
+every swapchain; here only for opaque ones. On top of 0001 and 0002.
+---
+diff --git a/wsi/wayland/surface_properties.cpp b/wsi/wayland/surface_properties.cpp
+index 9dbb37e..daffcb3 100644
+--- a/wsi/wayland/surface_properties.cpp
++++ b/wsi/wayland/surface_properties.cpp
+@@ -90,8 +90,11 @@ VkResult surface_properties::get_surface_capabilities(VkPhysicalDevice physical_
+    get_surface_capabilities_common(physical_device, pSurfaceCapabilities, &override_params);
+ 
+    /* Composite alpha */
++   /* Opaque too: the swapchain then hands the compositor the format's variant
++    * without alpha (XRGB8888 for ARGB8888 and so on), so it ignores the alpha */
+    pSurfaceCapabilities->supportedCompositeAlpha = static_cast<VkCompositeAlphaFlagsKHR>(
+-      VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR | VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR);
++      VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR |
++      VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR);
+    return VK_SUCCESS;
+ }
+ 
+diff --git a/wsi/wayland/swapchain.cpp b/wsi/wayland/swapchain.cpp
+index 4f4bc44..2c24ff3 100644
+--- a/wsi/wayland/swapchain.cpp
++++ b/wsi/wayland/swapchain.cpp
+@@ -59,6 +59,36 @@
+ static constexpr uint64_t gg_mod_invalid = 0x00ffffffffffffffULL;
+ static constexpr uint64_t gg_mod_linear = 0;
+ 
++/* DRM fourcc codes (drm_fourcc.h) and their variants without alpha */
++static constexpr uint32_t gg_fourcc(char a, char b, char c, char d)
++{
++   return static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 8) | (static_cast<uint32_t>(c) << 16) |
++          (static_cast<uint32_t>(d) << 24);
++}
++
++static uint32_t gg_without_alpha(uint32_t fourcc)
++{
++   static const struct
++   {
++      uint32_t with_alpha, without;
++   } map[] = {
++      { gg_fourcc('A', 'R', '2', '4'), gg_fourcc('X', 'R', '2', '4') },
++      { gg_fourcc('A', 'B', '2', '4'), gg_fourcc('X', 'B', '2', '4') },
++      { gg_fourcc('R', 'A', '2', '4'), gg_fourcc('R', 'X', '2', '4') },
++      { gg_fourcc('B', 'A', '2', '4'), gg_fourcc('B', 'X', '2', '4') },
++      { gg_fourcc('A', 'R', '3', '0'), gg_fourcc('X', 'R', '3', '0') },
++      { gg_fourcc('A', 'B', '3', '0'), gg_fourcc('X', 'B', '3', '0') },
++   };
++   for (const auto &m : map)
++   {
++      if (m.with_alpha == fourcc)
++      {
++         return m.without;
++      }
++   }
++   return fourcc;
++}
++
+ namespace wsi
+ {
+ namespace wayland
+@@ -204,9 +234,10 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+                                   bool &use_presentation_thread)
+ {
+    UNUSED(device);
+-   UNUSED(swapchain_create_info);
+    UNUSED(use_presentation_thread);
+ 
++   m_gg_opaque = swapchain_create_info->compositeAlpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
++
+    if ((m_display == nullptr) || (m_surface == nullptr) || (m_wsi_surface->get_dmabuf_interface() == nullptr))
+    {
+       return VK_ERROR_INITIALIZATION_FAILED;
+@@ -345,7 +376,12 @@ wayland_owner<wl_buffer> swapchain::create_wl_buffer(image_backing_memory_extern
+ 
+    /* create a wl_buffer using the dma_buf protocol */
+    zwp_linux_buffer_params_v1 *params = zwp_linux_dmabuf_v1_create_params(m_wsi_surface->get_dmabuf_interface());
+-   const auto fourcc = util::drm::vk_to_drm_format(image_create_info.format);
++   auto fourcc = util::drm::vk_to_drm_format(image_create_info.format);
++   /* An opaque swapchain: the same buffer under the format without alpha */
++   if (m_gg_opaque)
++   {
++      fourcc = gg_without_alpha(fourcc);
++   }
+    uint64_t modifier = image_external_memory.get_image_create_info().selected_format.modifier;
+    /* A linear buffer for a format the compositor takes with the implicit
+     * modifier goes without one (see the modifier event in surface.cpp) */
+diff --git a/wsi/wayland/swapchain.hpp b/wsi/wayland/swapchain.hpp
+index 5fabb5c..0057c95 100644
+--- a/wsi/wayland/swapchain.hpp
++++ b/wsi/wayland/swapchain.hpp
+@@ -162,6 +162,9 @@ private:
+    surface *m_wsi_surface;
+ 
+    /* The queue on which we dispatch buffer related events, mostly buffer_release */
++
++   /** The application asked for an opaque surface (VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR). */
++   bool m_gg_opaque{ false };
+    struct wl_event_queue *m_buffer_queue;
+ 
+    /**

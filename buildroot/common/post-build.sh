@@ -49,7 +49,9 @@ fi
 #                xylem-gpu load their own when asked
 #   S40network   ifupdown-scripts: only loopback, now in S10usbgadget
 #   S50crond     busybox: nothing to schedule
-for script in S01seedrng S01syslogd S02klogd S02sysctl S11modules S40network S50crond; do
+#   S10udevd     eudev: xylem-weston starts it, so a boot to SSH doesn't
+#                wait on udev
+for script in S01seedrng S01syslogd S02klogd S02sysctl S10udevd S11modules S40network S50crond; do
 	rm -f "$INITD/$script"
 done
 
@@ -94,6 +96,18 @@ PRETTY_NAME="xylem $version"
 VARIANT_ID=$board
 EOT
 ln -s ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
+
+# The system's EGL, GLES and GBM are the Mali blob's wrappers
+# (package/libmali-xylem), and no Mesa driver is in the root: checked, or
+# the build stops
+if [ -d "$TARGET_DIR/usr/lib/mali" ]; then
+	for f in libEGL.so.1 libGLESv2.so.2 libGLESv1_CM.so.1 libgbm.so.1; do
+		[ -f "$TARGET_DIR/usr/lib/$f" ] && [ ! -L "$TARGET_DIR/usr/lib/$f" ] ||
+			{ echo "post-build: usr/lib/$f isn't the Mali blob's wrapper" >&2; exit 1; }
+	done
+	[ ! -e "$TARGET_DIR/usr/lib/dri" ] && [ ! -e "$TARGET_DIR/usr/lib/gbm" ] ||
+		{ echo "post-build: a Mesa driver in the root (usr/lib/dri or usr/lib/gbm)" >&2; exit 1; }
+fi
 
 # What in the image isn't xylem's, and where it comes from
 install -D -m 0644 "$BR2_EXTERNAL_XYLEM_PATH/../THIRD-PARTY.md" \

@@ -1,0 +1,16 @@
+config BR2_PACKAGE_MALI_KBASE_XYLEM
+	bool "mali-kbase-xylem"
+	depends on BR2_LINUX_KERNEL
+	help
+	  Arm's Mali kernel driver for the Bifrost GPU (mali_kbase), as
+	  a module, for the Mali blob. ROCKNIX's build for its RK3566
+	  devices: rocknix/mali_kbase at the commit ROCKNIX pins, the
+	  devicetree platform, and ROCKNIX's patch that looks for
+	  lowercase interrupt names first (mainline's GPU node names
+	  them so), with Green Genes' two. xylem-gpu loads it; nothing
+	  else does.
+
+	  https://github.com/rocknix/mali_kbase
+
+comment "mali-kbase-xylem needs a Linux kernel to be built"
+	depends on !BR2_LINUX_KERNEL
