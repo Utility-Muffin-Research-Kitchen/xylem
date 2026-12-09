@@ -16,7 +16,8 @@ driving force of all xylem work.
 
 - A UMRK repo. It sits in the workspace with the others (`~/Developer/UMRK/`).
 - Eric and Helaas both work here. Changes go through PRs to a protected `main`.
-- Commit and push only when Eric asks, each time.
+- Either of us may push a branch and open a PR. Merging needs the other's
+  review: agreed between the two of us, not enforced by a rule on GitHub.
 - `local/` and `attic/` are git-ignored. `local/` is each person's own space
   (SSH keys, drafts, scratch, the stock card image); the build reads only
   `local/authorized_keys` from it. `attic/` holds retired things.
