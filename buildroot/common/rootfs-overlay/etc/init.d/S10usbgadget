@@ -1,0 +1,176 @@
+#!/bin/sh
+# USB networking over the cable (CDC NCM), so a computer reaches the device
+# without the debug UART: the unit at 10.NN.0.1, with udhcpd giving the
+# computer 10.NN.0.2. NCM (not ECM) so Windows works too; Microsoft's OS
+# descriptors name Windows' own NCM driver so it loads without a prompt.
+#
+# Every board's: what differs from one board to the next comes from the board
+# file (/etc/xylem/board):
+#
+#   XYLEM_CABLE=NN   the cable number a card starts with: 60 the RG DS Plus,
+#                    61 the MLP1, so one of each can be on a computer's
+#                    cables at once
+#
+# A computer sees "xylem" and the device tree's model, and the serial number
+# XYLEM-NN.
+#
+# NN is the board's unless the data partition says otherwise:
+# /data/xylem/cable, which the setup file's cable=NN writes on a release
+# image (xylem-setup), so a second unit on the same computer needs
+# no build of its own. Which numbers a unit may take is xylem-setup's to say;
+# this takes any from 60 to 99.
+#
+# First in rcS: the computer needs about half a second to enumerate the gadget,
+# and that wait overlaps the rest of the boot. At boot it starts with the
+# board's number, without the data partition: mounting it here (storage data)
+# held SSH back by 36 ms warm and 69 ms cold on the DS Plus. S51cable, after
+# dropbear, mounts it and runs `cable`, which restarts the gadget only when the
+# number kept there is another. The computer is still enumerating the first
+# gadget by then, so it sees only the kept number's. The port's controller is
+# peripheral-only in the device tree, so there's no USB role to switch.
+# Loopback comes up here too, in place of ifupdown.
+#
+#   S10usbgadget start | stop | restart | cable
+#
+# restart is the setup file's: the kept number at once, the computer seeing the
+# cable unplugged and plugged back in. cable is S51cable's.
+#
+# Everything before the gadget is up and dropbear can start is the shell's own
+# (read, printf, a glob), not a program: each program started cost about 3 ms
+# here, and the first version's five more than the DS Plus's own script held
+# SSH back by 17 ms.
+GADGET=/sys/kernel/config/usb_gadget/xylem
+XYLEM_CABLE=
+[ ! -r /etc/xylem/board ] || . /etc/xylem/board
+CABLE=$XYLEM_CABLE
+CABLE_FILE=/data/xylem/cable
+RUN=/run/xylem
+
+log() { echo "usbgadget: $*" > /dev/kmsg; }
+
+# The board's number, from the board file
+board_number() {
+	case $CABLE in
+	6[0-9] | [7-9][0-9]) ;;
+	*)
+		log "the board file gives no cable number (XYLEM_CABLE=60 to 99); using 60"
+		CABLE=60
+		;;
+	esac
+}
+
+# The number kept on the data partition, if it holds a good one; the data
+# partition must be mounted
+kept_number() {
+	[ -r "$CABLE_FILE" ] || return 0
+	n=$(head -n1 "$CABLE_FILE" | tr -d ' \r\n')
+	case $n in
+	6[0-9] | [7-9][0-9]) CABLE=$n ;;
+	*) log "$CABLE_FILE holds \"$n\", not 60 to 99; using $CABLE" ;;
+	esac
+}
+
+# The computer on the other end of the cable gets an address beside the
+# device's; no router, no DNS: the link reaches the device and nothing else.
+# Its end has a fixed MAC (host_addr), so it gets a fixed address: a static
+# lease is offered at once, where any other address udhcpd first ARP-pings for
+# 2 s, and with the lease file in /tmp every boot is a new client to it (the
+# Mac's DHCP waited about 2 s on every boot, 2026-11-24).
+dhcp_config() {
+	printf '%s\n' "interface usb0" "start 10.$CABLE.0.2" "end 10.$CABLE.0.20" \
+		"option subnet 255.255.255.0" "option lease 86400" \
+		"lease_file /tmp/udhcpd.leases" "static_lease 02:$CABLE:78:01:00:02 10.$CABLE.0.2"
+}
+
+# start kept: with the number kept on the data partition (a restart, cable);
+# at boot, the board's
+start() {
+	ip link set lo up
+	board_number
+	[ "$1" != kept ] || kept_number
+	udc=
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		for u in /sys/class/udc/*; do
+			[ -e "$u" ] && { udc=${u##*/}; break; }
+		done
+		[ -n "$udc" ] && break
+		sleep 0.1
+	done
+	[ -d /sys/kernel/config/usb_gadget ] || mount -t configfs none /sys/kernel/config
+	mkdir -p "$GADGET"
+	cd "$GADGET" || exit 1
+	echo 0x1d6b > idVendor               # Linux Foundation
+	echo 0x0104 > idProduct              # Multifunction Composite Gadget
+	echo 0x0200 > bcdUSB
+	echo 0x0100 > bcdDevice
+	mkdir -p strings/0x409
+	echo "xylem" > strings/0x409/manufacturer
+	# read drops the model's closing NUL
+	read -r model < /proc/device-tree/model
+	echo "$model" > strings/0x409/product
+	# A serial number, or Windows won't take the gadget: the device
+	# descriptor numbers a serial string even while configfs holds an empty
+	# one, and Windows, getting an empty string back for it, resets the port
+	# and gives up after three tries ("USB device not recognized" on Windows
+	# 11, 2026-12-07; Linux and macOS take the empty one). The cable's number,
+	# as the MACs are, so nothing in it is the unit's own.
+	echo "XYLEM-$CABLE" > strings/0x409/serialnumber
+	mkdir -p functions/ncm.usb0
+	echo 02:$CABLE:78:01:00:01 > functions/ncm.usb0/dev_addr
+	echo 02:$CABLE:78:01:00:02 > functions/ncm.usb0/host_addr
+	mkdir -p configs/c.1/strings/0x409
+	echo "NCM" > configs/c.1/strings/0x409/configuration
+	[ -e configs/c.1/ncm.usb0 ] || ln -s "$GADGET/functions/ncm.usb0" configs/c.1/
+	echo 1 > os_desc/use
+	echo 0xcd > os_desc/b_vendor_code
+	echo MSFT100 > os_desc/qw_sign
+	echo WINNCM > functions/ncm.usb0/os_desc/interface.ncm/compatible_id
+	[ -e os_desc/c.1 ] || ln -s "$GADGET/configs/c.1" os_desc/
+	echo "$udc" > UDC
+	[ -d "$RUN" ] || mkdir -p "$RUN"
+	dhcp_config > "$RUN/udhcpd.conf"
+	echo "10.$CABLE.0.1" > "$RUN/cable"
+	ip link set usb0 up
+	ip addr add 10.$CABLE.0.1/24 dev usb0
+	udhcpd "$RUN/udhcpd.conf"
+	# Failed (so the setup file says "from the next start") when the MACs
+	# aren't this number's: the computer would take the unit for another
+	read -r mac < functions/ncm.usb0/dev_addr
+	case $mac in
+	"02:$CABLE:78:01:00:01"*) ;;
+	*)
+		log "the cable's MACs aren't 02:$CABLE:78:..."
+		return 1
+		;;
+	esac
+}
+
+stop() {
+	killall udhcpd 2>/dev/null
+	ip addr flush dev usb0 2>/dev/null
+	[ -w "$GADGET/UDC" ] && echo "" > "$GADGET/UDC"
+	# The NCM function's MACs can't change while it's in a configuration,
+	# bound or not (EBUSY; 2026-12-07, White kept 61's after a restart to 63,
+	# and the Mac took it for Gray): out of it here, back in at start
+	rm -f "$GADGET/configs/c.1/ncm.usb0"
+}
+
+# After dropbear: the data partition, and a restart when the number kept on it
+# isn't the one the gadget has
+cable() {
+	[ -x /etc/init.d/storage ] && /etc/init.d/storage data
+	mountpoint -q /data || return 0
+	board_number
+	kept_number
+	[ "$(cat "$RUN/cable" 2> /dev/null)" != "10.$CABLE.0.1" ] || return 0
+	log "the data partition keeps cable number $CABLE; restarting the gadget with it"
+	stop
+	start kept
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; start kept ;;
+cable) cable ;;
+esac
