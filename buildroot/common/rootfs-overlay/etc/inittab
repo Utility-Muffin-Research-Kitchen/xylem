@@ -1,10 +1,11 @@
-# xylem's inittab, in place of Buildroot's default: mount the basics and run
-# rcS (the USB-cable network and dropbear).
+# xylem's inittab, in place of Buildroot's default: mount the basics, run rcS
+# (the USB-cable network and dropbear), then mount the card's data and games
+# partitions.
 #
 # The boot screen isn't here: the kernel starts it as init
 # (init=/usr/bin/xylem-splash in boot.cmd), and it becomes this init once the
 # picture is up, leaving its background half to fill in the readout. No getty
-# anywhere: the kernel has no serial driver (the debug UART isn't wired), and
+# anywhere: the kernel has no serial console (the debug UART isn't wired), and
 # nothing shows a console on the panels.
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sysfs /sys
@@ -14,12 +15,27 @@
 ::sysinit:/bin/mount -a
 ::sysinit:/bin/hostname -F /etc/hostname
 ::sysinit:/etc/init.d/rcS
-# The kernel mounts root read-only (ro in boot.cmd): a read-write mount writes
-# the superblock and waits for the card, 2 to 7 ms ahead of init. Nothing
-# before here writes to root (dropbear's host key is there already; /var/run,
-# /var/log and /tmp are tmpfs), so it goes read-write now, after rcS, as
-# "once" entries start without init waiting on them.
-::once:/bin/mount -o remount,rw /
+# The card's data and games partitions (the games one made on the first boot),
+# and the second card: after rcS, so SSH doesn't wait for them
+::sysinit:/etc/init.d/storage start
+# The kernel mounts root read-only (ro in boot.cmd), and it stays read-only
+# (Eric and Helaas, 2026-12-08): nothing writes the root in use, so a power
+# cut can't reach it, and an updater can read a root back as it wrote it.
+# What the system keeps is on the data partition, in /data/xylem.
+#
+# The kernel's random pool is credited from the seed the last boot left
+# (busybox seedrng), kept on the data partition: seedrng deletes the seed it
+# credits and writes the next one. Without it the pool is ready only when
+# something first reads /dev/urandom and waits about 1.5 s for the kernel's
+# jitter entropy: dropbear, making its host key at the first login (Green
+# Genes, 2026-11-24). "once" entries start when the sysinit ones are through,
+# so `storage start` has mounted the data partition. On a card without one
+# there is no seed and no fallback: the pool waits for the kernel's own
+# entropy, as on a card's first boot.
+::once:/bin/sh -c "mountpoint -q /data && mkdir -p /data/xylem && /usr/sbin/seedrng -d /data/xylem/seedrng > /dev/null 2>&1"
 
 ::ctrlaltdel:/sbin/reboot
+# The games partition and the second card unmounted cleanly first, or the
+# read-only remount below leaves them dirty for the next boot to repair
+::shutdown:/etc/init.d/storage stop
 ::shutdown:/bin/umount -a -r

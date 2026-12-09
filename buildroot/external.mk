@@ -1,5 +1,15 @@
 include $(sort $(wildcard $(BR2_EXTERNAL_XYLEM_PATH)/package/*/*.mk))
 
+# util-linux's programs (UTIL_LINUX_BINARIES, which `storage` needs for
+# sfdisk) without cfdisk, a full-screen partition editor nothing here runs.
+# util-linux builds it with fdisk and sfdisk whenever ncurses is there, and its
+# configure has no switch for it alone (--disable-fdisks drops sfdisk too), so
+# it's taken out of the root once installed.
+define XYLEM_UTIL_LINUX_NO_CFDISK
+	rm -f $(TARGET_DIR)/sbin/cfdisk
+endef
+UTIL_LINUX_POST_INSTALL_TARGET_HOOKS += XYLEM_UTIL_LINUX_NO_CFDISK
+
 # A board's device tree comes from its folder (board/BOARD/dts; the RG DS
 # Plus's is ROCKNIX's, an RK3568 part of its RK3566 family). Copied in before
 # every kernel build, not once after the source is patched, so an edit to the

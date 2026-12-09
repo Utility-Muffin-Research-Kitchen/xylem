@@ -1,0 +1,632 @@
+#!/bin/sh
+# The card's data and games partitions. The image has boot, root and data
+# (the board's genimage.cfg); on the first boot this keeps 1 GiB after data
+# for the second root an update writes (root B, whose entry the updater
+# adds), then makes the games partition over the rest of the card, whatever
+# its size, and formats it exFAT, so a Mac or a PC can read and write it. A
+# card flashed over keeps the games partition it had: it is added back, not
+# formatted, where this layout puts it or where another layout did (the
+# MLP1's two boot chains, the RG DS Plus's lab and release cards). Every boot
+# after that checks it and mounts it.
+#
+#   data    ext4, at /data: state that has to outlive the read-only root and
+#           updates (keys, seeds, marks); journaled, so it mounts after a
+#           power loss as it is
+#   games   exFAT, labelled LEAF, at /mnt/sdcard: the frontend, games, saves
+#   roms    the card in the second slot, if the board has one and a card is
+#           in it: its first partition at /roms
+#
+# After plastron's datapart (TortOS), changed for a GPT card, the data
+# partition, and finding partitions by their GPT names rather than numbers.
+# From Green Genes, where it ran beta 1's MLP1 cards and the DS Plus's lab
+# cards.
+#
+# Run by init after rcS (etc/inittab), so SSH doesn't wait for it; `stop` at
+# shutdown unmounts the games partition cleanly. Nothing is written to the
+# root, which stays read-only.
+#
+#   storage start   both partitions (the games one made on the first boot),
+#                   then the second card
+#   storage data    the data partition only, for rcS steps that need it
+#                   before `start` (S55usbstorage's one-shot mark); `start`
+#                   then leaves it as it is
+#   storage games   the games partition's name (mmcblk1p4), if there is one,
+#                   also in the boot that added it (S55usbstorage asks)
+#   storage stop    at shutdown
+#
+# USB storage mode (S55usbstorage): `start` makes the games partition if it
+# has to, but doesn't mount it, since this boot hands it to a computer, nor
+# the second card, which goes to the computer whole. The next boot's `start`
+# checks it before mounting, as every boot does: a computer can leave it
+# dirty (unplugged before eject).
+#
+# A card repair (S56storagerepair, and the runner a frontend's layer
+# installs at /usr/sbin/leaf-storage-repair): a card the runner still holds
+# is mounted read-only and left to it. Without a runner, nothing is held.
+#
+# Messages go to the kernel log (and so to pstore), and to xylem.log on the
+# games partition when something happened: a normal boot writes nothing.
+#
+# For tests (scripts/test-storage.sh), XYLEM_STORAGE_DISK names the disk
+# instead of the one root is on, and the mount points and the log can be
+# moved; XYLEM_STORAGE_ROMS_DEV names the second card's partition instead of
+# the board's slot (or "none"), and XYLEM_STORAGE_ROMS its mount point.
+
+LABEL=LEAF
+DISK=${XYLEM_STORAGE_DISK:-}
+DATA_MOUNT=${XYLEM_STORAGE_DATA:-/data}
+GAMES_MOUNT=${XYLEM_STORAGE_MOUNT:-/mnt/sdcard}
+KMSG=${XYLEM_STORAGE_KMSG:-/dev/kmsg}
+# In 512-byte sectors: root B's 1 GiB after data, 4 MiB alignment (the card's
+# erase blocks), and the smallest games partition worth making
+GAP=2097152
+ALIGN=8192
+MIN_GAMES=524288
+# Present while a games partition is being made, gone once it is formatted
+CREATING=$DATA_MOUNT/xylem/games-creating
+# Present while an earlier games partition is being added back: its start,
+# size and PARTUUID (- for none), gone once its entry is in
+KEEPING=$DATA_MOUNT/xylem/games-keeping
+# This boot is in USB storage mode (S55usbstorage)
+USB_STORAGE=${XYLEM_STORAGE_USB:-/run/xylem/usb-storage}
+# The games partition's name when this boot added it: a partition added while
+# the system runs has no GPT name in sysfs until the next boot, so `games`
+# can't find it by name until then
+ADDED=${XYLEM_STORAGE_ADDED:-/run/xylem/games-added}
+EXFAT_TYPE=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+# Root B's name: the updater gives it its entry, in the gap after data
+ROOTB_NAME=rootfs_b
+# The second card: where it goes, and the board's file naming its slot
+ROMS_MOUNT=${XYLEM_STORAGE_ROMS:-/roms}
+BOARD_FILE=/etc/xylem/board
+
+EVENTS=
+log() {
+	echo "storage: $*" >> "$KMSG"
+	EVENTS="$EVENTS$*
+"
+}
+
+# The disk the root is mounted from: its major:minor from mountinfo, then
+# sysfs's link for it, .../block/mmcblk1/mmcblk1p2, whose parent is the disk.
+# The boot card is mmcblk1 on the RG DS Plus, but that's the board's numbering.
+root_disk() {
+	majmin=
+	while read -r _ _ dev _ point _; do
+		[ "$point" = / ] && { majmin=$dev; break; }
+	done < /proc/self/mountinfo
+	[ -n "$majmin" ] || return 1
+	link=$(readlink "/sys/dev/block/$majmin") || return 1
+	link=${link%/*}
+	DISK=${link##*/}
+	[ -n "$DISK" ] && [ "$DISK" != block ]
+}
+
+# The partitions by GPT name (PARTNAME in each partition's uevent): data and
+# its end, games and its start, root B and its place, and the end of the last
+# partition that is neither games nor root B
+find_parts() {
+	DATA= DATA_END= GAMES= GAMES_START= ROOTB= ROOTB_START= ROOTB_SIZE= OTHER_END=0
+	for p in /sys/block/"$DISK"/"$DISK"*; do
+		[ -r "$p/partition" ] || continue
+		read -r start < "$p/start"
+		read -r size < "$p/size"
+		end=$((start + size))
+		name=
+		while IFS='=' read -r key value; do
+			[ "$key" = PARTNAME ] && name=$value
+		done < "$p/uevent"
+		case "$name" in
+		games) GAMES=${p##*/} GAMES_START=$start; continue ;;
+		"$ROOTB_NAME") ROOTB=${p##*/} ROOTB_START=$start ROOTB_SIZE=$size; continue ;;
+		data) DATA=${p##*/} DATA_END=$end ;;
+		esac
+		[ "$end" -gt "$OTHER_END" ] && OTHER_END=$end
+	done
+}
+
+# Root B, the updater's second root, in the GAP kept for it right after
+# data, so it ends where the games partition starts. Its entry is the
+# updater's to add, and never genimage.cfg's: genimage ends an image 40
+# sectors after its last partition, so an image ending with root B would
+# write over the first 40 sectors of a games partition kept from an earlier
+# image (below), its boot sector and the backup of it. Here only checked: a
+# card that has it is laid out as this script expects.
+rootb_placed() { [ "$ROOTB_START" = "$DATA_END" ] && [ "$ROOTB_SIZE" = "$GAP" ]; }
+
+# A number stored little-endian, from its bytes in hex
+le() {
+	h=$1 r=
+	while [ -n "$h" ]; do r=${h%"${h#??}"}$r; h=${h#??}; done
+	echo $((0x${r:-0}))
+}
+
+# The file system whose boot sector is at sector $1 of the card: sets VOL
+# (exFAT, FAT, NTFS), VOL_LEN, its length in sectors, and VOL_AT, the
+# partition start it records (0: none recorded). Fails when there is none.
+# One process: BusyBox's hexdump seeks to the sector (its od reads its way
+# there), which keeps the search below quick.
+volume() {
+	VOL= VOL_LEN=0 VOL_AT=0
+	s=$(hexdump -s $(($1 * 512)) -n 512 -v -e '512/1 "%02x"' "/dev/$DISK" 2>/dev/null)
+	[ "${s:1020:4}" = 55aa ] || return 1
+	if [ "${s:6:16}" = 4558464154202020 ]; then
+		# "EXFAT   " at byte 3: PartitionOffset at 64, VolumeLength at 72,
+		# BytesPerSectorShift at 108
+		VOL=exFAT VOL_AT=$(le "${s:128:16}") bshift=$((0x${s:216:2} - 9))
+		[ "$bshift" -ge 0 ] && [ "$bshift" -le 3 ] || bshift=0
+		VOL_LEN=$(( $(le "${s:144:16}") << bshift ))
+	elif [ "${s:164:10}" = 4641543332 ] || [ "${s:108:8}" = 46415431 ]; then
+		# "FAT32" at byte 82, or "FAT1" at 54: hidden sectors at 28, the
+		# total at 19 or 32, bytes per sector at 11
+		VOL=FAT VOL_AT=$(le "${s:56:8}") VOL_LEN=$(le "${s:38:4}")
+		[ "$VOL_LEN" != 0 ] || VOL_LEN=$(le "${s:64:8}")
+		VOL_LEN=$(( VOL_LEN * $(le "${s:22:4}") / 512 ))
+	elif [ "${s:6:8}" = 4e544653 ]; then
+		# "NTFS" at byte 3: hidden sectors at 28, the total at 40, bytes per
+		# sector at 11
+		VOL=NTFS VOL_AT=$(le "${s:56:8}")
+		VOL_LEN=$(( $(le "${s:80:16}") * $(le "${s:22:4}") / 512 ))
+	else
+		return 1
+	fi
+}
+
+# The games entry of the table the card had before it was flashed over: the
+# backup GPT that the earlier image's first boot moved to the card's end
+# (create, below), which a reflash leaves there unless the flasher clears the
+# card's end (Raspberry Pi Imager zeroes its last MiB; dd and balenaEtcher
+# don't). Sets OLD_START, OLD_SIZE and OLD_UUID. libfdisk reads a backup GPT
+# only when the primary one is bad, so it is given a copy of the card holding
+# nothing but the protective MBR and the last 33 sectors: a sparse file of the
+# card's size, in RAM.
+old_games() {
+	OLD_START= OLD_SIZE= OLD_UUID=
+	copy=${TMPDIR:-/tmp}/storage-old-gpt
+	rm -f "$copy"
+	dd if="/dev/$DISK" of="$copy" bs=512 count=1 2>/dev/null &&
+		dd if="/dev/$DISK" of="$copy" bs=512 skip=$((disk_size - 33)) seek=$((disk_size - 33)) \
+			count=33 conv=notrunc 2>/dev/null &&
+		set -- $(sfdisk --dump "$copy" 2>/dev/null |
+			sed -n 's/.* start= *\([0-9]*\), size= *\([0-9]*\),.* uuid=\([^,]*\), name="games".*/\1 \2 \3/p')
+	rm -f "$copy"
+	[ $# = 3 ] || return 0
+	OLD_START=$1 OLD_SIZE=$2 OLD_UUID=$3
+}
+
+# A games partition an earlier image made, on a card flashed over (a new
+# image written over a card that holds saves). The new image's
+# table has no games entry, but the partition is still there, past the
+# image's end: where this layout puts it, or where another layout did. A
+# beta 1 MLP1 card (rkuboot) has it at 2,388 MiB; the mainline chain's card
+# and the RG DS Plus's release card put it at 2,384, its lab card at 4,432.
+# Wherever it is, it is kept if its file system's boot sector is there, or
+# the backup the file system keeps of it (exFAT's at 12, FAT32's at 6):
+# exFAT, or FAT if a computer reformatted it, recording that start as its own
+# or none, and ending before the backup GPT. Every flasher leaves that
+# sector, and so does everything below.
+#
+# Where it is looked for, in this order; the first volume found decides:
+#
+#  1. where a boot that lost power before LEAF's entry was in had found it
+#     (KEEPING, on data, which a reflash makes new);
+#  2. the earlier table's games entry, when the flasher left it: the backup
+#     GPT that the earlier image's first boot moved to the card's end. Its
+#     size and PARTUUID come back with it. An entry under this image's own
+#     partitions (the DS Plus lab image's 3 GiB root over an MLP1 card) has
+#     had its start written over: nothing of it is left to keep;
+#  3. where this layout puts it;
+#  4. without either, a search (below).
+#
+# Root B's entry, before it, is the updater's to add, and only where it
+# starts at least GAP after data (the MLP1's mainline card over a beta 1
+# card: 4 MiB to spare).
+#
+# Sets KEEP (exFAT or FAT), AT (where), SIZE and UUID (empty: to the card's
+# end, a new PARTUUID). KEEP empty: a new partition is made at AT, this
+# layout's start, and formatted: on a fresh card, over an earlier games
+# partition this image wrote over, or over one with no file system (its first
+# boot lost power before mkfs.exfat wrote one and the card was flashed over
+# before the next boot finished it, so nothing was ever stored there). Fails
+# when the card is to be left as it is: where one of those places holds a
+# volume a frontend can't use (NTFS), or one that doesn't fit there.
+earlier() {
+	KEEP= AT=$start SIZE= UUID= looked=
+	if [ -r "$KEEPING" ] && read -r k_at k_size k_uuid < "$KEEPING" && [ -n "$k_at" ]; then
+		[ "$k_size" != - ] || k_size=
+		[ "$k_uuid" != - ] || k_uuid=
+		take "$k_at" "${k_size:-$((disk_size - 33 - k_at))}" "$k_size" "$k_uuid"
+		case $? in 0) return 0 ;; 2) return 1 ;; esac
+		looked=" $k_at "
+	fi
+	old_games
+	if [ -n "$OLD_START" ] && [ "$OLD_START" -lt "$DATA_END" ]; then
+		log "the card's earlier games partition was at sector $OLD_START, under this image's partitions (to sector $DATA_END): nothing of it is left to keep"
+	elif [ -n "$OLD_START" ]; then
+		case $looked in *" $OLD_START "*) ;; *)
+			take "$OLD_START" "$OLD_SIZE" "$OLD_SIZE" "$OLD_UUID"
+			case $? in 0) return 0 ;; 2) return 1 ;; esac
+			log "the card's earlier games partition at sector $OLD_START has no file system (its first format never finished, or it was written over)"
+			looked="$looked $OLD_START "
+			;;
+		esac
+	fi
+	case $looked in *" $start "*) ;; *)
+		take "$start" $((disk_size - 33 - start)) "" ""
+		case $? in 0) return 0 ;; 2) return 1 ;; esac
+		;;
+	esac
+	search || return 0
+	if [ "$FOUND" != keep ]; then
+		log "sector $AT holds an earlier $VOL volume that a frontend can't use there; leaving the card as it is"
+		return 1
+	fi
+	KEEP=$VOL SIZE= UUID=
+}
+
+# take AT LIMIT SIZE UUID: a games partition at sector AT, at most LIMIT
+# sectors long, from its boot sector or the backup of it. 0: kept (KEEP, AT,
+# SIZE, UUID set); 1: no file system there; 2: one a frontend can't use there, and
+# the card is to be left as it is.
+take() {
+	for at in 0 12 6; do
+		volume $(($1 + at)) && break
+	done
+	case "$VOL" in
+	"") return 1 ;;
+	exFAT | FAT) ;;
+	*)
+		log "sector $1 holds an $VOL volume, which a frontend can't use; leaving the card as it is"
+		return 2
+		;;
+	esac
+	if [ "$VOL_LEN" -gt "$2" ] || { [ "$VOL_AT" != 0 ] && [ "$VOL_AT" != "$1" ]; }; then
+		log "the $VOL volume at sector $1 isn't one that fits a games partition there; leaving the card as it is"
+		return 2
+	fi
+	KEEP=$VOL AT=$1 SIZE=$3 UUID=$4
+}
+
+# Without the earlier table (Raspberry Pi Imager zeroes the card's last MiB)
+# and with nothing where this layout puts LEAF, it may be where another layout
+# did. Every layout puts it on a 4 MiB boundary (ALIGN) GAP after its data
+# partition, so this looks at each boundary within GAP of this layout's
+# start, nearest first, both ways, down to the end of this image's
+# partitions: a layout whose data partition ends up to 1 GiB before or after
+# this one's. Each look is one read of one sector, the boot sector itself
+# (512 at most, about 0.3 s in the container; a fresh card's first boot pays
+# them all). A LEAF further off (the RG DS Plus's lab card under an MLP1
+# image, 2 GiB on) is found only by the earlier table.
+#
+# What counts is a boot sector that records that start as its own
+# (mkfs.exfat, Windows), or none (mkfs.vfat's FAT32) with a length that takes
+# it to within 1 MiB of the backup GPT, as LEAF's entry always ran: not a boot
+# sector that is part of a file. Sets AT and FOUND (keep, or other: NTFS, or
+# a volume that doesn't fit), or fails.
+search() {
+	last=$((disk_size - 33))
+	d=$ALIGN
+	while [ "$d" -le "$GAP" ]; do
+		for at in $((start + d)) $((start - d)); do
+			[ "$at" -ge "$DATA_END" ] && [ "$at" -lt "$last" ] && volume "$at" || continue
+			end=$((at + VOL_LEN))
+			[ "$VOL_AT" = "$at" ] ||
+				{ [ "$VOL_AT" = 0 ] && [ "$end" -le "$last" ] && [ "$end" -gt $((last - 2048)) ]; } || continue
+			AT=$at FOUND=other
+			case "$VOL" in exFAT | FAT) [ "$end" -gt "$last" ] || FOUND=keep ;; esac
+			return 0
+		done
+		d=$((d + ALIGN))
+	done
+	return 1
+}
+
+create() {
+	# Only on a card laid out as the image left it: after data, nothing but
+	# root B where it goes (a first boot that lost power after adding it).
+	# Anything else isn't ours to move, and a partition this same boot added
+	# has no name in sysfs yet (below) and lands here too.
+	if [ "$OTHER_END" -gt "$DATA_END" ] || { [ -n "$ROOTB" ] && ! rootb_placed; }; then
+		log "something is already after the data partition; leaving the card as it is"
+		return 1
+	fi
+	disk_size=$(cat "/sys/block/$DISK/size")
+	start=$(( (DATA_END + GAP + ALIGN - 1) / ALIGN * ALIGN ))
+	# The backup GPT takes the last 33 sectors
+	if [ $((disk_size - 33 - start)) -lt "$MIN_GAMES" ]; then
+		log "no room for a games partition ($disk_size sectors on the card)"
+		return 1
+	fi
+	# Read before the backup GPT is moved over the earlier one
+	earlier || return 1
+	if [ -n "$KEEP" ]; then
+		log "the card's earlier games partition ($KEEP) is still at sector $AT; adding it back, not formatting it"
+		[ "$AT" = "$start" ] ||
+			log "it is where another layout put it; this one would put it at sector $start"
+		# Where it is, for a next boot if this one loses power before its
+		# entry is in: moving the backup GPT takes the earlier table with it.
+		# An added-back partition is never formatted, so no format mark (nor
+		# one left from an earlier try of this card).
+		mkdir -p "${KEEPING%/*}" && echo "$AT ${SIZE:--} ${UUID:--}" > "$KEEPING" &&
+			rm -f "$CREATING" && sync || return 1
+	else
+		log "first boot: adding a games partition from sector $start to the end of the card"
+		mkdir -p "${CREATING%/*}" && : > "$CREATING" && rm -f "$KEEPING" && sync || return 1
+	fi
+	# A flashed image leaves the backup GPT where the image ended: move it
+	# to the card's real end first, or the new partition stops there. Root is
+	# mounted, so the kernel won't re-read the whole table (--no-reread)
+	sfdisk --quiet --no-reread --relocate gpt-bak-std "/dev/$DISK" > /dev/null 2>&1 || {
+		log "couldn't move the backup GPT to the end of the card"
+		return 1
+	}
+	echo "start=$AT${SIZE:+, size=$SIZE}, type=$EXFAT_TYPE${UUID:+, uuid=$UUID}, name=games" |
+		sfdisk --quiet --no-reread --append "/dev/$DISK" > /dev/null 2>&1 || {
+		log "couldn't add the games partition"
+		return 1
+	}
+	# sfdisk may have told the kernel itself; if not, add the one partition
+	# (BLKPG), as partx does. Found by its start: a partition added while
+	# the system runs has no GPT name in sysfs until the next boot reads the
+	# whole table.
+	by_start "$AT" || {
+		nr=$(sfdisk --dump "/dev/$DISK" 2>/dev/null | sed -n 's/^[^ ]*[^0-9]\([0-9]*\) :.*name="games".*/\1/p')
+		[ -n "$nr" ] && partx --add --nr "$nr" "/dev/$DISK" 2>/dev/null
+		by_start "$AT"
+	} || { log "the kernel doesn't see the games partition"; return 1; }
+	[ -b "/dev/$GAMES" ] || mknod "/dev/$GAMES" b $(tr ':' ' ' < "/sys/class/block/$GAMES/dev")
+	if [ -n "$KEEP" ]; then
+		rm -f "$KEEPING" && sync
+	else
+		format
+	fi
+}
+
+by_start() {
+	for p in /sys/block/"$DISK"/"$DISK"*; do
+		[ -r "$p/start" ] && [ "$(cat "$p/start")" = "$1" ] && { GAMES=${p##*/}; return 0; }
+	done
+	return 1
+}
+
+# 32 KiB clusters, as plastron found: Linux reads a folder a whole cluster at a
+# time, and mkfs.exfat's own choice on a large card, 128 KiB, made every folder
+# read cost 128 KiB of card
+format() {
+	dev=/dev/$GAMES
+	mkfs.exfat -c 32K -L "$LABEL" "$dev" > /dev/null 2>&1 || {
+		log "mkfs.exfat failed on $dev"
+		return 1
+	}
+	sync
+	rm -f "$CREATING" && sync
+	NEW=1
+	log "games partition $GAMES formatted exFAT, label $LABEL"
+}
+
+# A volume that wasn't unmounted cleanly is repaired before it's mounted.
+# Linux won't, and keeps the dirty flag for good once it mounts a dirty volume
+# (plastron, 2026-10-02). The flag is bit 1 of VolumeFlags, byte 106 of the
+# boot sector, and "EXFAT" is at byte 3: one read of the first 112 bytes.
+# A card leaf-storage-repair still holds (a repair or check that failed, or
+# one that couldn't run): S56storagerepair has had its turn, so it is mounted
+# read-only and left to the runner, never checked or written here. Looked up
+# only when a request or a hold exists, so a normal boot starts no runner.
+REPAIR=/usr/sbin/leaf-storage-repair
+REPAIR_STATE=$DATA_MOUNT/leaf/storage-repair
+held() {
+	[ -x "$REPAIR" ] || return 1
+	[ -f "$REPAIR_STATE/request" ] || [ -n "$(ls "$REPAIR_STATE/holds" 2> /dev/null)" ] || return 1
+	id=$("$REPAIR" uuid "$1" 2> /dev/null) || return 1
+	[ "$("$REPAIR" gate-udev "${id%% *}")" = hold ]
+}
+
+mount_games() {
+	dev=/dev/$GAMES
+	if held "$dev"; then
+		log "games partition is held for a card repair; mounting it read-only"
+		mount -t exfat -o ro,noatime "$dev" "$GAMES_MOUNT" 2>/dev/null && return 0
+		mount -t vfat -o ro,noatime,utf8,shortname=mixed "$dev" "$GAMES_MOUNT" 2>/dev/null && return 0
+		# Not even read-only: the frontend, which lives here, can't start,
+		# so nobody can ask for the repair from its menu. The OS asks the
+		# runner itself (Helaas, 2026-12-05), as it runs fsck.exfat on any
+		# games partition that won't mount; the result is recorded
+		# (trigger=unmountable) and the hold cleared if it worked.
+		log "the held games partition won't mount; asking leaf-storage-repair to repair it"
+		id=$("$REPAIR" uuid "$dev" 2> /dev/null)
+		if [ -n "$id" ] &&
+			"$REPAIR" request --uuid "${id%% *}" --source launcher_sd --fs-type "${id#* }" \
+				--device "$dev" --mode repair --allow-battery --trigger unmountable > /dev/null 2>&1 &&
+			"$REPAIR" boot > /dev/null 2>&1 && ! held "$dev"; then
+			log "the held games partition was repaired"
+		else
+			log "couldn't repair the held games partition"
+			return 1
+		fi
+	fi
+	set -- $(od -v -An -tu1 -N112 "$dev" 2>/dev/null)
+	if [ "$4 $5 $6 $7 $8" = "69 88 70 65 84" ]; then
+		if [ $(( ${107:-0} & 2 )) -ne 0 ]; then
+			log "games partition wasn't unmounted cleanly; checking it"
+			fsck.exfat -p "$dev" > /dev/null 2>&1
+			log "fsck.exfat finished with status $?"
+		fi
+		mount -t exfat -o noatime "$dev" "$GAMES_MOUNT" 2>/dev/null && return 0
+		log "games partition didn't mount; checking it"
+		fsck.exfat -p "$dev" > /dev/null 2>&1
+		log "fsck.exfat finished with status $?"
+		mount -t exfat -o noatime "$dev" "$GAMES_MOUNT" 2>/dev/null && return 0
+	else
+		# Someone reformatted it on a computer: FAT32, most likely
+		mount -t vfat -o noatime,utf8,shortname=mixed "$dev" "$GAMES_MOUNT" 2>/dev/null && {
+			log "games partition isn't exFAT; mounted it as FAT"
+			return 0
+		}
+	fi
+	log "couldn't mount the games partition"
+	return 1
+}
+
+# The data partition, mounted unless it is already (`storage data` earlier in
+# the boot). Sets data_ok when it's there to write to.
+mount_data() {
+	[ -n "$DISK" ] || root_disk || { log "couldn't find the disk root is on"; return 1; }
+	find_parts
+	# A card from before this layout has no data partition, so where things
+	# go isn't known: leave it as it is
+	[ -n "$DATA" ] || { log "no data partition on $DISK; leaving the card as it is"; return 1; }
+	data_ok=
+	if grep -q "^/dev/$DATA $DATA_MOUNT " /proc/mounts; then
+		data_ok=1
+	elif mount -t ext4 -o noatime "/dev/$DATA" "$DATA_MOUNT" 2>/dev/null; then
+		data_ok=1
+	else
+		log "couldn't mount the data partition"
+	fi
+}
+
+# The card in the second slot: its first partition, as stock firmware mounts
+# it, at /roms, where a frontend looks for a second card. Mounted as a
+# computer formatted it: exFAT, or FAT with UTF-8 names and mixed-case short
+# names, as the games partition is (and as a frontend should mount a card put
+# in after boot), not the kernel's ASCII default; anything else as the kernel
+# finds it. Read-only while the repair runner holds it, as the games
+# partition is. Never checked or written here: its repair is asked for from
+# the frontend.
+#
+# The slot is the board's XYLEM_ROMS_MMC (/etc/xylem/board), by SD
+# controller, since mainline's mmcblk numbers aren't the board's. Sets
+# ROMS_DEV.
+roms_dev() {
+	for p in /sys/bus/platform/devices/"$XYLEM_ROMS_MMC"/mmc_host/mmc*/mmc*:*/block/mmcblk*/mmcblk*p1; do
+		[ -e "$p" ] || continue
+		ROMS_DEV=/dev/${p##*/}
+		return 0
+	done
+	return 1
+}
+
+roms_mount() {
+	grep -q " $ROMS_MOUNT " /proc/mounts && return 0
+	ro=
+	if held "$ROMS_DEV"; then
+		log "the second card is held for a card repair; mounting it read-only"
+		ro=ro,
+	fi
+	# "EXFAT" at byte 3 of the boot sector
+	set -- $(od -v -An -tu1 -N8 "$ROMS_DEV" 2>/dev/null)
+	if [ "$4 $5 $6 $7 $8" = "69 88 70 65 84" ]; then
+		mount -t exfat -o "${ro}noatime" "$ROMS_DEV" "$ROMS_MOUNT" 2>/dev/null
+	else
+		mount -t vfat -o "${ro}noatime,utf8,shortname=mixed" "$ROMS_DEV" "$ROMS_MOUNT" 2>/dev/null ||
+			mount -o "${ro}noatime" "$ROMS_DEV" "$ROMS_MOUNT" 2>/dev/null
+	fi || { log "the second card ($ROMS_DEV) didn't mount"; return 1; }
+	# The boot's stamp (scripts/boots.sh)
+	! command -v xylem-mark > /dev/null || xylem-mark roms-mounted > /dev/null 2>&1
+	return 0
+}
+
+mount_roms() {
+	case "${XYLEM_STORAGE_ROMS_DEV:-}" in
+	none) return 0 ;;
+	?*) ROMS_DEV=$XYLEM_STORAGE_ROMS_DEV; roms_mount; return ;;
+	esac
+	XYLEM_ROMS_MMC=
+	[ ! -r "$BOARD_FILE" ] || . "$BOARD_FILE"
+	[ -n "$XYLEM_ROMS_MMC" ] || return 0
+	if roms_dev; then
+		roms_mount
+		return
+	fi
+	# Not there yet, or no card: a card can take longer to answer than the
+	# boot took to get here. Waited for in the background, for up to 5 s, so
+	# a unit with no second card doesn't wait for it. One put in after that
+	# is the frontend's to mount.
+	{
+		i=0
+		while [ $i -lt 100 ]; do
+			usleep 50000
+			roms_dev && { roms_mount; exit; }
+			i=$((i + 1))
+		done
+		echo "storage: no card in the second slot after 5 s" >> "$KMSG"
+	} < /dev/null > /dev/null 2>&1 &
+}
+
+start() {
+	mount_data || return 1
+	NEW=
+	if [ -z "$GAMES" ]; then
+		# Making one needs data, for the mark that says it isn't finished
+		[ -n "$data_ok" ] || return 1
+		create || return 1
+		[ -d "${ADDED%/*}" ] || mkdir -p "${ADDED%/*}"
+		echo "$GAMES" > "$ADDED"
+	else
+		if [ -n "$data_ok" ] && [ -e "$CREATING" ]; then
+			# The last boot made the partition but lost power before its
+			# format finished. Only then is an existing partition formatted:
+			# never one that has been made, so a card copied onto a bigger
+			# one keeps its games.
+			log "games partition $GAMES was never finished; formatting it"
+			format || return 1
+		fi
+		# The last boot added an earlier one back and lost power before it
+		# could say it was done
+		[ -z "$data_ok" ] || [ ! -e "$KEEPING" ] || { rm -f "$KEEPING" && sync; }
+	fi
+	# USB storage mode: the games partition goes to a computer instead
+	if [ -e "$USB_STORAGE" ]; then
+		log "USB storage mode: games partition $GAMES left unmounted for the computer"
+		return 0
+	fi
+	# The second card whether the games partition mounted or not
+	mount_games || { mount_roms; return 1; }
+	mount_roms
+	# Keeps a Mac from building a Spotlight index of the whole card
+	[ -z "$NEW" ] || : > "$GAMES_MOUNT/.metadata_never_index"
+	[ -z "$EVENTS" ] || {
+		{
+			echo "== $(date '+%Y-%m-%d %H:%M:%S'), boot $(cut -c1-8 /proc/sys/kernel/random/boot_id)"
+			printf '%s' "$EVENTS"
+		} >> "$GAMES_MOUNT/xylem.log"
+		# On the card now, not at the next writeback: a power cut soon after
+		# (the power button held) lost a first boot's lines (Gray, 2026-12-09)
+		sync
+	}
+}
+
+# At shutdown, as soon as nothing is using it, tried every 50 ms for up to 3 s
+# (plastron: the read-only remount init falls back to leaves an exFAT volume
+# dirty, and the next boot has to repair it). Past that it's left to the next
+# boot's check. The second card the same way: a FAT card is left dirty too.
+unmount() { # unmount MOUNT WHAT-THEN
+	grep -q " $1 " /proc/mounts || return 0
+	n=0
+	until umount "$1" 2>/dev/null; do
+		n=$((n + 1))
+		if [ "$n" -ge 60 ]; then
+			log "$1 still in use after 3 s, $2"
+			return 1
+		fi
+		usleep 50000
+	done
+}
+
+stop() {
+	unmount "$GAMES_MOUNT" "left for the next boot to check"
+	unmount "$ROMS_MOUNT" "left mounted"
+	grep -q " $DATA_MOUNT " /proc/mounts && umount "$DATA_MOUNT" 2>/dev/null
+	return 0
+}
+
+case "$1" in
+start) start ;;
+data) mount_data > /dev/null ;;
+games)
+	{ [ -n "$DISK" ] || root_disk; } && find_parts
+	[ -n "$GAMES" ] || { [ -s "$ADDED" ] && read -r GAMES < "$ADDED" && [ -e "/sys/class/block/$GAMES" ]; } || GAMES=
+	[ -n "$GAMES" ] && echo "$GAMES"
+	;;
+stop) stop ;;
+esac
