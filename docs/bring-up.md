@@ -1240,8 +1240,9 @@ it.
 stopped red the same way: U-Boot's tuning sweep timed out on every phase
 after 90, and nothing could reset the controller, since dw_mmc had no
 reinit op. `u-boot/0034` adds one; after a failed tuning phase it waits up
-to 2 ms for the data state machine and resets the controller only if it's
-still busy (a reset at once broke cold boots). If the boot command finds
+to 2 ms for the data state machine and the card's DAT0 to go idle and
+resets the controller only if one is still busy (a reset at once broke
+cold boots). If the boot command finds
 nothing to boot, it resets the SoC once (`xreset`). It also keeps the
 SPL's first failed read in the trail. That showed why the SPL failed atf-6
 on every boot, cold or warm: U-Boot's dw_mmc never set the card read
@@ -1260,6 +1261,37 @@ every boot. `reboot-soak.sh
 -c` keeps what its command prints per boot in `<log>-pre.log` and notes a
 boot whose SPL or U-Boot retried ("retried"), and `read-trail.sh` prints
 the SPL's first failed read.
+
+Eric's review of these (2026-11-30) changed three things. The trail no
+longer marks every failed tuning phase: most of a sweep fails, so a marginal
+card could have pushed the SPL's own marks out of the boot's 36. A sweep's
+mark counts them instead (`tune11+34f1`: the window from phase 11, 34 long,
+and 1 phase failed), and a controller reset leaves `T<phase>:` with RINTSTS
+and STATUS, the sweep's first only, then `resets<n>` if there were more. The
+2 ms wait itself is unchanged: it waits on both busy bits of STATUS, the
+data state machine's (bit 10) and DAT0's (bit 9), and the comment now says
+so. The reset after load had the state machine busy and DAT0 not (STATUS
+0x9d06). And `linux/0020` looks again for VBUS only in the first 10 s after
+boot, the warm reboot it's for. Unplugged on battery it leaves VBUS to the
+bvalid interrupt, as upstream does, rather than waking the unit every 2 s,
+and the kernel log says when it stopped looking (`xylem: no VBUS after ...
+ms of looking`).
+
+The boot loader with these changes was soaked on 2026-12-09, on Helaas's DS
+Plus with a generic 58 GiB card: 100 idle warm reboots, then 40 after three
+minutes of GPU, CPU and card load each (58 to 69 °C). All 140 came up on the
+main script, none stuck and none reset by itself; under load the picture
+came at a median 0.482 s and SSH at 0.635 s. Three cold boots followed (off
+for 15, 215 and 27 s, then the power button): all on the main script, the
+picture at 0.491 to 0.497 s, the cable up. The new marks read back as
+written (`tune12+34f1` on every warm boot). One thing isn't as the notes
+above have it: on this card the controller reset isn't a matter of load.
+None of the 40 hot boots reset. The last three idle boots did, one after the
+other, and so did the first cold boot, each with the same STATUS
+(`T10:9d06`: the state machine busy, DAT0 not), and every one of them
+booted. What brings the reset on isn't known. The new `0020` is built and
+hasn't run on a unit yet: that card carries Green Genes' kernel, which has
+the patch as it was before the review.
 
 ## The power button (2026-11-15)
 
