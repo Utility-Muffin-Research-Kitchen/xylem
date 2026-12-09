@@ -1,0 +1,22 @@
+#!/bin/sh
+# xylem-gpu [load|now]: the GPU's kernel driver, Arm's mali_kbase, for the
+# Mali blob, which is the system's EGL, GLES, GBM and Vulkan
+# (package/libmali-xylem). Nothing loads it at boot: xylem-weston does, or a
+# program that wants the GPU first. Green Genes' gg-gpu without its Panfrost
+# half, which stays in the lab: mali_kbase and Panfrost bind the same node,
+# and after Panfrost has been loaded and removed mali_kbase refuses to probe.
+#
+#   xylem-gpu load   load mali_kbase, if it isn't
+#   xylem-gpu now    the driver, one word (mali), for scripts and stamps
+case "${1:-}" in
+load)
+	lsmod | grep -q "^mali_kbase " || modprobe mali_kbase
+	;;
+now)
+	echo mali
+	;;
+*)
+	echo "usage: xylem-gpu load|now" >&2
+	exit 2
+	;;
+esac

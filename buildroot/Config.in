@@ -12,3 +12,7 @@ config BR2_XYLEM_BOARD
 
 source "$BR2_EXTERNAL_XYLEM_PATH/package/xylem-splash/Config.in"
 source "$BR2_EXTERNAL_XYLEM_PATH/package/xylem-tools/Config.in"
+source "$BR2_EXTERNAL_XYLEM_PATH/package/mesa3d-xylem/Config.in"
+source "$BR2_EXTERNAL_XYLEM_PATH/package/mali-kbase-xylem/Config.in"
+source "$BR2_EXTERNAL_XYLEM_PATH/package/libmali-xylem/Config.in"
+source "$BR2_EXTERNAL_XYLEM_PATH/package/vulkan-wsi-layer-xylem/Config.in"

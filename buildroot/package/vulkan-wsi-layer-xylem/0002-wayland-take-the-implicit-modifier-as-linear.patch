@@ -1,0 +1,101 @@
+From: Green Genes
+Subject: [PATCH] wayland: take the implicit modifier as linear
+
+The layer only uses a format and modifier pair that both the compositor
+and the driver list. sway on the Mali blob lists ARGB8888 and XRGB8888
+with DRM_FORMAT_MOD_INVALID only (the implicit modifier), which no Vulkan
+driver lists, so a swapchain in B8G8R8A8 (vkcube's) failed to be made, and
+vkcube, which only asserts, crashed in the blob on the bad handle.
+
+Where the compositor lists the implicit modifier for a format and not
+linear, offer the driver linear for it, and send such a linear buffer to
+the compositor without a modifier (DRM_FORMAT_MOD_INVALID), as a buffer
+without one is read as linear. Formats the compositor lists explicitly
+are unchanged. On top of 0001.
+---
+diff --git a/wsi/wayland/surface.cpp b/wsi/wayland/surface.cpp
+index 2119bc0..d9e39bc 100644
+--- a/wsi/wayland/surface.cpp
++++ b/wsi/wayland/surface.cpp
+@@ -33,6 +33,10 @@
+ #include "wl_helpers.hpp"
+ #include "util/log.hpp"
+ 
++/* DRM_FORMAT_MOD_INVALID and DRM_FORMAT_MOD_LINEAR (drm_fourcc.h) */
++static constexpr uint64_t gg_mod_invalid = 0x00ffffffffffffffULL;
++static constexpr uint64_t gg_mod_linear = 0;
++
+ namespace wsi
+ {
+ namespace wayland
+@@ -76,6 +80,25 @@ zwp_linux_dmabuf_v1_modifier_impl(void *data, struct zwp_linux_dmabuf_v1 *dma_bu
+    {
+       drm_supported_formats->is_out_of_memory = !drm_supported_formats->formats->try_push_back(format);
+    }
++
++   /* The implicit modifier: the compositor takes the format without an
++    * explicit layout (sway on the Mali blob lists ARGB8888 and XRGB8888 that
++    * way only). Linear is what a buffer without a modifier is read as, so
++    * offer the driver linear for it; create_wl_buffer sends such a buffer
++    * without the modifier. */
++   if (format.modifier == gg_mod_invalid && !drm_supported_formats->is_out_of_memory)
++   {
++      bool has_linear = false;
++      for (const auto &f : *drm_supported_formats->formats)
++      {
++         has_linear = has_linear || (f.fourcc == format.fourcc && f.modifier == gg_mod_linear);
++      }
++      if (!has_linear)
++      {
++         util::drm::drm_format_pair linear = { format.fourcc, gg_mod_linear };
++         drm_supported_formats->is_out_of_memory = !drm_supported_formats->formats->try_push_back(linear);
++      }
++   }
+ }
+ 
+ /* Handler for clock_id event of the wp_presentation interface. */
+diff --git a/wsi/wayland/swapchain.cpp b/wsi/wayland/swapchain.cpp
+index a68521c..4f4bc44 100644
+--- a/wsi/wayland/swapchain.cpp
++++ b/wsi/wayland/swapchain.cpp
+@@ -55,6 +55,10 @@
+ #include "present_wait_wayland.hpp"
+ #include "wp_presentation_feedback.hpp"
+ 
++/* DRM_FORMAT_MOD_INVALID and DRM_FORMAT_MOD_LINEAR (drm_fourcc.h) */
++static constexpr uint64_t gg_mod_invalid = 0x00ffffffffffffffULL;
++static constexpr uint64_t gg_mod_linear = 0;
++
+ namespace wsi
+ {
+ namespace wayland
+@@ -341,7 +345,20 @@ wayland_owner<wl_buffer> swapchain::create_wl_buffer(image_backing_memory_extern
+ 
+    /* create a wl_buffer using the dma_buf protocol */
+    zwp_linux_buffer_params_v1 *params = zwp_linux_dmabuf_v1_create_params(m_wsi_surface->get_dmabuf_interface());
+-   const uint64_t modifier = image_external_memory.get_image_create_info().selected_format.modifier;
++   const auto fourcc = util::drm::vk_to_drm_format(image_create_info.format);
++   uint64_t modifier = image_external_memory.get_image_create_info().selected_format.modifier;
++   /* A linear buffer for a format the compositor takes with the implicit
++    * modifier goes without one (see the modifier event in surface.cpp) */
++   if (modifier == gg_mod_linear)
++   {
++      for (const auto &f : m_wsi_surface->get_formats())
++      {
++         if (f.fourcc == fourcc && f.modifier == gg_mod_invalid)
++         {
++            modifier = gg_mod_invalid;
++         }
++      }
++   }
+    const auto modifier_hi = static_cast<uint32_t>(modifier >> 32);
+    const auto modifier_low = static_cast<uint32_t>(modifier & 0xFFFFFFFF);
+    for (uint32_t plane = 0; plane < ext_memory.get_num_planes(); plane++)
+@@ -350,7 +367,6 @@ wayland_owner<wl_buffer> swapchain::create_wl_buffer(image_backing_memory_extern
+                                      static_cast<uint32_t>(ext_memory.get_strides()[plane]), modifier_hi, modifier_low);
+    }
+ 
+-   const auto fourcc = util::drm::vk_to_drm_format(image_create_info.format);
+    auto buffer =
+       zwp_linux_buffer_params_v1_create_immed(params, static_cast<int32_t>(image_create_info.extent.width),
+                                               static_cast<int32_t>(image_create_info.extent.height), fourcc, 0);

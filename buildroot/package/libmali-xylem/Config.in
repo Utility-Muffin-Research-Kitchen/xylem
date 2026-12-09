@@ -1,0 +1,20 @@
+config BR2_PACKAGE_LIBMALI_XYLEM
+	bool "libmali-xylem"
+	depends on BR2_aarch64
+	depends on BR2_PACKAGE_MALI_KBASE_XYLEM
+	depends on BR2_PACKAGE_MESA3D_XYLEM # EGL and GBM headers for the hook
+	select BR2_PACKAGE_LIBDRM
+	help
+	  The Mali blob for the G52: Rockchip's
+	  libmali-bifrost-g52-g29p1.so from JeffyCN/mirrors at the
+	  commit Leaf pins, with its licence, under /usr/lib/mali,
+	  unstripped. With it, the hook and wrapper libraries ROCKNIX
+	  builds into its blob, from the same tree and commit:
+	  libmali-hook.so.1 (among other things, an eglGetDisplay that
+	  finds a Wayland or GBM display, which SDL 2 on Wayland needs)
+	  and libEGL, libGLESv2, libGLESv1_CM and libgbm that load the
+	  hook before the blob. They are the system's EGL, GLES and GBM.
+	  The blob is also a Vulkan driver, which a loader manifest names
+	  (/usr/share/vulkan/icd.d/mali.json).
+
+	  https://github.com/JeffyCN/mirrors/tree/libmali-next
