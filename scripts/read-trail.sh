@@ -10,6 +10,11 @@
 # boot mark it found, its marks in order, and the end of its console. RAM
 # keeps the page through a reset, not through a power-off. SSH as root with
 # the key in XYLEM_SSH_KEY if set.
+#
+# The SD tuning's marks (u-boot/0034): each sweep's window and how many
+# phases failed ("tune11+34f1"), and a controller reset in it, "T<phase>:"
+# with RINTSTS and STATUS (the sweep's first; "resets<n>" if more), which
+# this spells out.
 set -eu
 host=${1:?usage: $0 host}
 
@@ -19,7 +24,7 @@ set -- -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no \
 
 ssh "$@" 'a=$((0x30040000)); e=$((0x30041000)); while [ $a -lt $e ]; do devmem $a 32; a=$((a + 4)); done' |
 python3 -c '
-import struct, sys
+import re, struct, sys
 words = [int(l, 16) for l in sys.stdin.read().split()]
 page = b"".join(struct.pack("<I", w) for w in words)
 mark0 = struct.unpack_from("<I", page, 0)[0]
@@ -47,7 +52,15 @@ for i in range(3):
         mo = off + 32 + (k % NM) * 20
         us = struct.unpack_from("<I", page, mo)[0]
         name = page[mo + 4:mo + 20].split(b"\0")[0].decode("ascii", "replace")
-        print("  %-18s %10.3f ms" % (name[:1] + ":" + name[1:], us / 1000))
+        note = ""
+        t = re.match(r"T(\d+):([0-9a-f]+)$", name[1:])
+        if t:
+            v = int(t.group(2), 16)
+            note = "  reset at phase %s: RINTSTS %04x, STATUS %04x%s%s" % (
+                t.group(1), v >> 16, v & 0xffff,
+                ", data state machine busy" if v & 0x400 else "",
+                ", DAT0 busy" if v & 0x200 else "")
+        print("  %-18s %10.3f ms%s" % (name[:1] + ":" + name[1:], us / 1000, note))
     con = page[off + 32 + NM * 20: off + RSZ]
     if nc > NC:
         at = nc % NC

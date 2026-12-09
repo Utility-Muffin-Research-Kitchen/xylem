@@ -12,25 +12,32 @@ unstick it, because dw_mmc had no reinit op, so mmc_reinit() did nothing
 and the controller was reset only at probe.
 
 - A reinit op: a whole controller reset (dwmci_init) at every card init.
-- After a tuning phase that failed, a wait of up to 2 ms for the data
-  state machine to finish, and only if it doesn't, the controller reset as
-  Linux's dw_mci_reset() does it: controller, FIFO and DMA, the
-  interrupts, the IDMAC, and the clock settings sent to the CIU again. In
-  the boot trail, "t<phase>:" with RINTSTS and STATUS, and "T<phase>:"
-  when it was reset. A reset at once, the first version of this, fixed the
-  stuck boots after load but broke cold boots: there a phase can fail with
-  no answer from the card and the data state machine busy for a moment,
-  and a reset then left the card answering nothing (red, 2026-11-24).
+- After a tuning phase that failed, a wait of up to 2 ms for the
+  controller and the card to go quiet (STATUS bit 10, the data state
+  machine busy, and bit 9, DWMCI_BUSY, the card holding DAT0 low), and only
+  if they don't, the controller reset as Linux's dw_mci_reset() does it:
+  controller, FIFO and DMA, the interrupts, the IDMAC, and the clock
+  settings sent to the CIU again. A reset at once, the first version of
+  this, fixed the stuck boots after load but broke cold boots: there a
+  phase can fail with no answer from the card and the data state machine
+  busy for a moment, and a reset then left the card answering nothing
+  (red, 2026-11-24).
+- In the boot trail, a sweep's first reset: "T<phase>:" with RINTSTS and
+  STATUS, and "resets<n>" after the sweep if there were more. A failed
+  phase has no mark of its own, since most of a sweep fails: the sweep's
+  "tune" mark counts them ("tune11+34f1": the window, then 1 phase failed).
+  A mark for every failed phase, as this had at first, would let a
+  marginal card push the SPL's own marks out of the record's 36 (Eric's
+  review, 2026-11-30).
 - xreset, at the end of the boot command when nothing booted: a reset of
   the SoC, once ("x:reset"). A second boot in a row with nothing to boot
   stays red ("x:stay").
 - The SPL's first failed read in the record's two spare words (status
   and blocks, and the first block), which U-Boot's marks push out of the
   ring otherwise.
----
 diff -ruN a/common/xylem_trail.c b/common/xylem_trail.c
---- a/common/xylem_trail.c	2026-11-24 09:22:52
-+++ b/common/xylem_trail.c	2026-11-24 10:15:36
+--- a/common/xylem_trail.c	2026-12-08 21:33:22
++++ b/common/xylem_trail.c	2026-12-08 21:33:22
 @@ -41,6 +41,7 @@
   * Cost on a good boot: a few us of marks and a short property.
   */
@@ -99,8 +106,8 @@ diff -ruN a/common/xylem_trail.c b/common/xylem_trail.c
 +	   "reset the SoC once after nothing booted (boot trail)", "");
  #endif
 diff -ruN a/drivers/mmc/dw_mmc.c b/drivers/mmc/dw_mmc.c
---- a/drivers/mmc/dw_mmc.c	2026-11-24 09:22:52
-+++ b/drivers/mmc/dw_mmc.c	2026-11-24 13:11:20
+--- a/drivers/mmc/dw_mmc.c	2026-12-08 21:33:22
++++ b/drivers/mmc/dw_mmc.c	2026-12-08 21:34:27
 @@ -237,6 +237,14 @@
  	xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', name,
  			  status << 16 |
@@ -160,53 +167,57 @@ diff -ruN a/drivers/mmc/dw_mmc.c b/drivers/mmc/dw_mmc.c
  /* xylem: DAT0's level, for the voltage switch and busy waits */
  static int dwmci_wait_dat0(struct udevice *dev, int state, int timeout_us)
  {
-@@ -943,6 +981,64 @@
+@@ -943,13 +981,77 @@
   * Development: the window and the time it took go in the environment as
   * mmc_tune ("first-last/num_phases@degrees,us"), for the command line.
   */
 +/*
-+ * xylem: after a phase that failed, wait for the controller to finish on its
-+ * own, and reset it only if it doesn't. In the trail first, the phase and the
-+ * controller's state: "t<phase>:" and, in hex, RINTSTS in the top half and
-+ * STATUS in the bottom; "T<phase>:" with STATUS again if it had to be reset.
++ * xylem: after a phase that failed, wait up to 2 ms for the controller and
++ * the card to go quiet, and reset the controller only if they don't. Quiet
++ * means both busy bits of STATUS clear: the data state machine's (bit 10,
++ * DWMCI_DATA_SM_BUSY) and the card holding DAT0 low (bit 9, DWMCI_BUSY).
++ * Returns whether it reset.
 + *
 + * On the RG DS Plus, after minutes of GPU load, a phase failed with the
 + * card's answer in (STATUS response index 19) and the data state machine
-+ * (STATUS bit 10) busy for good: every later phase timed out (27 ms each,
-+ * "tune0+10" in 351 ms), and so did the init after it. That needs the reset,
-+ * as Linux's dw_mci_reset() does it: the controller, FIFO and DMA, the
-+ * interrupts, the IDMAC, and the clock settings sent to the CIU again (a
-+ * controller reset needs that; with no wait for DAT0, which a stuck card may
-+ * hold). But on a cold boot a phase can fail with no answer from the card and
-+ * the data state machine busy for a moment, and a reset then left the card
-+ * answering nothing (every later phase failed, CMD13 timed out, the boot went
-+ * red; 2026-11-24). So the reset only after 2 ms, twice the data timeout the
-+ * sweep sets.
++ * busy for good: every later phase timed out (27 ms each, "tune0+10" in
++ * 351 ms), and so did the init after it. That needs the reset, as Linux's
++ * dw_mci_reset() does it: the controller, FIFO and DMA, the interrupts, the
++ * IDMAC, and the clock settings sent to the CIU again (a controller reset
++ * needs that; with no wait for DAT0, which a stuck card may hold). But on a
++ * cold boot a phase can fail with no answer from the card and the data state
++ * machine busy for a moment, and a reset then left the card answering nothing
++ * (every later phase failed, CMD13 timed out, the boot went red; 2026-11-24).
++ * So the reset only after 2 ms, twice the data timeout the sweep sets. A
++ * card that held DAT0 low past 2 ms would get the reset too, with the state
++ * machine idle; a tuning read has no busy signal, so it shouldn't. The reset
++ * after load had the state machine busy and DAT0 not (STATUS 0x9d06).
++ *
++ * A failed phase is no news (most of a sweep fails), so it leaves no mark:
++ * the sweep's "tune" mark counts them. A reset leaves one, the sweep's first:
++ * "T<phase>:" and, in hex, RINTSTS as the phase failed in the top half and
++ * STATUS after the wait in the bottom.
 + */
-+#define DWMCI_DATA_SM_BUSY	BIT(10)
-+
-+static void dwmci_tune_recover(struct dwmci_host *host, int phase)
++static bool dwmci_tune_recover(struct dwmci_host *host, int phase, bool mark)
 +{
 +	u32 ints = dwmci_readl(host, DWMCI_RINTSTS);
-+	u32 status = dwmci_readl(host, DWMCI_STATUS);
 +	ulong start = timer_get_us();
 +	int timeout = 10000;
 +	char name[8];
-+
-+	snprintf(name, sizeof(name), "t%d:", phase);
-+	xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', name,
-+			  (ints & 0xffff) << 16 | (status & 0xffff));
++	u32 status;
 +
 +	while ((status = dwmci_readl(host, DWMCI_STATUS)) &
 +	       (DWMCI_DATA_SM_BUSY | DWMCI_BUSY))
 +		if (timer_get_us() - start > 2000)
 +			break;
 +	if (!(status & (DWMCI_DATA_SM_BUSY | DWMCI_BUSY)))
-+		return;
++		return false;
 +
-+	snprintf(name, sizeof(name), "T%d:", phase);
-+	xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', name,
-+			  status & 0xffff);
++	if (mark) {
++		snprintf(name, sizeof(name), "T%d:", phase);
++		xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', name,
++				  (ints & 0xffff) << 16 | (status & 0xffff));
++	}
 +	if (!dwmci_wait_reset(host, DWMCI_RESET_ALL))
 +		xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U',
 +				  "rstfail", dwmci_readl(host, DWMCI_CTRL));
@@ -220,21 +231,63 @@ diff -ruN a/drivers/mmc/dw_mmc.c b/drivers/mmc/dw_mmc.c
 +					 'S' : 'U', "updclk_fail");
 +			break;
 +		}
++
++	return true;
 +}
 +
  static int dwmci_execute_tuning(struct udevice *dev, uint opcode)
  {
  	struct mmc *mmc = mmc_get_mmc_dev(dev);
-@@ -964,6 +1060,8 @@
+ 	struct dwmci_host *host = mmc->priv;
+ 	const int n = host->num_phases;
+ 	ulong start = timer_get_us();
+-	int i, best = -1, best_len = 0, degrees;
++	int i, best = -1, best_len = 0, degrees, failed = 0, resets = 0;
+ 	u32 tmout;
+ 	char info[64];
+ 	u8 good[360];
+@@ -964,6 +1066,10 @@
  	for (i = 0; i < n; ) {
  		host->set_sample_phase(host, DIV_ROUND_UP(i * 360, n));
  		good[i] = !mmc_send_tuning(mmc, opcode);
-+		if (!good[i])
-+			dwmci_tune_recover(host, i);
++		if (!good[i]) {
++			failed++;
++			resets += dwmci_tune_recover(host, i, !resets);
++		}
  		if (good[i] || i == n - 1) {
  			i++;
  		} else {
-@@ -1018,6 +1116,7 @@
+@@ -975,6 +1081,11 @@
+ 
+ 	dwmci_writel(host, DWMCI_TMOUT, tmout);
+ 
++	/* xylem: resets after the first, which has its own mark, in a number */
++	if (resets > 1)
++		xylem_trail_markv(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U',
++				  "resets", resets);
++
+ 	/* The longest run of good phases, wrapping around */
+ 	for (i = 0; i < n; i++) {
+ 		int len = 0;
+@@ -993,7 +1104,7 @@
+ 
+ 	/*
+ 	 * xylem: the window in the boot trail (common/xylem_trail.c), in the
+-	 * SPL too: "tune<first>+<length>", or "tune_none"
++	 * SPL too: "tune<first>+<length>f<phases that failed>", or "tune_none"
+ 	 */
+ 	if (best < 0) {
+ 		dwmci_tune_note("none");
+@@ -1001,7 +1112,7 @@
+ 				 "tune_none");
+ 		return -EIO;
+ 	}
+-	snprintf(info, sizeof(info), "tune%d+%d", best, best_len);
++	snprintf(info, sizeof(info), "tune%d+%df%d", best, best_len, failed);
+ 	xylem_trail_mark(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', info);
+ 
+ 	degrees = DIV_ROUND_UP(((best + best_len / 2) % n) * 360, n);
+@@ -1018,6 +1129,7 @@
  const struct dm_mmc_ops dm_dwmci_ops = {
  	.send_cmd	= dwmci_send_cmd,
  	.set_ios	= dwmci_set_ios,
@@ -242,9 +295,20 @@ diff -ruN a/drivers/mmc/dw_mmc.c b/drivers/mmc/dw_mmc.c
  	.wait_dat0	= dwmci_wait_dat0,
  #if CONFIG_IS_ENABLED(MMC_SUPPORTS_TUNING)
  	.execute_tuning	= dwmci_execute_tuning,
+diff -ruN a/include/dwmmc.h b/include/dwmmc.h
+--- a/include/dwmmc.h	2026-12-08 21:33:22
++++ b/include/dwmmc.h	2026-12-08 21:34:35
+@@ -122,6 +122,7 @@
+ #define DWMCI_FIFO_EMPTY	BIT(2)
+ #define DWMCI_FIFO_FULL		BIT(3)
+ #define DWMCI_BUSY		BIT(9)
++#define DWMCI_DATA_SM_BUSY	BIT(10)
+ #define DWMCI_FIFO_MASK		0x1fff
+ #define DWMCI_FIFO_SHIFT	17
+ 
 diff -ruN a/include/xylem_trail.h b/include/xylem_trail.h
---- a/include/xylem_trail.h	2026-11-24 09:22:52
-+++ b/include/xylem_trail.h	2026-11-24 10:15:36
+--- a/include/xylem_trail.h	2026-12-08 21:33:22
++++ b/include/xylem_trail.h	2026-12-08 21:33:22
 @@ -25,6 +25,7 @@
  void xylem_trail_markv(char phase, const char *name, int val);
  void xylem_trail_markx(char phase, const char *name, u32 val);
