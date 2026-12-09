@@ -3,6 +3,13 @@
 #
 #   make                    the RG DS Plus's image (BOARD=rgdsplus, the default)
 #   make BOARD=name         another board's: a folder under buildroot/board
+#   make DEV=1              a development image, out/xylem-BOARD-dev.img
+#
+# The default is a release: no SSH key in it, and no SSH at boot, checked or
+# the build stops (buildroot/common/post-build.sh). DEV=1 bakes in
+# local/authorized_keys and starts dropbear, so the unit can be reached over
+# the cable. The root is the same otherwise, and both come from one build
+# folder.
 #
 # Each board builds into its own folder in the work volume
 # (/work/output-BOARD), from buildroot/common and buildroot/board/BOARD
@@ -10,9 +17,10 @@
 IMAGE := xylem-builder
 VOLUME := xylem-work
 BOARD := rgdsplus
+DEV :=
 
 OUTPUT := /work/output-$(BOARD)
-CARD := out/xylem-$(BOARD).img
+CARD := out/xylem-$(BOARD)$(if $(DEV),-dev).img
 
 .PHONY: all builder volume board image rebuild toolchain linux-rebuild bootloader shell clean copy-out
 
@@ -30,13 +38,18 @@ board:
 	@[ -f buildroot/board/$(BOARD)/$(BOARD).config ] || \
 		{ echo "no board '$(BOARD)': buildroot/board has $$(ls buildroot/board | tr '\n' ' ')" >&2; exit 1; }
 
-DOCKER_RUN := docker run --rm -t -v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE)
+DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE)
 
 # The card image: the base system, kernel and device tree, with the board's
 # committed bootloader (make bootloader builds it again).
 image: board builder volume
 	$(DOCKER_RUN) sh /src/scripts/build.sh $(BOARD)
 	$(MAKE) copy-out
+	@if [ -n "$(DEV)" ]; then \
+		echo "$(CARD): a development image, with your key in it. Not for anyone else."; \
+	else \
+		echo "$(CARD): a release, with no SSH key and no SSH at boot. For an image you can log in to: make DEV=1"; \
+	fi
 
 # Just the cross-toolchain: the long first build, run on its own so the rest
 # builds fast afterwards.

@@ -1,24 +1,37 @@
 #!/bin/sh
-# Install the developer's SSH public key, if local/authorized_keys exists.
-# local/ is gitignored, so the key never lands in the repository. Without a key
-# nobody can log in over SSH (root has no password and dropbear turns down an
-# empty one), which is what a release wants.
+# What every board's root gets once Buildroot has filled it, on every build.
+#
+# A release, the default, has no way in: no SSH key and no dropbear at boot.
+# Until the card's setup file can bring a key and turn SSH on, that means
+# nobody can log in, which is what an image for someone else wants.
+# `make DEV=1` (XYLEM_DEV) makes a development image: your key from
+# local/authorized_keys and dropbear started by rcS. local/ is gitignored, so
+# the key never lands in the repository. The root is the same otherwise.
+#
+# Both come from one build folder, so each step here undoes the other
+# variant's: Buildroot never takes a file out of the root by itself.
 set -eu
 KEYS=$BR2_EXTERNAL_XYLEM_PATH/../local/authorized_keys
+INITD=$TARGET_DIR/etc/init.d
 
-if [ -f "$KEYS" ]; then
+if [ -n "${XYLEM_DEV:-}" ]; then
+	# Without a key the image boots with no way to log in: root has no
+	# password and dropbear turns down an empty one
+	[ -s "$KEYS" ] || { echo "post-build: DEV=1 needs local/authorized_keys: copy your SSH public key there" >&2; exit 1; }
 	install -d -m 700 "$TARGET_DIR/root/.ssh"
 	install -m 600 "$KEYS" "$TARGET_DIR/root/.ssh/authorized_keys"
+	# dropbear's script back under the name rcS runs, if a release build
+	# here moved it aside
+	[ -f "$INITD/S50dropbear" ] || mv "$INITD/dropbear" "$INITD/S50dropbear"
+else
+	rm -rf "$TARGET_DIR/root/.ssh"
+	# Kept, under a name rcS doesn't run, for whatever turns SSH on later
+	[ ! -f "$INITD/S50dropbear" ] || mv -f "$INITD/S50dropbear" "$INITD/dropbear"
 fi
 
-# dropbear over the cable needs a login; root has none. Allow root login and,
-# for night-one bring-up only, let it in with no password so a shell is
-# reachable even before a key is installed. Tighten this before any release.
-if [ -f "$TARGET_DIR/etc/ssh/sshd_config" ]; then :; fi
-
 # rcS runs only what xylem needs: the USB gadget (S10usbgadget, which also
-# brings up loopback) and dropbear. Packages install these others; each was
-# measured at 10-30 ms of boot, and none earns it here:
+# brings up loopback) and, in a development image, dropbear. Packages install
+# these others; each was measured at 10-30 ms of boot, and none earns it here:
 #   S01seedrng   urandom-scripts: the kernel seeds its own RNG (5.18 and later)
 #   S01syslogd   busybox: dmesg and pstore cover logging
 #   S02klogd     busybox: likewise
@@ -27,8 +40,23 @@ if [ -f "$TARGET_DIR/etc/ssh/sshd_config" ]; then :; fi
 #   S40network   ifupdown-scripts: only loopback, now in S10usbgadget
 #   S50crond     busybox: nothing to schedule
 for script in S01seedrng S01syslogd S02klogd S02sysctl S11modules S40network S50crond; do
-	rm -f "$TARGET_DIR/etc/init.d/$script"
+	rm -f "$INITD/$script"
 done
 
 # Finder leaves .DS_Store files in the overlay folders on a Mac
 find "$TARGET_DIR" -name .DS_Store -delete
+
+# A release is checked, or the build stops: no key anywhere in the root, and
+# nothing that starts SSH at boot
+if [ -z "${XYLEM_DEV:-}" ]; then
+	bad=
+	for f in $(cd "$TARGET_DIR" && find . \( -name 'authorized_keys*' -o -name 'id_*' -path '*/.ssh/*' \)); do
+		echo "post-build: an SSH key in a release's root: ${f#./}" >&2
+		bad=1
+	done
+	if [ -e "$INITD/S50dropbear" ]; then
+		echo "post-build: a release's rcS would start dropbear (etc/init.d/S50dropbear)" >&2
+		bad=1
+	fi
+	[ -z "$bad" ] || { echo "post-build: not a release; stopping (make DEV=1 for a development image)" >&2; exit 1; }
+fi
