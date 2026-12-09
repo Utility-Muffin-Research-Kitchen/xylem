@@ -43,7 +43,9 @@
 ::once:/usr/sbin/xylem-setup boot
 
 ::ctrlaltdel:/sbin/reboot
-# The games partition and the second card unmounted cleanly first, or the
-# read-only remount below leaves them dirty for the next boot to repair
+# PulseAudio stopped, then the games partition and the second card unmounted
+# cleanly, or the read-only remount below leaves them dirty for the next boot
+# to repair
+::shutdown:/etc/init.d/S50pulseaudio stop
 ::shutdown:/etc/init.d/storage stop
 ::shutdown:/bin/umount -a -r
