@@ -36,7 +36,8 @@ fi
 #   S01syslogd   busybox: dmesg and pstore cover logging
 #   S02klogd     busybox: likewise
 #   S02sysctl    busybox: no sysctl.conf settings
-#   S11modules   init scripts: the kernel has no modules
+#   S11modules   init scripts: nothing loads a module at boot; xylem-radio and
+#                xylem-gpu load their own when asked
 #   S40network   ifupdown-scripts: only loopback, now in S10usbgadget
 #   S50crond     busybox: nothing to schedule
 for script in S01seedrng S01syslogd S02klogd S02sysctl S11modules S40network S50crond; do

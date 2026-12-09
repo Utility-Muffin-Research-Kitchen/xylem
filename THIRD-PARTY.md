@@ -30,8 +30,12 @@ that comes in later brings its line in the same commit.
 - **Linux** 7.1.2 (GPL-2.0), https://kernel.org, with the patches in
   `buildroot/common/linux/patches`. The first is **ROCKNIX's** generic DSI
   panel driver (https://rocknix.org; release 20260901, commit `1ebff24`), as
-  plastron carries it; the rest are xylem's, each saying what it changes and
-  why. The kernel's config starts from ROCKNIX's
+  plastron carries it. Three are mainline's, taken back to 7.1.2 with their
+  authors and sign-offs: two fixes to the USB gadget's NCM function (`0024`,
+  `0025`) and Rockchip's IOMMU fix (`0027`, by Simon Xue). The GPU node for
+  Arm's Mali driver (`0023`) follows ROCKNIX's RK3566 patch for it, by Danil
+  Zagoskin. The rest are xylem's, each saying what it changes and why. The
+  kernel's config starts from ROCKNIX's
   (`buildroot/common/linux/linux.config.rocknix`).
 - **U-Boot** v2025.10 (GPL-2.0-or-later), https://u-boot.org, with the
   patches in `buildroot/common/u-boot`. Some follow **plastron's**
