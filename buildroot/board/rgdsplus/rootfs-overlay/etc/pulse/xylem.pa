@@ -1,0 +1,20 @@
+# PulseAudio on the RG DS Plus (S50pulseaudio): the headphones as a named
+# sink, leaf_headphones, the name a frontend picks it by. The card by id: card
+# numbers follow probe order. Volume in software (a control name the card
+# hasn't): the RK817's own reaches 0 dB, past the limit in /etc/xylem/mixer.
+# It starts low; a frontend sets its own level.
+#
+# The speakers (two AW88166 amplifiers) are the DS Plus board's own work
+# (ROCKNIX's driver patches and the amplifiers' firmware), and come with it,
+# as a second sink beside this one.
+.fail
+load-module module-device-restore
+load-module module-stream-restore restore_device=false
+.nofail
+load-module module-alsa-sink device=hw:rk817hp sink_name=leaf_headphones control=LeafSoftwareVolume sink_properties=device.description=Headphones
+set-sink-volume leaf_headphones 0x6000
+set-default-sink leaf_headphones
+.fail
+load-module module-native-protocol-unix socket=/run/pulse/native auth-anonymous=1
+load-module module-always-sink
+load-module module-suspend-on-idle

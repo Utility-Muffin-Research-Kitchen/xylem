@@ -11,8 +11,9 @@ XYLEM_BOARD=rgdsplus
 XYLEM_ROMS_MMC=fe2c0000.mmc
 # The top panel's DRM connector (DSI-1, on dsi0, is the bottom one)
 XYLEM_TOP_CONNECTOR=DSI-2
-# The sound cards: the speakers' amplifiers, and the RK817 for headphones
-XYLEM_PA_CARDS="aw88166 rk817hp"
+# The sound cards S50pulseaudio waits for: the RK817, for headphones. The
+# speakers' amplifiers (aw88166) join it with the board's speaker work.
+XYLEM_PA_CARDS="rk817hp"
 # The boot screen (xylem-splash) a quarter turn: for a portrait panel. Not
 # this board's.
 XYLEM_SPLASH_TURN=
