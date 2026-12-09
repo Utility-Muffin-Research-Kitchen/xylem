@@ -22,8 +22,8 @@ that comes in later brings its line in the same commit.
 
 - **Buildroot** 2026.02.3 (GPL-2.0-or-later), https://buildroot.org: builds
   the system, its compiler and every package in it.
-- **The packages in an image**, today glibc, BusyBox, Dropbear, util-linux
-  and tzdata, each under its own license; `legal-info` has them.
+- **The packages in an image**, from glibc and BusyBox up, each under its
+  own license; `legal-info` has them, with their versions and sources.
 - **libstdc++**, GCC 15.2.0's C++ library (GPL-3.0-or-later with the GCC
   Runtime Library Exception), https://gcc.gnu.org: in every image, for the
   programs built with the toolchain's C++.

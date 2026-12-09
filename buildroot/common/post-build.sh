@@ -44,6 +44,18 @@ for script in S01seedrng S01syslogd S02klogd S02sysctl S11modules S40network S50
 	rm -f "$INITD/$script"
 done
 
+# Mount points for /etc/init.d/storage: the data partition, the games
+# partition and the second card. The root stays read-only, so they can't be
+# made at boot, and empty folders don't survive git.
+install -d -m 755 "$TARGET_DIR/data" "$TARGET_DIR/mnt/sdcard" "$TARGET_DIR/roms"
+
+# fsck.fat where a frontend's card repair looks for it, as on stock firmware;
+# dosfstools installs it in /sbin
+if [ -x "$TARGET_DIR/sbin/fsck.fat" ]; then
+	mkdir -p "$TARGET_DIR/usr/sbin"
+	ln -sf ../../sbin/fsck.fat "$TARGET_DIR/usr/sbin/fsck.fat"
+fi
+
 # Finder leaves .DS_Store files in the overlay folders on a Mac
 find "$TARGET_DIR" -name .DS_Store -delete
 

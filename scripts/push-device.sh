@@ -44,8 +44,9 @@ root_bind() {
 	mountpoint -q "$ROOT" || mount --bind / "$ROOT"
 }
 
-# The boot partition of the card the root is on: by its GPT name, boot; else
-# (a card whose partitions have no names) the first
+# The boot partition of the card the root is on: by its GPT name, xylem-boot
+# (boot on a card from before the base OS); else (a card whose partitions have
+# no names) the first
 boot_part() {
 	sys=$(readlink -f "/sys/dev/block/$(mountpoint -d /)")
 	disk=${sys%/*}
@@ -58,7 +59,7 @@ boot_part() {
 	esac
 	[ -n "$disk" ] || return 1
 	for p in /sys/block/"$disk"/"$disk"*; do
-		if grep -q '^PARTNAME=boot$' "$p/uevent" 2> /dev/null; then
+		if grep -qE '^PARTNAME=(xylem-boot|boot)$' "$p/uevent" 2> /dev/null; then
 			echo "/dev/${p##*/}"
 			return 0
 		fi
