@@ -1,0 +1,240 @@
+#!/bin/sh
+# Wi-Fi and Bluetooth, the same on every board (the contract with a frontend
+# is umrk-workspace plans/xylem/ds-plus-and-radios.md). A frontend runs this
+# and loads no modules and starts no daemons itself. From Green Genes.
+#
+#   xylem-radio wifi on|off|status
+#   xylem-radio bluetooth on|off|status
+#   xylem-radio suspend | resume     before and after "mem"
+#   xylem-radio boot                 init, after storage: what was on last
+#   xylem-radio shutdown             init, before the data partition goes
+#
+# status prints on, off or none (no such radio). on and off remember the
+# choice in /data/xylem/radio and exit non-zero when they fail. A first boot
+# has Wi-Fi on and Bluetooth off.
+#
+# The chip is one Realtek for both: Wi-Fi on SDIO (its id picks the driver),
+# Bluetooth on a UART (the device tree's bluetooth node, hci_uart's H5). All
+# the drivers are modules, loaded here, so nothing of this costs boot time.
+#
+# Wi-Fi's networks are in /data/xylem/wpa_supplicant.conf, which wpa_supplicant
+# writes itself (update_config). DHCP is xylem-wifi-event's, by wpa_cli -a.
+# BlueZ keeps its state in /data/xylem/bluetooth (/var/lib/bluetooth is a link
+# to it). Messages go to the kernel log.
+
+IF=wlan0
+DATA=/data/xylem
+mountpoint -q /data || DATA=/run/xylem-data
+STATE=$DATA/radio
+WPA_CONF=$DATA/wpa_supplicant.conf
+WPA_PID=/run/wpa_supplicant.$IF.pid
+CLI_PID=/run/wpa_cli.$IF.pid
+DHCP_PID=/run/udhcpc.$IF.pid
+RUN=/run/xylem-radio
+EVENT=/usr/libexec/xylem-wifi-event
+BLUETOOTHD=/usr/libexec/bluetooth/bluetoothd
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# PulseAudio's client config and cookie go by HOME; init's children have /
+export HOME=/run/xylem-radio
+
+log() { echo "xylem-radio: $*" > /dev/kmsg; }
+alive() { [ -s "$1" ] && kill -0 "$(cat "$1")" 2> /dev/null; }
+remember() { mkdir -p "$STATE" && echo "$2" > "$STATE/$1" && sync "$STATE/$1" 2> /dev/null; return 0; }
+remembered() { cat "$STATE/$1" 2> /dev/null || echo "$2"; }
+
+# Waits for a test, in tenths of a second: wait_for 30 [ -e /x ]
+wait_for() {
+	n=$1
+	shift
+	while ! "$@"; do
+		[ "$n" -gt 0 ] || return 1
+		n=$((n - 1))
+		usleep 100000
+	done
+}
+
+# A process by pidfile, gone within 2 s
+end() {
+	[ -s "$1" ] || return 0
+	p=$(cat "$1")
+	kill "$p" 2> /dev/null
+	n=20
+	while kill -0 "$p" 2> /dev/null && [ "$n" -gt 0 ]; do
+		n=$((n - 1))
+		usleep 100000
+	done
+	kill -9 "$p" 2> /dev/null
+	rm -f "$1"
+}
+
+# The Wi-Fi chip's driver, by its SDIO id
+wifi_module() {
+	for d in /sys/bus/sdio/devices/*; do
+		[ -r "$d/device" ] || continue
+		case "$(cat "$d/vendor"):$(cat "$d/device")" in
+		0x024c:0xc821) echo rtw88_8821cs; return ;;
+		0x024c:0xd723) echo rtw88_8723ds; return ;;
+		esac
+	done
+	return 1
+}
+
+wifi_status() {
+	wifi_module > /dev/null || { echo none; return; }
+	if [ -e "/sys/class/net/$IF" ] && alive "$WPA_PID"; then echo on; else echo off; fi
+}
+
+wifi_up() {
+	mod=$(wifi_module) || { log "no Wi-Fi chip"; return 1; }
+	# Without deep power save: these SDIO chips can stop answering in it
+	# (ROCKNIX's RK3566 setting)
+	modprobe -q rtw88_core disable_lps_deep=y
+	modprobe "$mod" || { log "modprobe $mod failed"; return 1; }
+	wait_for 50 [ -e "/sys/class/net/$IF" ] || { log "no $IF from $mod"; return 1; }
+	mkdir -p "$DATA"
+	if [ ! -s "$WPA_CONF" ]; then
+		(umask 077; printf 'ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n' > "$WPA_CONF")
+	fi
+	ip link set "$IF" up
+	if ! alive "$WPA_PID"; then
+		# umask: it saves its config by rename, and the keys stay ours
+		(umask 077; exec wpa_supplicant -B -D nl80211 -i "$IF" -c "$WPA_CONF" -P "$WPA_PID" > /dev/null 2>&1 9>&-) ||
+			{ log "wpa_supplicant didn't start"; return 1; }
+	fi
+	wait_for 30 [ -S "/run/wpa_supplicant/$IF" ] || { log "no wpa_supplicant socket"; return 1; }
+	alive "$CLI_PID" || wpa_cli -i "$IF" -a "$EVENT" -B -P "$CLI_PID" > /dev/null 2>&1 9>&-
+	return 0
+}
+
+wifi_down() {
+	end "$CLI_PID"
+	end "$DHCP_PID"
+	end "$WPA_PID"
+	if [ -e "/sys/class/net/$IF" ]; then
+		ip addr flush dev "$IF" 2> /dev/null
+		ip link set "$IF" down 2> /dev/null
+	fi
+	# Out altogether: the MMC core then powers the chip off
+	for m in rtw88_8821cs rtw88_8821c rtw88_8723ds rtw88_8723d rtw88_8723x rtw88_sdio rtw88_core; do
+		grep -q "^$m " /proc/modules && rmmod "$m" 2> /dev/null
+	done
+	return 0
+}
+
+# The HCI device is there, from the device tree's bluetooth node on a UART
+bt_node() { [ -n "$(ls -d /proc/device-tree/serial@*/bluetooth 2> /dev/null)" ]; }
+bt_hci() { [ -e /sys/class/bluetooth/hci0 ]; }
+bt_powered() { bt_hci && bluetoothctl show 2> /dev/null | grep -q 'Powered: yes'; }
+bt_bus() { dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.NameHasOwner string:org.bluez 2> /dev/null | grep -q 'boolean true'; }
+
+bt_status() {
+	bt_node && [ -x "$BLUETOOTHD" ] || { echo none; return; }
+	if pidof bluetoothd > /dev/null && bt_powered; then echo on; else echo off; fi
+}
+
+pulse_bluetooth() {
+	for m in module-bluetooth-policy module-bluetooth-discover; do
+		have=$(pactl list short modules 2> /dev/null | awk -v m="$m" '$2 == m { print $1 }')
+		case "$1:$have" in
+		on:) pactl load-module "$m" > /dev/null 2>&1 || log "PulseAudio didn't load $m" ;;
+		off:?*) pactl unload-module "$have" > /dev/null 2>&1 ;;
+		esac
+	done
+}
+
+bt_up() {
+	bt_node || { log "no Bluetooth chip in the device tree"; return 1; }
+	# The UART first: its port makes the serdev device hci_uart binds to
+	for m in 8250_dw hci_uart uhid hidp hid-generic hid-playstation hid-nintendo hid-microsoft; do
+		modprobe -q "$m" || log "modprobe $m failed"
+	done
+	wait_for 100 bt_hci || { log "no hci0"; return 1; }
+	# /var/lib/dbus is a link into /tmp, for the machine id
+	mkdir -p "$DATA/bluetooth" /run/dbus /tmp/dbus
+	chmod 700 "$DATA/bluetooth"
+	if [ ! -S /run/dbus/system_bus_socket ] || ! pidof dbus-daemon > /dev/null; then
+		rm -f /run/dbus/pid /run/dbus/system_bus_socket /run/messagebus.pid
+		dbus-uuidgen --ensure
+		dbus-daemon --system --fork 9>&- || { log "dbus-daemon didn't start"; return 1; }
+	fi
+	if ! pidof bluetoothd > /dev/null; then
+		# The name others see, and Leaf's page shows: the device's own
+		awk -v name="$(tr -d '\000' < /proc/device-tree/model | sed 's/ (.*//')" \
+			'{ print } /^\[General\]/ { print "Name = " name }' /etc/bluetooth/main.conf > "$RUN/main.conf"
+		setsid "$BLUETOOTHD" -n -f "$RUN/main.conf" < /dev/null > /dev/null 2>&1 9>&- &
+	fi
+	wait_for 50 bt_bus || { log "bluetoothd isn't on the bus"; return 1; }
+	# The controller can come a moment after bluetoothd
+	wait_for 50 sh -c 'bluetoothctl show 2> /dev/null | grep -q "^Controller"' || { log "bluetoothd has no controller"; return 1; }
+	bt_powered || bluetoothctl power on > /dev/null 2>&1
+	wait_for 50 bt_powered || { log "the controller didn't power on"; return 1; }
+	[ -S /run/pulse/native ] && pulse_bluetooth on
+	return 0
+}
+
+bt_down() {
+	[ -S /run/pulse/native ] && pulse_bluetooth off
+	pidof bluetoothd > /dev/null && timeout 3 bluetoothctl power off > /dev/null 2>&1
+	p=$(pidof bluetoothd) && kill $p
+	wait_for 20 sh -c '! pidof bluetoothd > /dev/null' || kill -9 $(pidof bluetoothd) 2> /dev/null
+	# Unbound, its enable line goes low: the chip's Bluetooth half is off
+	grep -q '^hci_uart ' /proc/modules && rmmod hci_uart 2> /dev/null
+	return 0
+}
+
+# Wi-Fi goes out for the suspend and comes back after, on every board. The RG
+# DS Plus's RTL8821CS loses its state in deep suspend about half the time with
+# the driver in, and never with it out (Green Genes' hardware pass). The
+# MLP1's RTL8723DS can hang the resume with it in (2026-12-07): its SDIO
+# function's resume waits for the card's host forever, which froze the unit
+# on a power-key wake, in deep and in s2idle alike.
+suspend() {
+	rm -f "$RUN/resume-wifi"
+	if [ "$(wifi_status)" = on ]; then
+		: > "$RUN/resume-wifi"
+		wifi_down
+	fi
+	return 0
+}
+
+resume() {
+	if [ -e "$RUN/resume-wifi" ]; then
+		rm -f "$RUN/resume-wifi"
+		wifi_up || log "Wi-Fi didn't come back after suspend"
+	fi
+	return 0
+}
+
+boot() {
+	[ "$(remembered wifi on)" = on ] && wifi_module > /dev/null && wifi_up
+	[ "$(remembered bluetooth off)" = on ] && bt_up
+	return 0
+}
+
+mkdir -p "$RUN"
+case "$1 $2" in
+"wifi status") wifi_status; exit 0 ;;
+"bluetooth status") bt_status; exit 0 ;;
+# Once the boot is through (S99bootdone writes /run/xylem/bootdone as it
+# clears the boot flag: at the end of rcS, or once a frontend that took the
+# boot over is up), 10 s at most: both radios at once cost Leaf's start 0.3 s
+# (Green Genes, 2026-11-30, the RG DS Plus)
+"boot ") wait_for 100 [ -e /run/xylem/bootdone ] ;;
+esac
+# One change at a time
+exec 9> "$RUN/lock"
+flock 9
+case "$1 $2" in
+"wifi on") wifi_up && remember wifi on ;;
+"wifi off") wifi_down && remember wifi off ;;
+"bluetooth on") bt_up && remember bluetooth on ;;
+"bluetooth off") bt_down && remember bluetooth off ;;
+"suspend ") suspend ;;
+"resume ") resume ;;
+"boot ") boot ;;
+"shutdown ") bt_down; wifi_down ;;
+*)
+	echo "usage: $0 wifi|bluetooth on|off|status, suspend, resume, boot, shutdown" >&2
+	exit 2
+	;;
+esac

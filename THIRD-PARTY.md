@@ -65,6 +65,8 @@ that comes in later brings its line in the same commit.
 - **Arm's Vulkan WSI layer** (MIT), freedesktop's `mesa/vulkan-wsi-layer` at
   `56e7a91`, with three patches of Green Genes'
   (`buildroot/package/vulkan-wsi-layer-xylem`).
+- **Realtek's Wi-Fi and Bluetooth firmware** from linux-firmware (rtw88's,
+  and the rtl_bt files), under the terms linux-firmware carries them with.
 - **Rockchip's rkbin**, https://github.com/rockchip-linux/rkbin, at commit
   `3e288fe814e059dd06833495f845cab04ac20a5c`, under the license that
   repository carries: closed binaries, fetched at build time and checked by

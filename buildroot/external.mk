@@ -36,3 +36,11 @@ SDL2_CONF_OPTS += --enable-video-vulkan
 ifeq ($(BR2_PACKAGE_DBUS),y)
 SDL2_CONF_OPTS += --disable-dbus
 endif
+
+# BlueZ's state folder in the root is a link to the data partition
+# (common/post-build.sh), which its install takes for a folder: gone before a
+# rebuild installs again, put back by the post-build
+define XYLEM_BLUEZ_STATE_LINK
+	if [ -L $(TARGET_DIR)/var/lib/bluetooth ]; then rm -f $(TARGET_DIR)/var/lib/bluetooth; fi
+endef
+BLUEZ5_UTILS_PRE_INSTALL_TARGET_HOOKS += XYLEM_BLUEZ_STATE_LINK

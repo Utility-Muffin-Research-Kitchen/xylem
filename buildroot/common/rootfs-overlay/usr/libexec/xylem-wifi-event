@@ -1,0 +1,40 @@
+#!/bin/sh
+# wpa_cli's action script (xylem-radio): DHCP when the link is up, gone when it
+# isn't, and the clock from the network once there is an address (the RTC has
+# nothing to keep it right over a flat battery, and HTTPS needs it).
+IF=$1
+PID=/run/udhcpc.$IF.pid
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+dhcp_stop() {
+	[ -s "$PID" ] && kill "$(cat "$PID")" 2> /dev/null
+	rm -f "$PID"
+}
+
+case "$2" in
+CONNECTED)
+	if [ -s "$PID" ] && kill -0 "$(cat "$PID")" 2> /dev/null; then
+		# Roamed or reconnected: ask again
+		kill -USR1 "$(cat "$PID")"
+	else
+		udhcpc -b -R -t 8 -T 2 -A 10 -i "$IF" -p "$PID" \
+			-x hostname:"$(hostname)" < /dev/null > /dev/null 2>&1 &
+	fi
+	if [ ! -e /run/xylem-radio/clock-set ]; then
+		(
+			n=0
+			while [ "$n" -lt 30 ] && ! ip -4 addr show dev "$IF" | grep -q 'inet '; do
+				n=$((n + 1))
+				sleep 1
+			done
+			timeout 30 ntpd -n -q -p pool.ntp.org > /dev/null 2>&1 &&
+				: > /run/xylem-radio/clock-set && hwclock -w -u 2> /dev/null
+		) < /dev/null > /dev/null 2>&1 &
+	fi
+	;;
+DISCONNECTED)
+	dhcp_stop
+	ip addr flush dev "$IF" 2> /dev/null
+	;;
+esac
+exit 0

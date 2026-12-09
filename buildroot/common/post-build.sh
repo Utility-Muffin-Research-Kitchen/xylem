@@ -60,6 +60,16 @@ done
 # made at boot, and empty folders don't survive git.
 install -d -m 755 "$TARGET_DIR/data" "$TARGET_DIR/mnt/sdcard" "$TARGET_DIR/roms"
 
+# The radios (xylem-radio): nothing of Bluetooth starts at boot by itself,
+# and BlueZ's state (its pairings) lives on the data partition
+if [ -x "$TARGET_DIR/usr/sbin/xylem-radio" ]; then
+	rm -f "$TARGET_DIR/etc/init.d/S30dbus-daemon" "$TARGET_DIR/etc/init.d/S30dbus" \
+		"$TARGET_DIR/etc/init.d/S40bluetoothd"
+	mkdir -p "$TARGET_DIR/var/lib"
+	[ -L "$TARGET_DIR/var/lib/bluetooth" ] || rm -rf "$TARGET_DIR/var/lib/bluetooth"
+	ln -sfn /data/xylem/bluetooth "$TARGET_DIR/var/lib/bluetooth"
+fi
+
 # fsck.fat where a frontend's card repair looks for it, as on stock firmware;
 # dosfstools installs it in /sbin
 if [ -x "$TARGET_DIR/sbin/fsck.fat" ]; then
