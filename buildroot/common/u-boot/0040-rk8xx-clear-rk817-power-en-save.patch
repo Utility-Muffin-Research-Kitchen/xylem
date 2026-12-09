@@ -1,0 +1,63 @@
+From: xylem
+Subject: [PATCH] power: rk8xx: clear the RK817's POWER_EN save registers
+
+Mainline's RK8xx driver copies POWER_EN0 to POWER_EN3 into the RK817's
+POWER_EN_SAVE0 (0x99) and POWER_EN_SAVE1 (0xa4) every time it probes, with
+no way to turn it off. Rockchip's vendor kernel (drivers/mfd/rk808.c,
+rk817_reboot_notifier_handler) writes those values back into POWER_EN at
+every power-off and restart whenever SAVE0 isn't 0. Vendor firmware built
+from Rockchip's reference trees sets not-save-power-en, so its own U-Boot
+never writes them, and nothing in it clears them. The PMIC keeps them as
+long as the battery is connected.
+
+So after a mainline U-Boot has run, the vendor OS on the eMMC switches the
+rails to that U-Boot's pattern at every power-off and restart: AURKNIX on
+the MLP1 left LoongOS rebooting instead of powering off
+(AveyondFly/distribution_rocknix#6, fixed by writing 0 to both), and
+GammaOS warns that an RG DS that ran ROCKNIX may not restart or power on
+until the battery is replugged. A Green Genes MLP1 card left 0x7f and
+0x07 there (2026-12-02); LoongOS's power-off still held with those, but one
+restart on stock left 0x7f and 0x00, and with those its power-off came back
+on by itself about 13 s later.
+
+Write 0 to both instead: what the vendor U-Boot leaves and what a battery
+replug gives. That also clears what another mainline card left behind.
+Nothing mainline reads them.
+---
+--- a/drivers/power/pmic/rk8xx.c
++++ b/drivers/power/pmic/rk8xx.c
+@@ -249,8 +249,6 @@
+ 	int ret = 0, i, show_variant;
+ 	u8 msb, lsb, id_msb, id_lsb;
+ 	u8 on_source = 0, off_source = 0;
+-	u8 power_en0, power_en1, power_en2, power_en3;
+-	u8 value;
+ 
+ 	/* read Chip variant */
+ 	if (device_is_compatible(dev, "rockchip,rk817") ||
+@@ -291,15 +289,16 @@
+ 		off_source = RK817_OFF_SOURCE;
+ 		init_data = rk817_init_reg;
+ 		init_data_num = ARRAY_SIZE(rk817_init_reg);
+-		power_en0 = pmic_reg_read(dev, RK817_POWER_EN0);
+-		power_en1 = pmic_reg_read(dev, RK817_POWER_EN1);
+-		power_en2 = pmic_reg_read(dev, RK817_POWER_EN2);
+-		power_en3 = pmic_reg_read(dev, RK817_POWER_EN3);
+-
+-		value = (power_en0 & 0x0f) | ((power_en1 & 0x0f) << 4);
+-		pmic_reg_write(dev, RK817_POWER_EN_SAVE0, value);
+-		value = (power_en2 & 0x0f) | ((power_en3 & 0x0f) << 4);
+-		pmic_reg_write(dev, RK817_POWER_EN_SAVE1, value);
++		/*
++		 * Clear the two save registers instead of filling them. A vendor
++		 * kernel writes them back into POWER_EN at every power-off and
++		 * restart when they aren't 0, and the PMIC keeps them while the
++		 * battery is connected, so a value left here breaks the vendor
++		 * OS on the eMMC after this card. 0 is what that OS's own U-Boot
++		 * leaves (not-save-power-en) and what a battery replug gives.
++		 */
++		pmic_reg_write(dev, RK817_POWER_EN_SAVE0, 0);
++		pmic_reg_write(dev, RK817_POWER_EN_SAVE1, 0);
+ 		break;
+ 	case RK806_ID: {
+ 		u32 rst_fun = 2;

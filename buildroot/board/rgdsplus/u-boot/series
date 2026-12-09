@@ -36,3 +36,4 @@
 0033-mmc-step-down-the-bus-mode-after-a-failed-read.patch
 0034-mmc-recover-the-controller-and-reset-once.patch
 0035-mmc-dw-mmc-card-read-threshold.patch
+0040-rk8xx-clear-rk817-power-en-save.patch
