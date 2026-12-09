@@ -18,6 +18,10 @@ IMAGE := xylem-builder
 VOLUME := xylem-work
 BOARD := rgdsplus
 DEV :=
+# What /etc/os-release says: the image's version, and the commit it was built
+# from ("-dirty" with changes that aren't committed)
+VERSION := dev
+COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell test -z "$$(git status --porcelain 2>/dev/null)" || echo -dirty)
 
 OUTPUT := /work/output-$(BOARD)
 CARD := out/xylem-$(BOARD)$(if $(DEV),-dev).img
@@ -38,7 +42,8 @@ board:
 	@[ -f buildroot/board/$(BOARD)/$(BOARD).config ] || \
 		{ echo "no board '$(BOARD)': buildroot/board has $$(ls buildroot/board | tr '\n' ' ')" >&2; exit 1; }
 
-DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE)
+DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION) -e XYLEM_COMMIT=$(COMMIT) \
+	-v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE)
 
 # The card image: the base system, kernel and device tree, with the board's
 # committed bootloader (make bootloader builds it again).

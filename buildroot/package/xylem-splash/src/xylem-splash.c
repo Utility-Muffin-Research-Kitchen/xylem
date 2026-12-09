@@ -25,6 +25,12 @@
  * split uses U-Boot's start_kernel stamp from /proc/device-tree/bootstage,
  * read by the background half once init has mounted /proc.
  * The result also goes to the kernel log, as "xylem-splash: ...".
+ *
+ * A board whose /etc/xylem/board says XYLEM_SPLASH_TURN=1 and whose panel is
+ * portrait (the MLP1's 720x960) gets the picture a quarter turn, so it reads
+ * the right way up as the unit is held. Every other board, the RG DS line
+ * among them, is drawn as before. (From Green Genes, 2026-12-05, where the
+ * MLP1 first ran this.)
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -142,7 +148,8 @@ static const struct {
 };
 
 static uint32_t *image;
-static int width, height;
+static int width, height;	/* the picture as seen: landscape when turned */
+static int turned;		/* XYLEM_SPLASH_TURN: the panel is portrait */
 
 /* Where fill() draws, and which rows and columns it has drawn on */
 #define MAX_ROWS 4096
@@ -235,6 +242,26 @@ static void render(const struct times *t, int clear)
 }
 
 /*
+ * XYLEM_SPLASH_TURN: the picture's columns LEFT..RIGHT and rows TOP..BOTTOM
+ * into the portrait panel, a row at a time from ordinary memory. The panel's
+ * row r is the picture's column width-1-r, read top to bottom, so the
+ * picture's top edge runs along the panel's left.
+ */
+static void copy_turned(uint8_t *fb, int stride, int left, int right, int top, int bottom)
+{
+	static uint32_t *seg;
+
+	if (!seg && !(seg = malloc((size_t)height * 4)))
+		return;
+	for (int col = left; col <= right; col++) {
+		for (int row = top; row <= bottom; row++)
+			seg[row - top] = image[(size_t)row * width + col];
+		memcpy(fb + (size_t)(width - 1 - col) * stride + (size_t)top * 4, seg,
+		       (size_t)(bottom - top + 1) * 4);
+	}
+}
+
+/*
  * Updates: drawn into ordinary memory and copied to the framebuffer in one
  * go, so the readout doesn't flicker as it changes.
  */
@@ -245,6 +272,10 @@ static void show(const struct times *t, uint8_t *fb, int stride)
 	canvas = image;
 	canvas_stride = width;
 	render(t, 1);
+	if (turned) {
+		copy_turned(fb, stride, 0, width - 1, 0, height - 1);
+		return;
+	}
 	for (int row = 0; row < height; row++)
 		memcpy(fb + (size_t)row * stride, image + (size_t)row * width, (size_t)width * 4);
 }
@@ -268,6 +299,19 @@ static void show_first(const struct times *t, uint8_t *fb, int stride)
 	canvas = image;
 	canvas_stride = width;
 	render(t, 0);
+	if (turned) {
+		int top = -1, bottom = -1;
+
+		for (int row = 0; row < height && row < MAX_ROWS; row++)
+			if (row_drawn[row]) {
+				if (top < 0)
+					top = row;
+				bottom = row;
+			}
+		if (top >= 0 && drawn_right >= drawn_left)
+			copy_turned(fb, stride, drawn_left, drawn_right, top, bottom);
+		return;
+	}
 	for (int row = 0; row < height && row < MAX_ROWS; row++)
 		if (row_drawn[row] && drawn_right >= drawn_left)
 			memcpy(fb + (size_t)row * stride + (size_t)drawn_left * 4,
@@ -328,6 +372,22 @@ static int done(int status)
 	return status;
 }
 
+/* XYLEM_SPLASH_TURN=1 in the board file (/etc/xylem/board) */
+static int board_turns(void)
+{
+	char line[128];
+	FILE *f = fopen("/etc/xylem/board", "r");
+	int yes = 0;
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+		if (strcmp(line, "XYLEM_SPLASH_TURN=1\n") == 0)
+			yes = 1;
+	fclose(f);
+	return yes;
+}
+
 int main(int argc, char **argv)
 {
 	struct times t = { .uboot = -1, .init = counter_s(), .picture = -1, .ssh = -1 };
@@ -346,8 +406,9 @@ int main(int argc, char **argv)
 	if (fd < 0 || ioctl(fd, FBIOGET_VSCREENINFO, &var) || ioctl(fd, FBIOGET_FSCREENINFO, &fix) ||
 	    var.bits_per_pixel != 32)
 		return done(1);
-	width = var.xres;
-	height = var.yres;
+	turned = var.xres < var.yres && board_turns();
+	width = turned ? var.yres : var.xres;
+	height = turned ? var.xres : var.yres;
 	fb = mmap(NULL, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (fb == MAP_FAILED)
 		return done(1);

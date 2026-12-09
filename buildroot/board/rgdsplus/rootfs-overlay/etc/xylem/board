@@ -1,0 +1,23 @@
+# The Anbernic RG DS Plus, as the OS's scripts and a frontend need to know it.
+# One file like this per board (buildroot/board/BOARD), read with `.`; common
+# scripts take what differs between boards from here and never test a board's
+# name.
+
+# The board's name: its folder under buildroot/board, and the name a frontend's
+# files for this board go under
+XYLEM_BOARD=rgdsplus
+# The second card slot (sdmmc1), by its controller: mainline's mmcblk numbers
+# aren't the board's
+XYLEM_ROMS_MMC=fe2c0000.mmc
+# The top panel's DRM connector (DSI-1, on dsi0, is the bottom one)
+XYLEM_TOP_CONNECTOR=DSI-2
+# The sound cards: the speakers' amplifiers, and the RK817 for headphones
+XYLEM_PA_CARDS="aw88166 rk817hp"
+# The boot screen (xylem-splash) a quarter turn: for a portrait panel. Not
+# this board's.
+XYLEM_SPLASH_TURN=
+# The cable network's number: the unit at 10.60.0.1, the computer 10.60.0.2
+XYLEM_CABLE=60
+# The port a cable to a computer goes in, as the OS's screens name it. The one
+# marked OTG is host-only.
+XYLEM_USB_PORT="port marked DC/USB"

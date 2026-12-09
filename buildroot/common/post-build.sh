@@ -46,6 +46,33 @@ done
 # Finder leaves .DS_Store files in the overlay folders on a Mac
 find "$TARGET_DIR" -name .DS_Store -delete
 
+# The board file, which the board's overlay brings: what common scripts and a
+# frontend read instead of testing a board's name. It has to be there, and to
+# name the board this build is for.
+board=$(sed -n 's/^BR2_XYLEM_BOARD="\(.*\)"$/\1/p' "$BR2_CONFIG")
+grep -qx "XYLEM_BOARD=$board" "$TARGET_DIR/etc/xylem/board" 2> /dev/null || {
+	echo "post-build: board/$board's overlay needs etc/xylem/board saying XYLEM_BOARD=$board" >&2
+	exit 1
+}
+
+# What this image is, in place of Buildroot's own os-release: xylem, its
+# version (make VERSION=), the commit it was built from and the board. A
+# frontend adds its own name when one is layered on.
+version=${XYLEM_VERSION:-dev}
+commit=${XYLEM_COMMIT:-unknown}
+rm -f "$TARGET_DIR/etc/os-release"
+cat > "$TARGET_DIR/usr/lib/os-release" <<EOT
+NAME="xylem"
+ID=xylem
+ID_LIKE=buildroot
+VERSION="$version ($commit)"
+VERSION_ID=$version
+BUILD_ID=$commit
+PRETTY_NAME="xylem $version"
+VARIANT_ID=$board
+EOT
+ln -s ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
+
 # A release is checked, or the build stops: no key anywhere in the root, and
 # nothing that starts SSH at boot
 if [ -z "${XYLEM_DEV:-}" ]; then
