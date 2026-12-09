@@ -1,2 +1,6 @@
 CONFIG_UDHCPD=y
 CONFIG_DHCPD_LEASES_FILE="/tmp/udhcpd.leases"
+# The clock from the network once Wi-Fi is up (xylem-wifi-event), and a time
+# limit for what the radios wait on (xylem-radio, xylem-wifi-event)
+CONFIG_NTPD=y
+CONFIG_TIMEOUT=y

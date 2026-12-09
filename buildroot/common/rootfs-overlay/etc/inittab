@@ -33,6 +33,9 @@
 # there is no seed and no fallback: the pool waits for the kernel's own
 # entropy, as on a card's first boot.
 ::once:/bin/sh -c "mountpoint -q /data && mkdir -p /data/xylem && /usr/sbin/seedrng -d /data/xylem/seedrng > /dev/null 2>&1"
+# Wi-Fi and Bluetooth as they were last, in the background, once the boot is
+# through (xylem-radio)
+::once:/usr/sbin/xylem-radio boot
 # USB storage mode: on a boot S55usbstorage chose for it, the cards go to a
 # computer over the cable until a button or the cable pulled restarts; on
 # any other boot this ends at once
@@ -43,9 +46,10 @@
 ::once:/usr/sbin/xylem-setup boot
 
 ::ctrlaltdel:/sbin/reboot
-# PulseAudio stopped, then the games partition and the second card unmounted
-# cleanly, or the read-only remount below leaves them dirty for the next boot
-# to repair
+# The radios' daemons and PulseAudio stopped, then the games partition and
+# the second card unmounted cleanly, or the read-only remount below leaves
+# them dirty for the next boot to repair
+::shutdown:/usr/sbin/xylem-radio shutdown
 ::shutdown:/etc/init.d/S50pulseaudio stop
 ::shutdown:/etc/init.d/storage stop
 ::shutdown:/bin/umount -a -r

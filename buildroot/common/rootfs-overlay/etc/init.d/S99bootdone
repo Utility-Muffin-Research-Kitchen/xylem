@@ -14,12 +14,16 @@
 #   S99bootdone start   at the end of rcS
 #   S99bootdone clear   clear the flag now (a frontend's call)
 #
+# Either way, /run/xylem/bootdone then says the boot is through, for what
+# waits for it (xylem-radio boot).
+#
 # Only with a device tree that reserves the word: with an older one, that RAM
 # could be the kernel's.
 HOOK=/etc/xylem/takes-boot
 
 clear_flag() {
-	[ -d /proc/device-tree/reserved-memory/bootflag@30040000 ] && devmem 0x30040000 32 0
+	[ ! -d /proc/device-tree/reserved-memory/bootflag@30040000 ] || devmem 0x30040000 32 0
+	mkdir -p /run/xylem && : > /run/xylem/bootdone
 }
 
 case "$1" in
