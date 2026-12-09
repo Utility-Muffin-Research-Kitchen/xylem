@@ -9,4 +9,5 @@ config BR2_PACKAGE_XYLEM_TOOLS
 	  compositor runs), xylem-key (the keys, for shell scripts),
 	  xylem-gpu (the GPU's kernel driver), xylem-weston (Weston on the
 	  panel) and xylem-kmsgrab, also /usr/bin/kmsgrab (what the panel
-	  shows, as stock LoongOS's kmsgrab gives it).
+	  shows, as stock LoongOS's kmsgrab gives it), and xylem-poweron,
+	  the init that keeps a unit a charger switched on off.

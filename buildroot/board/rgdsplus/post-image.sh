@@ -12,6 +12,14 @@ if [ ! -f "$BOOTLOADER/idbloader.img" ] || [ ! -f "$BOOTLOADER/u-boot.itb" ]; th
 fi
 cp "$BOOTLOADER/idbloader.img" "$BOOTLOADER/u-boot.itb" "$BINARIES_DIR/"
 
+# The program boot.cmd starts as init has to be in the root: a missing one
+# panics the kernel at every boot
+init=$(sed -n '/^setenv bootargs/s/.*[" ]init=\([^ "]*\).*/\1/p' "$BOARD_DIR/boot.cmd" | sort -u)
+[ -n "$init" ] && [ -x "$TARGET_DIR$init" ] || {
+	echo "post-image: boot.cmd starts init=${init:-?}, which the root hasn't" >&2
+	exit 1
+}
+
 # The kernel goes on the card LZ4-compressed, still named /Image: booti
 # recognizes LZ4 by its first bytes and unpacks it itself. 7.1 MB read in about
 # 104 ms and unpacked in about 60 ms (common/u-boot/0008), against about 204 ms to

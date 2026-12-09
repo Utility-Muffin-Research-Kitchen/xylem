@@ -59,16 +59,18 @@ if test ${run_main} = 1 && load ${devtype} ${devnum}:${distro_bootpart} ${kernel
 setenv kload ${load_ms}
 xmark x:kernel_loaded
 # panic=1: a kernel panic reboots after a second; ramoops keeps its log for
-# the next boot (/sys/fs/pstore). init=: the boot screen runs as init, then
-# becomes busybox's init (package/xylem-splash). driver_async_probe=*: every
+# the next boot (/sys/fs/pstore). init=: xylem-poweron reads the PMIC's
+# power-on source and keeps a unit a charger switched on off; otherwise the
+# boot screen runs as init in its place, then becomes busybox's init
+# (package/xylem-tools, package/xylem-splash). driver_async_probe=*: every
 # driver that allows it probes in the background, on all four cores, instead
 # of one after the other on one ahead of the root mount (the PMIC's 55 ms on
 # I2C held the SD card's driver back, the sound card took 9 ms): init 46 ms
 # sooner. It started with the Goodix touch controller alone, whose reset
-# sequence sleeps about 90 ms. ro: root mounts read-only, and init remounts it
-# read-write after rcS (etc/inittab): a read-write mount writes the superblock
-# and waits for the card first.
-setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait ro rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-splash driver_async_probe=* xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.t5=${t5} xylem.last=${lastboot}"
+# sequence sleeps about 90 ms. ro: root mounts read-only, and stays so
+# (etc/inittab): a read-write mount writes the superblock and waits for the
+# card first.
+setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait ro rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-poweron driver_async_probe=* xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.t5=${t5} xylem.last=${lastboot}"
 setenv dloaded 0
 if test ${run_main} = 1 && load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb}; then setenv dloaded 1; fi
 xmark x:dtb_loaded
