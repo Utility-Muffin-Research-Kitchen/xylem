@@ -9,7 +9,7 @@ XYLEM_TOOLS_SITE = $(BR2_EXTERNAL_XYLEM_PATH)/package/xylem-tools/src
 XYLEM_TOOLS_SITE_METHOD = local
 XYLEM_TOOLS_LICENSE = GPL-3.0+
 
-XYLEM_TOOLS_PROGRAMS = xylem-mark xylem-frame
+XYLEM_TOOLS_PROGRAMS = xylem-mark xylem-frame xylem-screen xylem-key
 
 define XYLEM_TOOLS_BUILD_CMDS
 	$(foreach p,$(XYLEM_TOOLS_PROGRAMS),

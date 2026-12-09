@@ -4,4 +4,6 @@ config BR2_PACKAGE_XYLEM_TOOLS
 	  xylem's small programs and the init scripts that go with them:
 	  xylem-mark (a stamp in the kernel log, on the boot screen's
 	  clock, from U-Boot's start), xylem-frame (the first picture the
-	  next display client puts up) and the stamp at the end of rcS.
+	  next display client puts up), the stamp at the end of rcS,
+	  xylem-screen (a screen of text for the OS's own screens, when no
+	  compositor runs) and xylem-key (the keys, for shell scripts).
