@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stamp the end of rcS (xylem-mark rcs-done), just before S99bootdone: a
+# boot whose readout lacks rcs-done never got there. scripts/boots.sh reads
+# it with the boot screen's own numbers.
+case "$1" in
+start) xylem-mark rcs-done > /dev/null ;;
+esac
+exit 0

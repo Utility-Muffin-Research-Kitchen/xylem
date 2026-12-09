@@ -11,3 +11,4 @@ config BR2_XYLEM_BOARD
 	  for.
 
 source "$BR2_EXTERNAL_XYLEM_PATH/package/xylem-splash/Config.in"
+source "$BR2_EXTERNAL_XYLEM_PATH/package/xylem-tools/Config.in"
