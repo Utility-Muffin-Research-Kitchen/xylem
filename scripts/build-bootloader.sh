@@ -49,9 +49,9 @@ rm -rf "$SRC"; mkdir -p "$SRC"
 tar -C "$SRC" --strip-components=1 -xzf "$tarball"
 cd "$SRC"
 
-# The board's U-Boot patches, in order (board/rgdsplus/u-boot/*.patch): each
+# The family's U-Boot patches, in order (common/u-boot/*.patch): each
 # says what it changes and why
-for p in /src/buildroot/board/rgdsplus/u-boot/*.patch; do
+for p in /src/buildroot/common/u-boot/*.patch; do
 	[ -f "$p" ] || continue
 	patch -p1 < "$p"
 done

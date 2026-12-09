@@ -16,21 +16,21 @@ BR2_TARGET_GENERIC_HOSTNAME="rgdsplus"
 BR2_TARGET_GENERIC_ISSUE="xylem"
 BR2_INIT_BUSYBOX=y
 # udhcpd (for the USB-cable network) isn't in the default busybox config
-BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_XYLEM_PATH)/board/rgdsplus/busybox.fragment"
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_XYLEM_PATH)/common/busybox.fragment"
 BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
 # No getty on a serial line we can't reach yet: see rootfs-overlay/etc/inittab
 # BR2_TARGET_GENERIC_GETTY is not set
-BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_XYLEM_PATH)/board/rgdsplus/rootfs-overlay"
-BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_XYLEM_PATH)/board/rgdsplus/post-build.sh"
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_XYLEM_PATH)/common/rootfs-overlay $(BR2_EXTERNAL_XYLEM_PATH)/board/rgdsplus/rootfs-overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_XYLEM_PATH)/common/post-build.sh"
 BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_XYLEM_PATH)/board/rgdsplus/post-image.sh"
 
 # Kernel: kernel.org 7.1.2 with ROCKNIX's patches, config and device tree
 BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="7.1.2"
-BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_XYLEM_PATH)/board/rgdsplus/patches/linux"
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_XYLEM_PATH)/common/linux/patches"
 BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
-BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_XYLEM_PATH)/board/rgdsplus/linux.config"
+BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_XYLEM_PATH)/common/linux/linux.config"
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 BR2_LINUX_KERNEL_INTREE_DTS_NAME="rockchip/rk3568-anbernic-rg-ds-plus"
 BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
