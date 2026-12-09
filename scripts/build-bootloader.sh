@@ -16,7 +16,20 @@
 # Output in board/rgdsplus/bootloader: idbloader.img (DDR + SPL, sector 64) and
 # u-boot.itb (U-Boot + BL31 in a FIT, 8 MiB). genimage.cfg writes both to the
 # card.
+#
+#   build-bootloader.sh [BOARD]
+#
+# The patches are the board's series (board/BOARD/u-boot/series), each from
+# the family's pool (common/u-boot) unless the board's own folder has one of
+# that name, over the board's config (board/BOARD/u-boot/BOARD.config). The
+# rest here is still the RG DS Plus's alone: the RK3568 EVB defconfig, and
+# which of rkbin's DDR init and BL31 it takes. A second board brings its own.
 set -eu
+
+BOARD=${1:-rgdsplus}
+BOARD_DIR=/src/buildroot/board/$BOARD
+POOL=/src/buildroot/common/u-boot
+[ -f "$BOARD_DIR/u-boot/series" ] || { echo "build-bootloader: no $BOARD_DIR/u-boot/series" >&2; exit 1; }
 
 UBOOT_VERSION=v2025.10
 UBOOT_SHA256=5414ee86562abc5ed524c6dc5e092511ad281441020a88e7027de6e83fd16116
@@ -24,8 +37,8 @@ UBOOT_SHA256=5414ee86562abc5ed524c6dc5e092511ad281441020a88e7027de6e83fd16116
 RKBIN=3e288fe814e059dd06833495f845cab04ac20a5c
 
 # /src is read-only; the result lands in the work volume and the Makefile
-# copies it out to board/rgdsplus/bootloader on the host.
-WORK=/work/bootloader
+# copies it out to board/BOARD/bootloader on the host.
+WORK=/work/bootloader-$BOARD
 OUT=$WORK/out
 SRC=$WORK/u-boot-$UBOOT_VERSION
 
@@ -49,11 +62,17 @@ rm -rf "$SRC"; mkdir -p "$SRC"
 tar -C "$SRC" --strip-components=1 -xzf "$tarball"
 cd "$SRC"
 
-# The family's U-Boot patches, in order (common/u-boot/*.patch): each
-# says what it changes and why
-for p in /src/buildroot/common/u-boot/*.patch; do
-	[ -f "$p" ] || continue
-	patch -p1 < "$p"
+# The board's U-Boot patches, in its series' order: each says what it changes
+# and why. A name the series has and neither folder does stops the build.
+for p in $(grep -v -e '^#' -e '^$' "$BOARD_DIR/u-boot/series"); do
+	if [ -f "$BOARD_DIR/u-boot/$p" ]; then
+		patch -p1 < "$BOARD_DIR/u-boot/$p"
+	elif [ -f "$POOL/$p" ]; then
+		patch -p1 < "$POOL/$p"
+	else
+		echo "build-bootloader: $BOARD's series names $p, which is in neither $BOARD_DIR/u-boot nor $POOL" >&2
+		exit 1
+	fi
 done
 
 # The generic RK3568 EVB config: it brings up the SD and runs our boot command,
@@ -61,7 +80,7 @@ done
 # controls aren't U-Boot's concern; it only has to load the kernel. The
 # board's changes on top, each with its reason, are in rgdsplus.config.
 make evb-rk3568_defconfig
-scripts/kconfig/merge_config.sh -m .config /src/buildroot/board/rgdsplus/u-boot/rgdsplus.config
+scripts/kconfig/merge_config.sh -m .config "$BOARD_DIR/u-boot/$BOARD.config"
 make olddefconfig
 
 make -j"$(nproc)" \

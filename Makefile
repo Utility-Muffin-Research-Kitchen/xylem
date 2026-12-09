@@ -1,9 +1,20 @@
-# xylem builds in Docker. `make` produces out/sdcard.img, ready to write to a
-# card at sector 0. The RG DS Plus boots the whole chain from the card.
+# xylem builds in Docker. `make` produces out/xylem-BOARD.img, ready to write
+# to a card at sector 0.
+#
+#   make                    the RG DS Plus's image (BOARD=rgdsplus, the default)
+#   make BOARD=name         another board's: a folder under buildroot/board
+#
+# Each board builds into its own folder in the work volume
+# (/work/output-BOARD), from buildroot/common and buildroot/board/BOARD
+# (scripts/build.sh).
 IMAGE := xylem-builder
 VOLUME := xylem-work
+BOARD := rgdsplus
 
-.PHONY: all builder volume image rebuild toolchain linux-rebuild bootloader shell clean copy-out
+OUTPUT := /work/output-$(BOARD)
+CARD := out/xylem-$(BOARD).img
+
+.PHONY: all builder volume board image rebuild toolchain linux-rebuild bootloader shell clean copy-out
 
 all: image
 
@@ -15,34 +26,40 @@ volume:
 	docker volume create $(VOLUME) >/dev/null
 	docker run --rm -v $(VOLUME):/work --user root $(IMAGE) chown 1000:1000 /work
 
+board:
+	@[ -f buildroot/board/$(BOARD)/$(BOARD).config ] || \
+		{ echo "no board '$(BOARD)': buildroot/board has $$(ls buildroot/board | tr '\n' ' ')" >&2; exit 1; }
+
 DOCKER_RUN := docker run --rm -t -v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE)
 
-# out/sdcard.img: the base system, kernel and device tree on a card image.
-# Needs the bootloader (make bootloader) to actually boot.
-image: builder volume
-	$(DOCKER_RUN) sh /src/scripts/build.sh
+# The card image: the base system, kernel and device tree, with the board's
+# committed bootloader (make bootloader builds it again).
+image: board builder volume
+	$(DOCKER_RUN) sh /src/scripts/build.sh $(BOARD)
 	$(MAKE) copy-out
 
 # Just the cross-toolchain: the long first build, run on its own so the rest
 # builds fast afterwards.
-toolchain: builder volume
-	$(DOCKER_RUN) sh /src/scripts/build.sh toolchain
+toolchain: board builder volume
+	$(DOCKER_RUN) sh /src/scripts/build.sh $(BOARD) toolchain
 
-# Rebuild just the kernel after changing its config, patches or device tree
-linux-rebuild: builder volume
-	$(DOCKER_RUN) sh /src/scripts/build.sh linux-dirclean all
+# The kernel again from its source. build.sh already rebuilds it when its
+# patches, config or device tree change; this is for anything else.
+linux-rebuild: board builder volume
+	$(DOCKER_RUN) sh /src/scripts/build.sh $(BOARD) linux-dirclean all
 	$(MAKE) copy-out
 
-# The RG DS Plus bootloader: U-Boot's SPL flow (idbloader.img + u-boot.itb)
-# with Rockchip's prebuilt DDR init and BL31 from rkbin. See
-# scripts/build-bootloader.sh. Built in the volume, then copied out.
-bootloader: builder volume
-	$(DOCKER_RUN) sh /src/scripts/build-bootloader.sh
-	mkdir -p buildroot/board/rgdsplus/bootloader
-	docker run --rm -v $(VOLUME):/work -v $(CURDIR)/buildroot/board/rgdsplus/bootloader:/out \
-		--user root $(IMAGE) sh -c 'cp /work/bootloader/out/idbloader.img /work/bootloader/out/u-boot.itb /out/ && \
+# The board's bootloader: U-Boot's SPL flow (idbloader.img + u-boot.itb) with
+# Rockchip's prebuilt DDR init and BL31 from rkbin, and the patches its
+# u-boot/series names. See scripts/build-bootloader.sh. Built in the volume,
+# then copied out to the board's folder, where it is committed.
+bootloader: board builder volume
+	$(DOCKER_RUN) sh /src/scripts/build-bootloader.sh $(BOARD)
+	mkdir -p buildroot/board/$(BOARD)/bootloader
+	docker run --rm -v $(VOLUME):/work -v $(CURDIR)/buildroot/board/$(BOARD)/bootloader:/out \
+		--user root $(IMAGE) sh -c 'cp /work/bootloader-$(BOARD)/out/idbloader.img /work/bootloader-$(BOARD)/out/u-boot.itb /out/ && \
 		chown $(shell id -u):$(shell id -g) /out/idbloader.img /out/u-boot.itb'
-	@ls -l buildroot/board/rgdsplus/bootloader/
+	@ls -l buildroot/board/$(BOARD)/bootloader/
 
 shell: builder volume
 	docker run --rm -it -v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE) bash
@@ -53,22 +70,23 @@ shell: builder volume
 # to a temporary name, compare checksums, and only then rename it.
 copy-out:
 	mkdir -p out
-	rm -f out/sdcard.img out/sdcard.img.part
+	rm -f $(CARD) $(CARD).part
 	docker run --rm -v $(VOLUME):/work -v $(CURDIR)/out:/out --user root $(IMAGE) sh -c '\
-		set -e; cp --sparse=never /work/output/images/sdcard.img /out/sdcard.img.part; sync; \
-		want=$$(sha256sum < /work/output/images/sdcard.img); got=$$(sha256sum < /out/sdcard.img.part); \
-		[ "$$want" = "$$got" ] || { echo "copy-out: sdcard.img came out different, not using it" >&2; exit 1; }; \
-		chown $(shell id -u):$(shell id -g) /out/sdcard.img.part; mv /out/sdcard.img.part /out/sdcard.img'
-	@ls -l out
+		set -e; cp --sparse=never $(OUTPUT)/images/sdcard.img /$(CARD).part; sync; \
+		want=$$(sha256sum < $(OUTPUT)/images/sdcard.img); got=$$(sha256sum < /$(CARD).part); \
+		[ "$$want" = "$$got" ] || { echo "copy-out: the card image came out different, not using it" >&2; exit 1; }; \
+		chown $(shell id -u):$(shell id -g) /$(CARD).part; mv /$(CARD).part /$(CARD)'
+	@ls -l $(CARD)
 
-# Everything again from what's in the repository: run this after a pull.
-# Buildroot builds each package once and doesn't notice when its inputs here
-# change (the kernel patches, linux.config, the DTS, boot.cmd, the splash, the
-# defconfig), and it never deletes files from the root that the overlay no
-# longer has, so a plain `make` after a pull can mix new and old. This keeps
-# the downloads and Buildroot itself, drops the rest of the build.
-rebuild: builder volume
-	docker run --rm -v $(VOLUME):/work $(IMAGE) rm -rf /work/output
+# Everything again from what's in the repository. scripts/build.sh notices
+# most changed inputs by itself (the kernel's patches, config and device tree,
+# the busybox fragment, boot.cmd, our own packages). It doesn't notice a
+# Buildroot option turned on or off for a package that is already built, and
+# Buildroot never deletes files from the root that an overlay no longer has.
+# After either, or when in doubt, this drops the board's build and keeps the
+# downloads and Buildroot itself.
+rebuild: board builder volume
+	docker run --rm -v $(VOLUME):/work $(IMAGE) rm -rf $(OUTPUT)
 	$(MAKE) image
 
 clean:

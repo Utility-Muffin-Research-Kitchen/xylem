@@ -1,0 +1,38 @@
+# The RG DS Plus's U-Boot patches, in the order scripts/build-bootloader.sh
+# applies them. A name is a file in common/u-boot, the family's pool, unless
+# this folder has one of that name. The DS Plus builds mainline's SPL as well
+# as U-Boot proper, so it takes the whole pool; a board that boots through
+# another first stage leaves the SPL's out.
+0002-rk3568-early-caches.patch
+0003-bootstage-marks.patch
+0004-mmc-dev-reports-mode.patch
+0005-load-records-read-time.patch
+0006-rockchip-dw-mmc-double-clock.patch
+0007-booti-decomp-marks.patch
+0008-lz4-fast-build.patch
+0009-rockchip-dw-mmc-uhs-sdr104.patch
+0010-xmark-command.patch
+0011-mmc-init-marks.patch
+0012-blk-no-partition-devices.patch
+0013-mmc-sd-card-already-at-1v8.patch
+0014-booti-run-unpacked-kernel-in-place.patch
+0015-regulator-no-probe-at-bind.patch
+0017-memmove-backwards-by-words.patch
+0018-bootstage-records-as-one-property.patch
+0019-bootm-fdt-setup-marks.patch
+0020-rk3568-spl-sd-power-and-led.patch
+0021-rk3568-spl-early-caches.patch
+0022-spl-counter-marks.patch
+0023-spl-mmc-notes.patch
+0024-mmc-shorter-init-waits.patch
+0025-rk3568-evb-spl-sd-io-supply.patch
+0026-spl-mmc-init-marks.patch
+0027-dw-mmc-no-wait-after-each-command.patch
+0028-mmc-sd-caps-at-default-speed.patch
+0029-rk3568-cpu-1104-mhz.patch
+0030-rk3568-cpu-1800-mhz-in-spl.patch
+0031-xylem-boot-trail.patch
+0032-mmc-stop-and-retry-a-failed-read.patch
+0033-mmc-step-down-the-bus-mode-after-a-failed-read.patch
+0034-mmc-recover-the-controller-and-reset-once.patch
+0035-mmc-dw-mmc-card-read-threshold.patch
