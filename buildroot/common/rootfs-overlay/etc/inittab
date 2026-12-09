@@ -33,6 +33,10 @@
 # there is no seed and no fallback: the pool waits for the kernel's own
 # entropy, as on a card's first boot.
 ::once:/bin/sh -c "mountpoint -q /data && mkdir -p /data/xylem && /usr/sbin/seedrng -d /data/xylem/seedrng > /dev/null 2>&1"
+# USB storage mode: on a boot S55usbstorage chose for it, the cards go to a
+# computer over the cable until a button or the cable pulled restarts; on
+# any other boot this ends at once
+::once:/etc/init.d/S55usbstorage run
 
 ::ctrlaltdel:/sbin/reboot
 # The games partition and the second card unmounted cleanly first, or the
