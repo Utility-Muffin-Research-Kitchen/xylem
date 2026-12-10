@@ -1289,9 +1289,45 @@ above have it: on this card the controller reset isn't a matter of load.
 None of the 40 hot boots reset. The last three idle boots did, one after the
 other, and so did the first cold boot, each with the same STATUS
 (`T10:9d06`: the state machine busy, DAT0 not), and every one of them
-booted. What brings the reset on isn't known. The new `0020` is built and
-hasn't run on a unit yet: that card carries Green Genes' kernel, which has
-the patch as it was before the review.
+booted. What brings the reset on isn't known.
+
+The new `0020` then ran on both units. On Helaas's it ran in Green Genes'
+kernel with only that patch changed, since that is what the card carries:
+
+- 40 idle warm reboots with the cable in: the cable up on every boot
+  (`otg b_peripheral` at 4.13 s) and nothing from the patch.
+- A cold boot with the cable in: the same.
+- A boot with the cable out: `no VBUS in b_idle, looking again until 10 s
+  after boot` at 2.08 s, and once, at 10.28 s, `no VBUS after 8192 ms of
+  looking, back to its interrupt`. Then nothing until the cable went in 22
+  minutes later, when the interrupt brought the port up (`VBUS after 1318635
+  ms without`, `b_peripheral` 2 s after it).
+- The cable pulled and put back three times on the running unit: the port
+  back each time, the patch silent.
+
+Eric's unit ran the branch's own build on 2026-12-10, with the committed boot
+loader, the kernel with `0018` to `0022` and a 126 GB card: 300 idle warm
+reboots, all back. The trail's boot numbers run from 5 to 304 with no gap,
+and no boot retried or stepped down, in the SPL or in U-Boot (in November
+that unit stepped down on 9 of 101, 28 of 101 and 4 of 31). Every boot took
+the main script at SDR104 with the same sweep (`tune0+36f0`); init came at
+0.414 s on average and SSH at 0.547 s, at 40 to 45 °C. That run had no load
+and no cold boots; Helaas's had both.
+
+It showed one thing the trail doesn't flag. The SPL's time to `boot.cmd`
+(`xylem.t5`) came in two groups: 246 boots at 76.67 ms and 54 at about
+87.7 ms, scattered through the run. On two of the slow boots the SPL's own
+marks put all of the extra time in the card's `op_cond` step, 13.5 ms
+against 2.26: the card answers busy to the first ACMD41, and the SPL waits
+and asks again. The read of `u-boot.itb` took 14.03 ms either way. That is
+about the +12 ms November's notes put down to the step-down, and whether
+some of that was this isn't known.
+
+Helaas's unit reads another number altogether. The twelve values kept from
+it (November and December, warm and cold boots, two cards) run from `2ca221`
+to `2eb627`, which is 122 to 128 ms at timer5's 24 MHz. Why it differs from
+Eric's 76.67 ms isn't known, and its soaks didn't keep `xylem.t5` for every
+boot, so they can't say whether its card comes in two groups as well.
 
 ## The power button (2026-11-15)
 
