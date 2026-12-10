@@ -1,0 +1,86 @@
+From: xylem
+Subject: [PATCH] phy: rockchip: inno-usb2: look again for VBUS the first look missed
+
+A guess, not a proven fix. Boot 99 of a soak on 2026-11-24 (with
+linux/0019) came up with the top LED green, SSH up and the gadget bound,
+and the computer never saw the unit; the kernel log had no USB message at
+all. One way to get there: the OTG state machine's first look, about 2 s
+after probe, reads bvalid low, suspends the PHY and waits for the bvalid
+interrupt, which fires on a rising edge only. On a warm reboot VBUS never
+drops, so no edge would come.
+
+So when it sees no VBUS in the first 10 s after boot, it looks again every
+OTG_SCHEDULE_DELAY (2 s): at about 4, 6, 8 and 10 s, the first look being
+at about 2 s. After that it leaves VBUS to the bvalid interrupt again, as
+upstream does: unplugged on battery, a cable brings the rising edge, and a
+look every 2 s for as long as the unit is unplugged would only wake it,
+from s2idle too (Eric's review, 2026-11-30). The kernel log says once when
+it saw no VBUS, when it stopped looking, and when VBUS came. In the 619
+boots whose logs were read since (2026-11-24), it never fired: boot 99's
+cause is still open, and linux/0022 logs the state machine to find it.
+---
+--- a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
++++ b/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
+@@ -656,6 +656,15 @@
+ 	.owner		= THIS_MODULE,
+ };
+ 
++/*
++ * xylem: how long after boot the OTG state machine looks again for VBUS it
++ * didn't see; when it first saw none, and whether it said it stopped looking
++ * and that VBUS came (once a boot each, for the kernel log)
++ */
++#define XYLEM_VBUS_LOOK_S	10
++static unsigned long xylem_no_vbus_since;
++static bool xylem_look_told, xylem_vbus_told;
++
+ static void rockchip_usb2phy_otg_sm_work(struct work_struct *work)
+ {
+ 	struct rockchip_usb2phy_port *rport =
+@@ -739,8 +748,46 @@
+ 			notify_charger = true;
+ 			rphy->chg_state = USB_CHG_STATE_UNDEFINED;
+ 			rphy->chg_type = POWER_SUPPLY_TYPE_UNKNOWN;
++			/*
++			 * xylem: in the first XYLEM_VBUS_LOOK_S seconds after
++			 * boot, look again in OTG_SCHEDULE_DELAY rather than
++			 * wait for the bvalid interrupt, which fires on a rising
++			 * edge only. A guess at the RG DS Plus's rare warm boot
++			 * with the gadget up and no link (boot 99 of 2026-11-24,
++			 * no USB message at all): VBUS never drops on a warm
++			 * reboot, so if the first look, about 2 s after probe,
++			 * read bvalid low, the PHY was suspended above and no
++			 * edge would come. Only then: later, unplugged on
++			 * battery, a cable brings the edge, and a look every 2 s
++			 * would only wake the unit. Once a boot, the kernel log
++			 * says when it saw no VBUS, when it stopped looking, and
++			 * when VBUS came.
++			 */
++			if (ktime_get_boottime_seconds() < XYLEM_VBUS_LOOK_S) {
++				if (!xylem_no_vbus_since) {
++					dev_info(&rport->phy->dev,
++						 "xylem: no VBUS in %s, looking again until %d s after boot\n",
++						 usb_otg_state_string(rport->state),
++						 XYLEM_VBUS_LOOK_S);
++					xylem_no_vbus_since = jiffies;
++				}
++				sch_work = true;
++			} else if (xylem_no_vbus_since && !xylem_look_told) {
++				xylem_look_told = true;
++				dev_info(&rport->phy->dev,
++					 "xylem: no VBUS after %u ms of looking, back to its interrupt\n",
++					 jiffies_to_msecs(jiffies - xylem_no_vbus_since));
++			}
+ 		}
+ 
++		if (vbus_attach && xylem_no_vbus_since &&
++		    !xylem_vbus_told) {
++			xylem_vbus_told = true;
++			dev_info(&rport->phy->dev,
++				 "xylem: VBUS after %u ms without\n",
++				 jiffies_to_msecs(jiffies - xylem_no_vbus_since));
++		}
++
+ 		if (rport->vbus_attached != vbus_attach) {
+ 			rport->vbus_attached = vbus_attach;
+ 

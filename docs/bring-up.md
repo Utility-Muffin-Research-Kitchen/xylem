@@ -1150,8 +1150,10 @@ against 0.489 s and never over 0.518 s (about one boot in five had been
 about 110 ms late). On ours, 20 warm reboots at 1800 MHz: picture 423.1 ms,
 SSH 544.0 ms, the same as before (423.1, 543.4). Our own logs had Linux at
 about 40 on some boots and 205 on others, which fits the same blind tuning
-(not checked phase by phase). Helaas's notes also cover the SPL's read
-errors at SDR104 (branch `agent/warm-reboot-trail`).
+(not checked phase by phase). `0018` logs every sweep in that form, one
+character per phase (`dmesg | grep tuning`), and sweeps again, up to twice,
+when the best run is under half the phases. Helaas's notes also cover the
+SPL's read errors at SDR104 (branch `agent/warm-reboot-trail`).
 
 ## The USB link after a warm reboot (2026-11-15, fixed 2026-11-23)
 
@@ -1202,6 +1204,94 @@ lights it); dark, earlier.
 After it, 300 warm reboots in a row (`local/xsoak2`) all came back, none
 through the fallback script and none with U-Boot's card retry: so far 1 in
 about 395.
+
+2026-11-23, on the Green Genes unit (its own card, a Netac, at SDR104): 3
+stuck in about 65 warm reboots, the top LED amber (so the SPL ran), pstore
+holding the boot before each time. And two boots through `boot.good.scr`
+whose boot before had cleared the mark: in between, a boot nobody saw got to
+`booti` and reset by itself. Nothing says where any of them stopped, so
+`u-boot/0031` adds a boot trail: each boot's steps, from the SPL's start to
+the jump to the kernel, and what the SPL and U-Boot print, in the boot
+flag's page, which a reset keeps. The next boot reports the two before it
+in `/proc/device-tree/chosen/xylem,trail` ("good", or where it stopped),
+and the log of a kernel that died before ramoops in `xylem,lastlog`. The
+SPL giving up and the end of the boot command now light the top LED red
+alone. `scripts/reboot-soak.sh` reboots over SSH and logs it all per boot.
+The evidence, the hypotheses and the way to a fix are in umrk-workspace's
+`plans/xylem/warm-reboot-hangs.md`.
+
+On the unit the same evening, the trail found its first failure in its own
+build: the SPL's read of atf-6 at SDR104 ends in a data CRC error
+(RINTSTS 0xa4) every boot, at card sectors 17474 and 17476, which hold data
+in the new u-boot.itb's layout and zeros in the old one. Linux reads them
+fine at its phase (40 degrees; the SPL's is 280). And with no stop command
+after a failed read, every read after it failed too, so the SPL gave up.
+`u-boot/0032` stops the read and tries it again; its re-tune finds the same
+phases and doesn't help. `u-boot/0033` steps down the bus mode from the
+second failure on (SD high speed, 50 MHz), stops the DMA wait at a data
+error, resets the FIFO and DMA after one, and flags each retry and
+step-down in the trail. 100 warm reboots on it: none stuck, every boot
+through the SPL's step-down, and 3 that reset by themselves, each a kernel
+panic because `xylem-splash` (PID 1) died of SIGSEGV. `scripts/read-trail.sh`
+reads the trail out of RAM over SSH, for a boot whose U-Boot didn't report
+it.
+
+2026-11-24: three warm reboots, each right after minutes of GPU load,
+stopped red the same way: U-Boot's tuning sweep timed out on every phase
+after 90, and nothing could reset the controller, since dw_mmc had no
+reinit op. `u-boot/0034` adds one; after a failed tuning phase it waits up
+to 2 ms for the data state machine and the card's DAT0 to go idle and
+resets the controller only if one is still busy (a reset at once broke
+cold boots). If the boot command finds
+nothing to boot, it resets the SoC once (`xreset`). It also keeps the
+SPL's first failed read in the trail. That showed why the SPL failed atf-6
+on every boot, cold or warm: U-Boot's dw_mmc never set the card read
+threshold (`CDTHRCTL`), so the controller stopped the card clock in the
+middle of a block whenever its FIFO filled, which SDR104 doesn't allow. It
+filled because the DMA into SRAM drained it slower than the card filled it.
+`u-boot/0035` sets the threshold as Linux does. In Linux, `linux/0021`
+fixes a race creating the extcon class under async probe, which failed the
+USB 2 PHY's probe on one boot in about 200 (green, SSH up, no USB).
+`linux/0020` (a guess that never fired) and `linux/0022` (a log of the OTG
+state machine) are for one boot with the gadget up and no link, still
+unexplained. On 0034, 0035 and `linux/0021`: 354 warm reboots (52 after 3
+minutes of load, 302 idle) and 3 cold boots, none stuck, none reset by
+themselves, no SPL retry or step-down where the flags were read, USB on
+every boot. `reboot-soak.sh
+-c` keeps what its command prints per boot in `<log>-pre.log` and notes a
+boot whose SPL or U-Boot retried ("retried"), and `read-trail.sh` prints
+the SPL's first failed read.
+
+Eric's review of these (2026-11-30) changed three things. The trail no
+longer marks every failed tuning phase: most of a sweep fails, so a marginal
+card could have pushed the SPL's own marks out of the boot's 36. A sweep's
+mark counts them instead (`tune11+34f1`: the window from phase 11, 34 long,
+and 1 phase failed), and a controller reset leaves `T<phase>:` with RINTSTS
+and STATUS, the sweep's first only, then `resets<n>` if there were more. The
+2 ms wait itself is unchanged: it waits on both busy bits of STATUS, the
+data state machine's (bit 10) and DAT0's (bit 9), and the comment now says
+so. The reset after load had the state machine busy and DAT0 not (STATUS
+0x9d06). And `linux/0020` looks again for VBUS only in the first 10 s after
+boot, the warm reboot it's for. Unplugged on battery it leaves VBUS to the
+bvalid interrupt, as upstream does, rather than waking the unit every 2 s,
+and the kernel log says when it stopped looking (`xylem: no VBUS after ...
+ms of looking`).
+
+The boot loader with these changes was soaked on 2026-12-09, on Helaas's DS
+Plus with a generic 58 GiB card: 100 idle warm reboots, then 40 after three
+minutes of GPU, CPU and card load each (58 to 69 °C). All 140 came up on the
+main script, none stuck and none reset by itself; under load the picture
+came at a median 0.482 s and SSH at 0.635 s. Three cold boots followed (off
+for 15, 215 and 27 s, then the power button): all on the main script, the
+picture at 0.491 to 0.497 s, the cable up. The new marks read back as
+written (`tune12+34f1` on every warm boot). One thing isn't as the notes
+above have it: on this card the controller reset isn't a matter of load.
+None of the 40 hot boots reset. The last three idle boots did, one after the
+other, and so did the first cold boot, each with the same STATUS
+(`T10:9d06`: the state machine busy, DAT0 not), and every one of them
+booted. What brings the reset on isn't known. The new `0020` is built and
+hasn't run on a unit yet: that card carries Green Genes' kernel, which has
+the patch as it was before the review.
 
 ## The power button (2026-11-15)
 

@@ -1,0 +1,185 @@
+From: xylem
+Subject: [PATCH] mmc: stop and retry a failed read, and say why in the boot trail
+
+A trail build of the bootloader (u-boot/0031) never booted on the Green
+Genes RG DS Plus: the SPL read u-boot.itb's last ATF part, failed, and gave
+up ("can't load image loadables index 5 (ret = -5)"). Its two retries of
+the whole load failed at the first read. The same SPL with the u-boot.itb
+from before, whose parts sit 8 sectors earlier on the card and are
+otherwise the same bytes, booted. The amber warm-reboot hangs look the
+same from outside: the SPL ran and nothing after it did.
+
+A read that fails mid-transfer leaves the card sending: mmc_read_blocks()
+returns without a stop command, so every command after it finds the card
+in the wrong state, and every read after it fails. A failed read is now
+stopped (CMD12), the card's state polled back to transfer (CMD13, up to
+100 ms), and the read tried again, up to three times; from the second
+failure on, the sampling phase is tuned again first. Linux's block layer
+also stops and retries a failed read.
+
+Each failure goes into the boot trail: "rd" and the read's first block;
+"st" and the card status after the stop; and from dw_mmc, for a data,
+stop or status command, "<c|d|i><cmd>:" (command, data or DMA phase) with
+the controller's interrupt status in the top half and the blocks the card
+had sent in the bottom. Tuning's own failed reads are left out.
+---
+diff --color -ruN a/drivers/mmc/dw_mmc.c b/drivers/mmc/dw_mmc.c
+--- a/drivers/mmc/dw_mmc.c	2026-11-23 17:10:49
++++ b/drivers/mmc/dw_mmc.c	2026-11-23 17:12:09
+@@ -217,6 +217,28 @@
+ 	return timeout;
+ }
+ 
++/*
++ * xylem: a failed read or write, or a failed stop or status command, in the
++ * boot trail (common/xylem_trail.c): "<what><cmd>:" and, in hex, the
++ * controller's status in the top half and the blocks the card had sent in the
++ * bottom. <what> is c (the command), d (the data) or i (the DMA). Not while
++ * tuning, where failed reads are the point.
++ */
++static u32 dwmci_fail_status;
++
++static void dwmci_trail_fail(struct dwmci_host *host, char what,
++			     struct mmc_cmd *cmd, u32 status)
++{
++	char name[8];
++
++	if (host->mmc->tuning || mmc_is_tuning_cmd(cmd->cmdidx))
++		return;
++	snprintf(name, sizeof(name), "%c%u:", what, cmd->cmdidx);
++	xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', name,
++			  status << 16 |
++			  (dwmci_readl(host, DWMCI_TCMCNT) >> 9 & 0xffff));
++}
++
+ static int dwmci_data_transfer(struct dwmci_host *host, struct mmc_data *data)
+ {
+ 	struct mmc *mmc = host->mmc;
+@@ -304,6 +326,7 @@
+ 	}
+ 
+ 	dwmci_writel(host, DWMCI_RINTSTS, mask);
++	dwmci_fail_status = mask;	/* xylem: for dwmci_trail_fail() */
+ 
+ 	return ret;
+ }
+@@ -321,8 +344,10 @@
+ 
+ 	ret = wait_for_bit_le32(host->ioaddr + host->regs->idsts, mask, true,
+ 				1000, false);
+-	if (ret)
++	if (ret) {
+ 		debug("%s: DWMCI_IDINTEN mask 0x%x timeout\n", __func__, mask);
++		dwmci_fail_status = dwmci_readl(host, host->regs->idsts);
++	}
+ 
+ 	/* Clear interrupts */
+ 	dwmci_writel(host, host->regs->idsts, DWMCI_IDINTEN_MASK);
+@@ -490,6 +515,13 @@
+ 		}
+ 	}
+ 
++	/* xylem: data, stop and status commands that fail, in the trail */
++	if ((data || cmd->cmdidx == MMC_CMD_STOP_TRANSMISSION ||
++	     cmd->cmdidx == MMC_CMD_SEND_STATUS) &&
++	    (i == retry || (mask & (DWMCI_INTMSK_RTO | DWMCI_INTMSK_RE)) ||
++	     ((cmd->resp_type & MMC_RSP_CRC) && (mask & DWMCI_INTMSK_RCRC))))
++		dwmci_trail_fail(host, 'c', cmd, mask);
++
+ 	if (i == retry) {
+ 		debug("%s: Timeout\n", __func__);
+ 		if (data && !host->fifo_mode)
+@@ -535,12 +567,18 @@
+ 
+ 	if (data) {
+ 		ret = dwmci_data_transfer(host, data);
++		if (ret)
++			dwmci_trail_fail(host, 'd', cmd, dwmci_fail_status);
+ 		if (!host->fifo_mode) {
+-			if (ret)
++			if (ret) {
+ 				dwmci_dma_abort(host, &bbstate);
+-			else
++			} else {
+ 				ret = dwmci_dma_transfer(host, data->flags,
+ 							 &bbstate);
++				if (ret)
++					dwmci_trail_fail(host, 'i', cmd,
++							 dwmci_fail_status);
++			}
+ 		}
+ 	}
+ 
+diff --color -ruN a/drivers/mmc/mmc.c b/drivers/mmc/mmc.c
+--- a/drivers/mmc/mmc.c	2026-11-23 17:10:49
++++ b/drivers/mmc/mmc.c	2026-11-23 17:12:09
+@@ -516,6 +516,33 @@
+ 	return blkcnt;
+ }
+ 
++/*
++ * xylem: get the card back after a failed read. The read may have stopped
++ * with the card still sending (an error mid-transfer, where nothing sent the
++ * stop command), so stop it, wait for the card to be ready again, and from the
++ * second failure on retune the sampling phase. In the boot trail: "st" and
++ * the card's status.
++ */
++static void mmc_read_recover(struct mmc *mmc, int tries)
++{
++	uint status = 0;
++	ulong start;
++
++	mmc_send_stop_transmission(mmc, false);
++	start = get_timer(0);
++	while (!mmc_send_status(mmc, &status) &&
++	       (status & MMC_STATUS_CURR_STATE) != MMC_STATE_TRANS &&
++	       get_timer(start) < 100)
++		;
++	xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', "st",
++			  status);
++#if CONFIG_IS_ENABLED(MMC_SUPPORTS_TUNING)
++	if (tries && (mmc->selected_mode == UHS_SDR104 ||
++		      mmc->selected_mode == UHS_SDR50))
++		mmc_execute_tuning(mmc, MMC_CMD_SEND_TUNING_BLOCK);
++#endif
++}
++
+ #if !CONFIG_IS_ENABLED(DM_MMC)
+ static int mmc_get_b_max(struct mmc *mmc, void *dst, lbaint_t blkcnt)
+ {
+@@ -537,7 +564,7 @@
+ 	struct blk_desc *block_dev = dev_get_uclass_plat(dev);
+ #endif
+ 	int dev_num = block_dev->devnum;
+-	int err;
++	int err, tries;
+ 	lbaint_t cur, blocks_todo = blkcnt;
+ 	uint b_max;
+ 
+@@ -573,9 +600,23 @@
+ 
+ 	do {
+ 		cur = (blocks_todo > b_max) ? b_max : blocks_todo;
+-		if (mmc_read_blocks(mmc, dst, start, cur) != cur) {
+-			pr_debug("%s: Failed to read blocks\n", __func__);
+-			return 0;
++		/*
++		 * xylem: a failed read is tried again, three times, after
++		 * mmc_read_recover(), as Linux's block layer retries. Before,
++		 * one failed read left the card sending, and every read after
++		 * it failed too: the SPL gave up on the whole boot. In the boot
++		 * trail: "rd" and the first block of each read that failed.
++		 */
++		for (tries = 0; mmc_read_blocks(mmc, dst, start, cur) != cur;
++		     tries++) {
++			xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ?
++					  'S' : 'U', "rd", (u32)start);
++			if (tries == 3) {
++				pr_debug("%s: Failed to read blocks\n",
++					 __func__);
++				return 0;
++			}
++			mmc_read_recover(mmc, tries);
+ 		}
+ 		blocks_todo -= cur;
+ 		start += cur;

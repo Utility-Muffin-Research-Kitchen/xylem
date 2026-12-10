@@ -1,0 +1,228 @@
+From: xylem
+Subject: [PATCH] mmc: step down the bus mode after a failed read
+
+The retry of u-boot/0032 didn't get a trail build of the bootloader past
+its failing read on the Green Genes RG DS Plus. Its boot trail showed why:
+the read of atf-6 (16 blocks from card sector 17474) ends in a data CRC
+error at SDR104 every time (RINTSTS 0xa4), the stop and the status wait
+get the card back, but the re-tune finds the same phases, and the next
+read fails the same way. The same bytes 8 sectors earlier read fine, as
+does Linux at its own phase. So, from the second failure on, the bus
+mode in use leaves the card's caps and the mode selection picks the next
+one down (SD high speed at 50 MHz from SDR104, here), for the rest of the
+stage. The card's speed switch (CMD6) reads data too, so the host goes
+back to the legacy clock and phases first. In the trail: "dn" and the
+new mode, or "dnfail".
+
+Also, after a re-tune the controller once counted two blocks of a read
+and then the DMA's interrupt never came: dwmci_dma_transfer() waited its
+full second, nothing reset the FIFO or the DMA, and every command after
+it timed out or reported HLE. The DMA wait now also stops at a data
+error the CIU reports ("e" in the trail, with RINTSTS, in place of "i"),
+and either failure resets the FIFO, the DMA and the IDMAC, as a data
+error already did.
+
+A boot that recovers this way makes many more marks than the ring keeps,
+and U-Boot's push the SPL's out. So a retry and a step-down also set
+flags in the boot's record (SPL and U-Boot apart), and the report to
+Linux says them for a good boot too: "57 good (reset 1, SPL read retried,
+SPL stepped down)".
+---
+diff -ruN a/common/xylem_trail.c b/common/xylem_trail.c
+--- a/common/xylem_trail.c	2026-11-23 19:53:41
++++ b/common/xylem_trail.c	2026-11-23 19:53:41
+@@ -312,7 +312,8 @@
+ }
+ 
+ /*
+- * One boot for the report: "<seq> good (reset <how it started>)", or where
++ * One boot for the report: "<seq> good (reset <how it started>)", with any
++ * read the SPL or U-Boot had to try again or step down for, or where
+  * it stopped, its marks (oldest first) and the end of what it printed. How
+  * a boot ended is how the next one started: the CRU's reset status, read by
+  * the next SPL (by U-Boot's cru.h: 0 power-on, bit 0 or 1 a soft reset as
+@@ -337,7 +338,16 @@
+ 	else
+ 		where = "the SPL";
+ 	if (!where)
+-		return scnprintf(buf, size, "%u good (reset %x)", r->seq, r->rst);
++		return scnprintf(buf, size, "%u good (reset %x%s%s%s%s)", r->seq,
++				 r->rst,
++				 r->flags & XYLEM_TRAIL_S_RETRY ?
++				 ", SPL read retried" : "",
++				 r->flags & XYLEM_TRAIL_S_DOWN ?
++				 ", SPL stepped down" : "",
++				 r->flags & XYLEM_TRAIL_U_RETRY ?
++				 ", U-Boot read retried" : "",
++				 r->flags & XYLEM_TRAIL_U_DOWN ?
++				 ", U-Boot stepped down" : "");
+ 
+ 	n = min_t(u32, r->nmarks, XT_MARKS);
+ 	first = r->nmarks - n;
+diff -ruN a/drivers/mmc/dw_mmc.c b/drivers/mmc/dw_mmc.c
+--- a/drivers/mmc/dw_mmc.c	2026-11-23 19:49:23
++++ b/drivers/mmc/dw_mmc.c	2026-11-23 19:49:40
+@@ -331,24 +331,46 @@
+ 	return ret;
+ }
+ 
++static void dwmci_dma_reset(struct dwmci_host *host);
++
+ static int dwmci_dma_transfer(struct dwmci_host *host, uint flags,
+ 			      struct bounce_buffer *bbstate)
+ {
+-	int ret;
+-	u32 mask, ctrl;
++	int ret = 0;
++	u32 mask, ctrl, ints;
++	ulong start = get_timer(0);
+ 
+ 	if (flags == MMC_DATA_READ)
+ 		mask = DWMCI_IDINTEN_RI;
+ 	else
+ 		mask = DWMCI_IDINTEN_TI;
+ 
+-	ret = wait_for_bit_le32(host->ioaddr + host->regs->idsts, mask, true,
+-				1000, false);
+-	if (ret) {
+-		debug("%s: DWMCI_IDINTEN mask 0x%x timeout\n", __func__, mask);
+-		dwmci_fail_status = dwmci_readl(host, host->regs->idsts);
++	/*
++	 * xylem: stop waiting as soon as the CIU reports a data error. The
++	 * DMA's interrupt never comes after one, and the wait was a full
++	 * second (the boot trail's "i" marks, 2026-11-23), after which the
++	 * controller, never reset, refused every command.
++	 */
++	while (!(dwmci_readl(host, host->regs->idsts) & mask)) {
++		ints = dwmci_readl(host, DWMCI_RINTSTS);
++		if (ints & (DWMCI_DATA_ERR | DWMCI_DATA_TOUT)) {
++			dwmci_fail_status = ints;
++			ret = -EIO;
++			break;
++		}
++		if (get_timer(start) > 1000) {
++			debug("%s: DWMCI_IDINTEN mask 0x%x timeout\n",
++			      __func__, mask);
++			dwmci_fail_status = dwmci_readl(host,
++							host->regs->idsts);
++			ret = -ETIMEDOUT;
++			break;
++		}
+ 	}
+ 
++	if (ret)
++		dwmci_dma_reset(host);
++
+ 	/* Clear interrupts */
+ 	dwmci_writel(host, host->regs->idsts, DWMCI_IDINTEN_MASK);
+ 
+@@ -365,14 +387,19 @@
+  * data timeout (a bad sampling phase while tuning) never raises the DMA's
+  * receive interrupt, and dwmci_dma_transfer() would wait a second for it.
+  */
+-static void dwmci_dma_abort(struct dwmci_host *host,
+-			    struct bounce_buffer *bbstate)
++static void dwmci_dma_reset(struct dwmci_host *host)
+ {
+ 	dwmci_wait_reset(host, DWMCI_CTRL_FIFO_RESET | DWMCI_CTRL_DMA_RESET);
+ 	dwmci_writel(host, DWMCI_BMOD,
+ 		     dwmci_readl(host, DWMCI_BMOD) | DWMCI_BMOD_IDMAC_RESET);
+ 	dwmci_writel(host, host->regs->idsts, 0xffffffff);
+ 	dwmci_writel(host, DWMCI_RINTSTS, DWMCI_INTMSK_ALL);
++}
++
++static void dwmci_dma_abort(struct dwmci_host *host,
++			    struct bounce_buffer *bbstate)
++{
++	dwmci_dma_reset(host);
+ 	bounce_buffer_stop(bbstate);
+ }
+ 
+@@ -576,7 +603,9 @@
+ 				ret = dwmci_dma_transfer(host, data->flags,
+ 							 &bbstate);
+ 				if (ret)
+-					dwmci_trail_fail(host, 'i', cmd,
++					dwmci_trail_fail(host,
++							 ret == -ETIMEDOUT ?
++							 'i' : 'e', cmd,
+ 							 dwmci_fail_status);
+ 			}
+ 		}
+diff -ruN a/drivers/mmc/mmc.c b/drivers/mmc/mmc.c
+--- a/drivers/mmc/mmc.c	2026-11-23 19:49:23
++++ b/drivers/mmc/mmc.c	2026-11-23 19:53:41
+@@ -516,15 +516,27 @@
+ 	return blkcnt;
+ }
+ 
++static int sd_select_mode_and_width(struct mmc *mmc, uint card_caps);
++
+ /*
+  * xylem: get the card back after a failed read. The read may have stopped
+  * with the card still sending (an error mid-transfer, where nothing sent the
+- * stop command), so stop it, wait for the card to be ready again, and from the
+- * second failure on retune the sampling phase. In the boot trail: "st" and
+- * the card's status.
++ * stop command), so stop it and wait for the card to be ready again. In the
++ * boot trail: "st" and the card's status, and a flag in the record, which
++ * stays when later marks push these out of the ring.
++ *
++ * From the second failure on, a lower bus mode for the rest of this stage
++ * (the SPL or U-Boot): the mode in use leaves the card's caps, and the mode
++ * selection picks the next one down. A re-tune at SDR104 found the same
++ * phases and failed the same way (2026-11-23: a data CRC error on every
++ * read of one atf-6 position, at SDR104 only). The card's speed switch
++ * (CMD6) reads data too, so the host goes back to the legacy clock and
++ * phases first. In the trail: "dn" and the new mode (enum bus_mode), or
++ * "dnfail".
+  */
+ static void mmc_read_recover(struct mmc *mmc, int tries)
+ {
++	const char phase = IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U';
+ 	uint status = 0;
+ 	ulong start;
+ 
+@@ -534,13 +546,21 @@
+ 	       (status & MMC_STATUS_CURR_STATE) != MMC_STATE_TRANS &&
+ 	       get_timer(start) < 100)
+ 		;
+-	xylem_trail_markx(IS_ENABLED(CONFIG_XPL_BUILD) ? 'S' : 'U', "st",
+-			  status);
+-#if CONFIG_IS_ENABLED(MMC_SUPPORTS_TUNING)
+-	if (tries && (mmc->selected_mode == UHS_SDR104 ||
+-		      mmc->selected_mode == UHS_SDR50))
+-		mmc_execute_tuning(mmc, MMC_CMD_SEND_TUNING_BLOCK);
+-#endif
++	xylem_trail_markx(phase, "st", status);
++
++	xylem_trail_flag(phase == 'S' ? XYLEM_TRAIL_S_RETRY :
++					XYLEM_TRAIL_U_RETRY);
++	if (!tries || !IS_SD(mmc) || mmc->selected_mode == MMC_LEGACY)
++		return;
++	xylem_trail_flag(phase == 'S' ? XYLEM_TRAIL_S_DOWN :
++					XYLEM_TRAIL_U_DOWN);
++	mmc->card_caps &= ~MMC_CAP(mmc->selected_mode);
++	mmc_select_mode(mmc, MMC_LEGACY);
++	mmc_set_clock(mmc, mmc->tran_speed, MMC_CLK_ENABLE);
++	if (sd_select_mode_and_width(mmc, mmc->card_caps))
++		xylem_trail_mark(phase, "dnfail");
++	else
++		xylem_trail_markx(phase, "dn", mmc->selected_mode);
+ }
+ 
+ #if !CONFIG_IS_ENABLED(DM_MMC)
+diff -ruN a/include/xylem_trail.h b/include/xylem_trail.h
+--- a/include/xylem_trail.h	2026-11-23 19:53:41
++++ b/include/xylem_trail.h	2026-11-23 19:53:41
+@@ -14,6 +14,10 @@
+ #define XYLEM_TRAIL_JUMPED	BIT(1)	/* U-Boot jumped to the kernel */
+ #define XYLEM_TRAIL_GAVEUP	BIT(2)	/* the SPL or U-Boot found nothing to boot */
+ #define XYLEM_TRAIL_NOSPL	BIT(3)	/* opened by U-Boot: no SPL of ours ran */
++#define XYLEM_TRAIL_S_RETRY	BIT(4)	/* the SPL tried a failed read again */
++#define XYLEM_TRAIL_S_DOWN	BIT(5)	/* the SPL stepped down the bus mode */
++#define XYLEM_TRAIL_U_RETRY	BIT(6)	/* U-Boot tried a failed read again */
++#define XYLEM_TRAIL_U_DOWN	BIT(7)	/* U-Boot stepped down the bus mode */
+ 
+ #if IS_ENABLED(CONFIG_ROCKCHIP_RK3568)
+ void xylem_trail_start(void);
