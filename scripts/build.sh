@@ -155,10 +155,12 @@ if changed busybox-fragment "$(hash_of $(setting BR2_PACKAGE_BUSYBOX_CONFIG_FRAG
 	make -C "$OUTPUT" busybox-dirclean
 fi
 
-# The boot script, which host-uboot-tools makes from the board's boot.cmd
+# The boot script, which host-uboot-tools makes from the board's boot.cmd.
+# Its build step makes the script and its install step only copies it, so
+# the package is built again: installing again would copy the old one back.
 if changed boot-cmd "$(hash_of "$(setting BR2_PACKAGE_HOST_UBOOT_TOOLS_BOOT_SCRIPT_SOURCE)")" && built host-uboot-tools; then
 	echo "build: boot.cmd changed; making the boot script again"
-	make -C "$OUTPUT" host-uboot-tools-reinstall
+	make -C "$OUTPUT" host-uboot-tools-rebuild
 fi
 
 make -C "$OUTPUT" "$@"
