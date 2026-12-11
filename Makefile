@@ -18,6 +18,12 @@ IMAGE := xylem-builder
 VOLUME := xylem-work
 BOARD := rgdsplus
 DEV :=
+# DEV=1 is a development image; left out, or DEV=0, a release. Anything else
+# stops here rather than counting as set.
+ifneq ($(filter-out 0 1,$(DEV)),)
+$(error DEV=$(DEV): DEV=1 for a development image; leave it out, or DEV=0, for a release)
+endif
+override DEV := $(filter 1,$(DEV))
 # What /etc/os-release says: the image's version, and the commit it was built
 # from ("-dirty" with changes that aren't committed)
 VERSION := dev
