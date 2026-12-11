@@ -22,8 +22,11 @@ that comes in later brings its line in the same commit.
 
 - **Buildroot** 2026.02.3 (GPL-2.0-or-later), https://buildroot.org: builds
   the system, its compiler and every package in it.
-- **The packages in an image**, today glibc, BusyBox, Dropbear and
-  util-linux, each under its own license; `legal-info` has them.
+- **The packages in an image**, today glibc, BusyBox, Dropbear, util-linux
+  and tzdata, each under its own license; `legal-info` has them.
+- **libstdc++**, GCC 15.2.0's C++ library (GPL-3.0-or-later with the GCC
+  Runtime Library Exception), https://gcc.gnu.org: in every image, for the
+  programs built with the toolchain's C++.
 - **Linux** 7.1.2 (GPL-2.0), https://kernel.org, with the patches in
   `buildroot/common/linux/patches`. The first is **ROCKNIX's** generic DSI
   panel driver (https://rocknix.org; release 20260901, commit `1ebff24`), as
