@@ -235,8 +235,10 @@ cmd_boot() {
 		mv -f "$dest.new" "$dest"
 		echo "push: boot partition: ${f##*/}"
 	done
-	# A fresh trial: a tried mark left by an earlier one would skip it
-	untry
+	# A fresh trial: a tried mark left by an earlier one would skip it. Only
+	# when this push brings one: a push without a kernel leaves the mark, so
+	# a trial already tried and failed stays off.
+	[ ! -f "$BUNDLE/boot/Image.try" ] || untry
 	sync
 	umount "$BOOT"
 }
