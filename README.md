@@ -32,6 +32,11 @@ device, a kernel from kernel.org with ROCKNIX's patches and device tree, a
 bootloader built from source, and a card image from `genimage`. plastron is
 reference only; no xylem work happens in it.
 
+It is one distro for the Rockchip RK356x family of handhelds. What every
+board shares is in `buildroot/common`; a board's folder holds only what is its
+own, and `make BOARD=name` builds its image. The RG DS Plus is the first
+board and the default.
+
 ROCKNIX already supports the RG DS Plus (`rk3568-anbernic-rg-ds-plus.dts`, ALSA
 UCM, input and audio configs), so its kernel patches, config and device tree
 are the starting point.
@@ -40,10 +45,17 @@ are the starting point.
 
 ```
 buildroot/              a Buildroot external tree (BR2_EXTERNAL)
-  board/rgdsplus/       the RG DS Plus: kernel config, patches, device tree,
-                        bootloader, card layout, rootfs overlay
+  common/               every RK356x board: the kernel's patches and config,
+                        U-Boot's patches, the common overlay and config
+                        fragment, post-build.sh
+  board/rgdsplus/       the RG DS Plus: its config fragment, device tree,
+                        bootloader, U-Boot series, card layout and overlay
+  package/              xylem's own packages (the boot screen)
+scripts/                the build, the bootloader's build, and what talks to
+                        a unit over the cable (boot times, soaks, the trail)
 docs/                   bring-up notes and the plan
 local/                  per-person, never pushed (keys, drafts, the stock image)
+THIRD-PARTY.md          what in an image isn't xylem's, and where it is from
 ```
 
 ## License

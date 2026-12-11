@@ -2,11 +2,49 @@
 # Runs inside the build container. /src is this repository (read-only); /work is
 # a Docker volume, because Buildroot needs a case-sensitive filesystem and the
 # Mac's isn't.
+#
+#   build.sh BOARD [make targets...]
+#
+# Configures Buildroot for one board into /work/output-BOARD, from two
+# fragments: buildroot/common/common.config, what every RK356x board's image
+# has, then buildroot/board/BOARD/BOARD.config over it. Then it checks that
+# every line of both made it into the final config, and builds.
+#
+# Buildroot builds each package once and doesn't notice when its inputs in
+# this repository change. So before it builds, this rebuilds what those inputs
+# belong to when they differ from the last build's:
+#
+#   the kernel's patches              the kernel, unpacked and patched again
+#   the kernel's config or fragments  the kernel, reconfigured
+#   the board's device tree           the kernel, built again
+#   the busybox fragment              busybox
+#   the board's boot.cmd              the boot script
+#   a package of ours built from the tree (package/*, SITE_METHOD = local)
+#                                     that package, every time (they're small)
+#
+# Not noticed: a Buildroot option turned on or off for a package that is
+# already built, and a file taken out of an overlay (Buildroot never deletes
+# from the root). After either, `make rebuild`.
 set -eu
 
+BOARD=${1:?usage: build.sh BOARD [make targets...]}
+shift
+
+X=/src/buildroot
 BUILDROOT_VERSION=2026.02.3
 BUILDROOT=/work/buildroot-$BUILDROOT_VERSION
-OUTPUT=${XYLEM_OUTPUT:-/work/output}
+OUTPUT=${XYLEM_OUTPUT:-/work/output-$BOARD}
+FRAGMENTS="$X/common/common.config $X/board/$BOARD/$BOARD.config"
+
+die() { echo "build: $*" >&2; exit 1; }
+
+case $BOARD in
+""|*[!a-z0-9]*) die "no board '$BOARD'" ;;
+esac
+[ -d "$X/board/$BOARD" ] || die "no board '$BOARD' (buildroot/board has: $(ls "$X/board" | tr '\n' ' '))"
+for f in $FRAGMENTS; do
+	[ -f "$f" ] || die "$f is missing"
+done
 
 mkdir -p /work/dl
 if [ ! -d "$BUILDROOT" ]; then
@@ -15,5 +53,131 @@ if [ ! -d "$BUILDROOT" ]; then
 	tar -C /work -xf "$tarball"
 fi
 
-make -C "$BUILDROOT" O="$OUTPUT" BR2_EXTERNAL=/src/buildroot BR2_DL_DIR=/work/dl rgdsplus_defconfig
+# ── The Buildroot config ────────────────────────────────────────────────
+make -C "$BUILDROOT" O="$OUTPUT" BR2_EXTERNAL="$X" BR2_DL_DIR=/work/dl \
+	defconfig BR2_DEFCONFIG="$X/common/common.config"
+CONFIG_=BR2_ "$BUILDROOT/support/kconfig/merge_config.sh" -m -O "$OUTPUT" \
+	"$OUTPUT/.config" "$X/board/$BOARD/$BOARD.config"
+make -C "$OUTPUT" olddefconfig
+
+# A fragment line in a final config: a setting exactly; an "is not set" as
+# anything but set (an option whose dependency went is just absent)
+has_line() {
+	case $2 in
+	"# "*) o=${2#\# }; o=${o%% *}; ! grep -q "^$o=" "$1" ;;
+	*) grep -qxF -- "$2" "$1" ;;
+	esac
+}
+
+# Every setting line in the fragments, exactly, in the final config, but for
+# one a later fragment sets again (a board's over the common one)
+later=" $FRAGMENTS "
+for f in $FRAGMENTS; do
+	later=" ${later#* "$f" }"
+	grep -E '^(BR2_[A-Za-z0-9_]+=|# BR2_[A-Za-z0-9_]+ is not set$)' "$f" | while IFS= read -r line; do
+		o=${line#\# }; o=${o%%[= ]*}
+		# shellcheck disable=SC2086
+		[ -n "${later# }" ] && grep -qE "^(# )?$o[= ]" $later && continue
+		has_line "$OUTPUT/.config" "$line" || { echo "build: not in the final config: $line (${f#/src/})" >&2; echo x; }
+	done
+done > "$OUTPUT/.xylem-missing"
+if [ -s "$OUTPUT/.xylem-missing" ]; then
+	die "$(wc -l < "$OUTPUT/.xylem-missing") fragment line(s) dropped; stopping"
+fi
+grep -qxF "BR2_XYLEM_BOARD=\"$BOARD\"" "$OUTPUT/.config" ||
+	die "buildroot/board/$BOARD/$BOARD.config doesn't say BR2_XYLEM_BOARD=\"$BOARD\""
+
+# ── What Buildroot wouldn't notice ──────────────────────────────────────
+# A value from the final config, with the tree's path in place of its variable
+setting() {
+	sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$OUTPUT/.config" |
+		sed -e 's#$(BR2_EXTERNAL_XYLEM_PATH)#/src/buildroot#g'
+}
+# The files given (folders by what's in them), as one hash. None given (a
+# setting that's empty) is the hash of nothing: find with no path would walk
+# the current folder, all of /work.
+hash_of() {
+	[ $# -gt 0 ] || { printf '' | sha256sum | cut -d' ' -f1; return; }
+	# shellcheck disable=SC2086
+	find "$@" -type f 2> /dev/null | LC_ALL=C sort | xargs -r cat | sha256sum | cut -d' ' -f1
+}
+# changed NAME HASH: whether it differs from the last build's, which it
+# then replaces. No record yet counts as changed only if `built` says the
+# thing was built before (a first build has nothing to redo).
+changed() {
+	have=$(cat "$OUTPUT/.xylem-$1" 2> /dev/null || true)
+	echo "$2" > "$OUTPUT/.xylem-$1"
+	[ "$have" != "$2" ]
+}
+built() { ls -d "$OUTPUT"/build/"$1"-[0-9]* > /dev/null 2>&1; }
+
+# Our own packages, built from the tree
+for p in "$X"/package/*/; do
+	n=$(basename "$p")
+	grep -qE '_SITE_METHOD *= *local' "$p/$n.mk" 2> /dev/null && make -s -C "$OUTPUT" "$n-dirclean"
+done
+
+# The kernel: its patches (the pool's folder, and a board's own after it)
+kpatches=$(setting BR2_LINUX_KERNEL_PATCH)
+# shellcheck disable=SC2086
+if changed linux-patches "$(hash_of $kpatches)" && built linux; then
+	echo "build: the kernel's patches changed; unpacking and patching it again"
+	make -C "$OUTPUT" linux-dirclean
+	rm -f "$OUTPUT/.xylem-linux-config" "$OUTPUT/.xylem-linux-dts"
+fi
+# its config, and a board's fragments over it
+kconf=$(setting BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE)
+kfrags=$(setting BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES)
+# shellcheck disable=SC2086
+if changed linux-config "$(cat "$kconf" $kfrags | sha256sum | cut -d' ' -f1)" && built linux; then
+	echo "build: the kernel's config changed; configuring it again"
+	make -C "$OUTPUT" linux-reconfigure
+fi
+# and the board's device tree, which external.mk copies in before each build
+if changed linux-dts "$(hash_of "$X/board/$BOARD/dts")" && built linux; then
+	echo "build: the device tree changed; building the kernel again"
+	make -C "$OUTPUT" linux-rebuild
+fi
+# A board's kernel fragments, checked as the Buildroot ones are
+if [ -n "$kfrags" ]; then
+	make -C "$OUTPUT" linux-configure
+	kdotconfig=$(ls -d "$OUTPUT"/build/linux-[0-9]*/.config | head -1)
+	for f in $kfrags; do
+		grep -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set$)' "$f" | while IFS= read -r line; do
+			has_line "$kdotconfig" "$line" || { echo "build: not in the kernel's config: $line (${f#/src/})" >&2; echo x; }
+		done
+	done > "$OUTPUT/.xylem-kmissing"
+	[ ! -s "$OUTPUT/.xylem-kmissing" ] ||
+		die "$(wc -l < "$OUTPUT/.xylem-kmissing") kernel fragment line(s) dropped; stopping"
+fi
+
+# busybox's fragment
+# shellcheck disable=SC2046
+if changed busybox-fragment "$(hash_of $(setting BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES))" && built busybox; then
+	echo "build: busybox's fragment changed; building it again"
+	make -C "$OUTPUT" busybox-dirclean
+fi
+
+# The boot script, which host-uboot-tools makes from the board's boot.cmd.
+# Its build step makes the script and its install step only copies it, so
+# the package is built again: installing again would copy the old one back.
+if changed boot-cmd "$(hash_of "$(setting BR2_PACKAGE_HOST_UBOOT_TOOLS_BOOT_SCRIPT_SOURCE)")" && built host-uboot-tools; then
+	echo "build: boot.cmd changed; making the boot script again"
+	make -C "$OUTPUT" host-uboot-tools-rebuild
+fi
+
+# What the card image is, for the Makefile's copy-out to name it by: written
+# only by a build that made the image, from the root that went into it (a
+# development root has the SSH key, a release has none: post-build.sh). An
+# image a build didn't make again keeps no stamp, and copy-out refuses it.
+variant=$OUTPUT/images/xylem-variant
+rm -f "$variant"
+touch "$OUTPUT/.xylem-build-start"
 make -C "$OUTPUT" "$@"
+if [ "$OUTPUT/images/sdcard.img" -nt "$OUTPUT/.xylem-build-start" ]; then
+	if [ -e "$OUTPUT/target/root/.ssh/authorized_keys" ]; then
+		echo dev > "$variant"
+	else
+		echo release > "$variant"
+	fi
+fi
