@@ -1,0 +1,160 @@
+#!/bin/sh
+# The panel's refresh rate: a frontend's Refresh Rate setting (Leaf's, as
+# stock Leaf has it on LoongOS: 60, 100 or 120 Hz on the MLP1). Weston drives
+# the panel, so the rate is Weston's output mode. This keeps the board's rates
+# (/etc/xylem/display-rates), remembers the one chosen, gives Weston its
+# configuration at each start (xylem-weston) and has Weston restarted when the
+# choice changes while a frontend's start runs it. A board with no rate table
+# (the RG DS Plus) offers nothing: its panel's own mode only.
+#
+#   xylem-display rates        the rates the panel offers, low to high, on
+#                              one line ("60 100 120"); nothing on a board
+#                              with no table (its panel's own mode only)
+#   xylem-display rate         the rate chosen; the panel's own until one is
+#   xylem-display rate HZ      choose HZ: kept on the data partition, and
+#                              Weston restarted at it if a frontend's start
+#                              runs it, through the hook that start installs
+#                              (/etc/xylem/weston-restart: 0 restarted, 3 no
+#                              Weston of its own runs, anything else failed);
+#                              another Weston takes it at its next start. Its
+#                              clients lose it: the frontend starts its own
+#                              again.
+#   xylem-display info         key=value lines, for an app: rates, rate (the
+#                              choice), running (the rate the running Weston
+#                              was started at; empty before one was)
+#   xylem-display weston-ini   Weston's configuration at the chosen rate:
+#                              writes /run/xylem/weston.ini and prints its
+#                              path, and puts the rate in
+#                              /run/xylem/display-rate
+#
+# `rate HZ` exits 1 with a message when HZ isn't offered, the choice couldn't
+# be kept, or Weston didn't come back at HZ; the others always answer.
+#
+# A program that asks often (a frontend's daemon, at each status) reads the rate
+# the running Weston was started at from /run/xylem/display-rate, one line.
+#
+# The choice is /data/xylem/display/rate. One the table doesn't offer (an
+# older image's, another board's) reads as the panel's own rate. Messages go
+# to the kernel log.
+
+TABLE=/etc/xylem/display-rates
+BASE=/etc/xylem/weston.ini
+DIR=/data/xylem/display
+STATE=$DIR/rate
+RUNDIR=/run/xylem
+RUNNING=$RUNDIR/display-rate
+INI=$RUNDIR/weston.ini
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+log() { echo "xylem-display: $*" > /dev/kmsg; }
+fail() {
+	echo "xylem-display: $*" >&2
+	log "$*"
+	exit 1
+}
+
+# The table's rate lines: "HZ MODE..."
+table() { [ -f "$TABLE" ] && grep -E '^[0-9]+[[:space:]]' "$TABLE"; }
+rates() {
+	r=$(table | awk '{ print $1 }' | sort -n)
+	[ -z "$r" ] || echo $r
+}
+mode_of() { table | awk -v hz="$1" '$1 == hz { $1 = ""; sub(/^ +/, ""); print; exit }'; }
+own_rate() { table | awk '$2 == "panel" { print $1; exit }'; }
+
+chosen() {
+	r=$(cat "$STATE" 2> /dev/null)
+	case $r in
+	"" | *[!0-9]*) r= ;;
+	esac
+	if [ -n "$r" ] && [ -n "$(mode_of "$r")" ]; then
+		echo "$r"
+	else
+		own_rate
+	fi
+}
+
+# At every Weston start, so one awk for all of it (30 ms as separate tools,
+# 2026-12-06): the table, then the board's file copied with mode= put in
+# [output] after its name= (the board's file has one output). A choice the
+# table doesn't offer, or a file with no name= there, gives the panel's own.
+weston_ini() {
+	[ -d "$RUNDIR" ] || mkdir -p "$RUNDIR" || return 1
+	if [ ! -s "$TABLE" ]; then
+		rm -f "$RUNNING"
+		cp "$BASE" "$INI.new" && mv "$INI.new" "$INI" && echo "$INI"
+		return
+	fi
+	want=
+	[ -f "$STATE" ] && read -r want < "$STATE"
+	awk -v want="$want" -v out="$INI.new" -v rate="$RUNNING" '
+		FNR == NR {
+			if ($1 ~ /^[0-9]+$/ && NF >= 2) {
+				m = $0
+				sub(/^[0-9]+[ \t]+/, "", m)
+				mode[$1] = m
+				if ($2 == "panel" && own == "") own = $1
+			}
+			next
+		}
+		FNR == 1 {
+			r = (want != "" && want in mode) ? want : own
+			m = (r != "" && mode[r] != "panel") ? mode[r] : ""
+		}
+		{ print > out }
+		/^\[/ { o = ($0 == "[output]") }
+		o && /^name=/ && m != "" && !done { print "mode=" m > out; done = 1 }
+		END {
+			if (m != "" && !done) r = own
+			print r > rate
+		}
+	' "$TABLE" "$BASE" || return 1
+	mv "$INI.new" "$INI" && echo "$INI"
+}
+
+set_rate() {
+	hz=$1
+	case $hz in
+	"" | *[!0-9]*) fail "not a rate: $hz" ;;
+	esac
+	[ -n "$(mode_of "$hz")" ] || fail "$hz Hz isn't offered here (rates: $(rates))"
+	mountpoint -q /data || fail "no data partition at /data: the rate can't be kept"
+	{ mkdir -p "$DIR" && echo "$hz" > "$STATE.new" && mv "$STATE.new" "$STATE"; } ||
+		fail "couldn't write $STATE"
+	sync "$STATE" 2> /dev/null
+	log "$hz Hz chosen"
+	[ -x /etc/xylem/weston-restart ] || return 0
+	/etc/xylem/weston-restart
+	case $? in
+	0) ;;
+	3) return 0 ;; # no Weston of the frontend's start runs: the next one starts at HZ
+	*) fail "Weston didn't come back at $hz Hz" ;;
+	esac
+	now=$(cat "$RUNNING" 2> /dev/null)
+	[ "$now" = "$hz" ] || fail "Weston runs at ${now:-an unknown rate}, not $hz Hz"
+}
+
+case "${1:-}" in
+rates)
+	rates
+	;;
+rate)
+	if [ $# -ge 2 ]; then
+		set_rate "$2"
+	else
+		chosen
+	fi
+	;;
+info)
+	echo "rates=$(rates)"
+	echo "rate=$(chosen)"
+	echo "running=$(cat "$RUNNING" 2> /dev/null)"
+	;;
+weston-ini)
+	weston_ini || fail "couldn't write $INI"
+	;;
+*)
+	echo "usage: xylem-display rates|rate [HZ]|info|weston-ini" >&2
+	exit 2
+	;;
+esac

@@ -1,0 +1,51 @@
+#!/bin/sh
+# xylem-weston: Weston on the panel, the compositor every frontend runs in
+# (Buildroot's Weston 14 with xylem's two patches, the one stock LoongOS uses
+# too). It runs until Weston ends. A frontend's start runs it, and runs it
+# again if Weston goes; by hand, over SSH, for a test.
+#
+# 1. eudev started, every device announced, the queue settled; stamped
+#    udev-settled. eudev is Weston's, not rcS's, so a boot to SSH doesn't
+#    wait on it. Skipped when udevd already runs.
+# 2. The GPU's driver loaded (xylem-gpu load); stamped mali-loaded.
+# 3. Weston on the DRM back end with the kiosk shell (every window
+#    fullscreen), the board's /etc/xylem/weston.ini (its outputs: the RG DS
+#    Plus's top panel only), at the refresh rate xylem-display gives it, no
+#    input required. libseat's built-in backend, as root. Its first frame on
+#    the panel is stamped first-frame (xylem-frame), its socket's appearance
+#    weston-ready.
+#
+# Clients: XDG_RUNTIME_DIR=/run/xylem/xdg WAYLAND_DISPLAY=wayland-1. Weston's
+# log is /run/xylem/weston.log. From Green Genes' Weston mode
+# (/etc/gg/modes/weston), which beta 1's Leaf start ran.
+XDG=/run/xylem/xdg
+
+if ! pidof udevd > /dev/null; then
+	udevd --daemon
+	udevadm trigger --type=subsystems --action=add
+	udevadm trigger --type=devices --action=add
+	udevadm settle --timeout=10
+	xylem-mark udev-settled
+fi
+
+xylem-gpu load && xylem-mark "$(xylem-gpu now)-loaded"
+
+mkdir -p "$XDG"
+chmod 700 "$XDG"
+export XDG_RUNTIME_DIR=$XDG
+export LIBSEAT_BACKEND=builtin
+
+config=$(/usr/sbin/xylem-display weston-ini 2> /dev/null)
+[ -f "$config" ] || config=/etc/xylem/weston.ini
+
+xylem-frame first-frame
+weston --backend=drm --drm-device=card0 --shell=kiosk-shell.so \
+	--socket=wayland-1 --idle-time=0 --config="$config" \
+	--log=/run/xylem/weston.log &
+i=0
+while [ ! -S "$XDG/wayland-1" ] && [ $i -lt 400 ]; do
+	sleep 0.05
+	i=$((i + 1))
+done
+[ -S "$XDG/wayland-1" ] && xylem-mark weston-ready
+wait

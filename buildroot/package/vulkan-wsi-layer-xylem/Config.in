@@ -1,0 +1,23 @@
+config BR2_PACKAGE_VULKAN_WSI_LAYER_XYLEM
+	bool "vulkan-wsi-layer-xylem"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on !BR2_STATIC_LIBS
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_10 # C++20
+	depends on BR2_PACKAGE_WAYLAND
+	select BR2_PACKAGE_VULKAN_HEADERS
+	select BR2_PACKAGE_VULKAN_LOADER
+	select BR2_PACKAGE_LIBDRM
+	select BR2_PACKAGE_WAYLAND_PROTOCOLS
+	help
+	  Arm's Vulkan WSI layer, an implicit layer that gives a Vulkan
+	  driver without Wayland surfaces (the Mali blob) the
+	  VK_KHR_wayland_surface extension, presenting through dma-bufs
+	  from the system DMA-BUF heap. Wayland and headless back ends;
+	  the blob's own VK_KHR_display is left to the blob. With
+	  Green Genes' patches, a compositor without the explicit-sync
+	  protocol (sway on the blob) gets frames too: the layer waits
+	  for each one to render before it commits it.
+	  DISABLE_WSI_LAYER=1 turns it off for a program.
+
+	  https://gitlab.freedesktop.org/mesa/vulkan-wsi-layer

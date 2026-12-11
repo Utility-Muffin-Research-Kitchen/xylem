@@ -16,3 +16,31 @@ define XYLEM_LINUX_ADD_DTS
 	done
 endef
 LINUX_PRE_BUILD_HOOKS += XYLEM_LINUX_ADD_DTS
+
+# SQLite with FTS5: a frontend's library search tables are FTS5 ("no such
+# module: fts5" without it). Buildroot has no option for it, so on its
+# configure line. Buildroot doesn't notice the change on a tree already
+# built: make rebuild.
+SQLITE_CONF_OPTS += --fts5
+
+# SDL2 with Vulkan: Buildroot configures it with --disable-video-vulkan, so
+# an SDL program that asks for a Vulkan window gets "Vulkan support is either
+# not configured in SDL..." although the image has the blob's Vulkan and
+# Arm's WSI layer for Wayland. SDL loads libvulkan itself when asked, with its
+# own headers: nothing more to build or link. The later option wins on the
+# configure line.
+SDL2_CONF_OPTS += --enable-video-vulkan
+
+# Without D-Bus, if the image has it (the radios bring it): SDL would look
+# for a session bus at every start, which nothing here has
+ifeq ($(BR2_PACKAGE_DBUS),y)
+SDL2_CONF_OPTS += --disable-dbus
+endif
+
+# BlueZ's state folder in the root is a link to the data partition
+# (common/post-build.sh), which its install takes for a folder: gone before a
+# rebuild installs again, put back by the post-build
+define XYLEM_BLUEZ_STATE_LINK
+	if [ -L $(TARGET_DIR)/var/lib/bluetooth ]; then rm -f $(TARGET_DIR)/var/lib/bluetooth; fi
+endef
+BLUEZ5_UTILS_PRE_INSTALL_TARGET_HOOKS += XYLEM_BLUEZ_STATE_LINK

@@ -1,12 +1,14 @@
 #!/bin/sh
 # What every board's root gets once Buildroot has filled it, on every build.
 #
-# A release, the default, has no way in: no SSH key and no dropbear at boot.
-# Until the card's setup file can bring a key and turn SSH on, that means
-# nobody can log in, which is what an image for someone else wants.
+# A release, the default, has no SSH key and no dropbear at boot: the setup
+# file on the card's LEAF drive brings a key and turns SSH on
+# (/usr/sbin/xylem-setup, xylem-ssh), so nobody logs in who hasn't put a key
+# there, which is what an image for someone else wants.
 # `make DEV=1` (XYLEM_DEV) makes a development image: your key from
 # local/authorized_keys and dropbear started by rcS. local/ is gitignored, so
-# the key never lands in the repository. The root is the same otherwise.
+# the key never lands in the repository. The root is the same otherwise, but
+# for where dropbear keeps its host keys.
 #
 # Both come from one build folder, so each step here undoes the other
 # variant's: Buildroot never takes a file out of the root by itself.
@@ -23,10 +25,17 @@ if [ -n "${XYLEM_DEV:-}" ]; then
 	# dropbear's script back under the name rcS runs, if a release build
 	# here moved it aside
 	[ -f "$INITD/S50dropbear" ] || mv "$INITD/dropbear" "$INITD/S50dropbear"
+	# Host keys in RAM, made again every boot, as Buildroot has them: rcS
+	# starts dropbear before /data/xylem/ssh can be counted on
+	ln -sfn /var/run/dropbear "$TARGET_DIR/etc/dropbear"
 else
 	rm -rf "$TARGET_DIR/root/.ssh"
-	# Kept, under a name rcS doesn't run, for whatever turns SSH on later
+	# Kept, under a name rcS doesn't run: xylem-ssh starts dropbear once the
+	# setup file has turned SSH on
 	[ ! -f "$INITD/S50dropbear" ] || mv -f "$INITD/S50dropbear" "$INITD/dropbear"
+	# Host keys on the data partition, where xylem-ssh makes them, so the
+	# unit keeps its key from one boot to the next
+	ln -sfn /data/xylem/ssh "$TARGET_DIR/etc/dropbear"
 fi
 
 # rcS runs only what xylem needs: the USB gadget (S10usbgadget, which also
@@ -36,12 +45,37 @@ fi
 #   S01syslogd   busybox: dmesg and pstore cover logging
 #   S02klogd     busybox: likewise
 #   S02sysctl    busybox: no sysctl.conf settings
-#   S11modules   init scripts: the kernel has no modules
+#   S11modules   init scripts: nothing loads a module at boot; xylem-radio and
+#                xylem-gpu load their own when asked
 #   S40network   ifupdown-scripts: only loopback, now in S10usbgadget
 #   S50crond     busybox: nothing to schedule
-for script in S01seedrng S01syslogd S02klogd S02sysctl S11modules S40network S50crond; do
+#   S10udevd     eudev: xylem-weston starts it, so a boot to SSH doesn't
+#                wait on udev
+for script in S01seedrng S01syslogd S02klogd S02sysctl S10udevd S11modules S40network S50crond; do
 	rm -f "$INITD/$script"
 done
+
+# Mount points for /etc/init.d/storage: the data partition, the games
+# partition and the second card. The root stays read-only, so they can't be
+# made at boot, and empty folders don't survive git.
+install -d -m 755 "$TARGET_DIR/data" "$TARGET_DIR/mnt/sdcard" "$TARGET_DIR/roms"
+
+# The radios (xylem-radio): nothing of Bluetooth starts at boot by itself,
+# and BlueZ's state (its pairings) lives on the data partition
+if [ -x "$TARGET_DIR/usr/sbin/xylem-radio" ]; then
+	rm -f "$TARGET_DIR/etc/init.d/S30dbus-daemon" "$TARGET_DIR/etc/init.d/S30dbus" \
+		"$TARGET_DIR/etc/init.d/S40bluetoothd"
+	mkdir -p "$TARGET_DIR/var/lib"
+	[ -L "$TARGET_DIR/var/lib/bluetooth" ] || rm -rf "$TARGET_DIR/var/lib/bluetooth"
+	ln -sfn /data/xylem/bluetooth "$TARGET_DIR/var/lib/bluetooth"
+fi
+
+# fsck.fat where a frontend's card repair looks for it, as on stock firmware;
+# dosfstools installs it in /sbin
+if [ -x "$TARGET_DIR/sbin/fsck.fat" ]; then
+	mkdir -p "$TARGET_DIR/usr/sbin"
+	ln -sf ../../sbin/fsck.fat "$TARGET_DIR/usr/sbin/fsck.fat"
+fi
 
 # Finder leaves .DS_Store files in the overlay folders on a Mac
 find "$TARGET_DIR" -name .DS_Store -delete
@@ -72,6 +106,18 @@ PRETTY_NAME="xylem $version"
 VARIANT_ID=$board
 EOT
 ln -s ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
+
+# The system's EGL, GLES and GBM are the Mali blob's wrappers
+# (package/libmali-xylem), and no Mesa driver is in the root: checked, or
+# the build stops
+if [ -d "$TARGET_DIR/usr/lib/mali" ]; then
+	for f in libEGL.so.1 libGLESv2.so.2 libGLESv1_CM.so.1 libgbm.so.1; do
+		[ -f "$TARGET_DIR/usr/lib/$f" ] && [ ! -L "$TARGET_DIR/usr/lib/$f" ] ||
+			{ echo "post-build: usr/lib/$f isn't the Mali blob's wrapper" >&2; exit 1; }
+	done
+	[ ! -e "$TARGET_DIR/usr/lib/dri" ] && [ ! -e "$TARGET_DIR/usr/lib/gbm" ] ||
+		{ echo "post-build: a Mesa driver in the root (usr/lib/dri or usr/lib/gbm)" >&2; exit 1; }
+fi
 
 # What in the image isn't xylem's, and where it comes from
 install -D -m 0644 "$BR2_EXTERNAL_XYLEM_PATH/../THIRD-PARTY.md" \
@@ -112,6 +158,18 @@ if [ -z "${XYLEM_DEV:-}" ]; then
 	done
 	if [ -e "$INITD/S50dropbear" ]; then
 		echo "post-build: a release's rcS would start dropbear (etc/init.d/S50dropbear)" >&2
+		bad=1
+	fi
+	# The way in a release has: the setup file, the SSH switch, the debug
+	# report, and init running the setup file
+	for f in usr/sbin/xylem-setup usr/sbin/xylem-ssh usr/sbin/xylem-report; do
+		[ -x "$TARGET_DIR/$f" ] || { echo "post-build: not in a release's root, or not executable: $f" >&2; bad=1; }
+	done
+	grep -qx '::once:/usr/sbin/xylem-setup boot' "$TARGET_DIR/etc/inittab" ||
+		{ echo "post-build: a release's inittab doesn't run xylem-setup" >&2; bad=1; }
+	# The root stays read-only in use: nothing in init's table may remount it
+	if grep -v '^#' "$TARGET_DIR/etc/inittab" | grep -q 'remount,rw'; then
+		echo "post-build: etc/inittab would remount the root read-write" >&2
 		bad=1
 	fi
 	[ -z "$bad" ] || { echo "post-build: not a release; stopping (make DEV=1 for a development image)" >&2; exit 1; }

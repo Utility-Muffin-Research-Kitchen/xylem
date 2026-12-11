@@ -7,8 +7,9 @@ here and what's still open.
 ## What you need
 
 - The RG DS Plus, and its stock SD card.
-- A second microSD card for xylem. The image is about 320 MB, so any size
-  works (Eric's is 128 GB).
+- A second microSD card for xylem, 4 GB or more. The image is about 1.4 GB
+  (boot, root and data); the first boot keeps 1 GiB after it for a second
+  root and makes the rest of the card a games partition (Eric's is 128 GB).
 - A USB-C cable that carries data (some only charge), and a card reader.
 - A Mac or a Linux machine with Docker (Docker Desktop on a Mac). Everything
   builds in a container; nothing else to install.
@@ -104,6 +105,13 @@ screens light. Both screens show the xylem boot screen, with how long the boot
 took: the picture (about 0.49 s from the bootloader's start) and SSH up
 (about 0.61 s). An LED that stays amber means the boot never got to the
 picture. The bottom LED is lit while the battery charges.
+
+On a new card, the first boot also makes the games partition: after SSH is up,
+it adds an exFAT partition, labelled LEAF, over the rest of the card and
+mounts it at `/mnt/sdcard` (`/etc/init.d/storage`; what it did goes to the
+kernel log and to `xylem.log` on that partition). Every boot after that checks
+it and mounts it, and writes nothing. On a computer, Windows shows only that
+partition; a Mac shows BOOT too.
 
 ## 6. Log in
 

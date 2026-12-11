@@ -1,0 +1,13 @@
+config BR2_PACKAGE_XYLEM_TOOLS
+	bool "xylem-tools"
+	help
+	  xylem's small programs and the init scripts that go with them:
+	  xylem-mark (a stamp in the kernel log, on the boot screen's
+	  clock, from U-Boot's start), xylem-frame (the first picture the
+	  next display client puts up), the stamp at the end of rcS,
+	  xylem-screen (a screen of text for the OS's own screens, when no
+	  compositor runs), xylem-key (the keys, for shell scripts),
+	  xylem-gpu (the GPU's kernel driver), xylem-weston (Weston on the
+	  panel) and xylem-kmsgrab, also /usr/bin/kmsgrab (what the panel
+	  shows, as stock LoongOS's kmsgrab gives it), and xylem-poweron,
+	  the init that keeps a unit a charger switched on off.

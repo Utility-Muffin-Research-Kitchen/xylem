@@ -1,0 +1,10 @@
+#!/bin/sh
+# The cable's number kept on the data partition (the setup file's cable=NN):
+# after dropbear, so SSH doesn't wait for the data partition's mount.
+# S10usbgadget starts the gadget with the board's number; this mounts the data
+# partition (storage data) and restarts the gadget only when the number kept
+# there is another.
+case "$1" in
+start) /etc/init.d/S10usbgadget cable ;;
+esac
+exit 0

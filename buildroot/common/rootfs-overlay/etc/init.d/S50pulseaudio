@@ -1,0 +1,59 @@
+#!/bin/sh
+# The sound server, in place of Buildroot's S50pulseaudio, which runs
+# PulseAudio in system mode (this image has no pulse user for it) with udev
+# detection (no udevd at boot).
+#
+# 1. The board's mixer, by /etc/xylem/mixer (a script, run once its cards are
+#    there: XYLEM_PA_CARDS in /etc/xylem/board, up to 3 s each).
+# 2. PulseAudio as root in its per-user mode with the board's
+#    /etc/pulse/xylem.pa (the cards named, a socket at /run/pulse/native),
+#    started in the background so it doesn't hold up rcS. Clients find it by
+#    /etc/pulse/client.conf; ALSA clients go through it by /etc/asound.conf.
+#
+# Its home is in /run: the root is read-only, and without a ~/.config/pulse
+# it can make or find it quits at once ("Failed to create secure
+# directory"). The volumes it would restore go with the boot; a frontend sets
+# its own. From Green Genes' hardware pass, on both boards.
+XYLEM_PA_CARDS=
+[ ! -r /etc/xylem/board ] || . /etc/xylem/board
+
+start() {
+	for c in $XYLEM_PA_CARDS; do
+		n=0
+		while [ ! -e "/proc/asound/$c" ] && [ "$n" -lt 30 ]; do
+			n=$((n + 1))
+			usleep 100000
+		done
+	done
+	[ -r /etc/xylem/mixer ] && sh /etc/xylem/mixer
+	mkdir -p /run/pulse/home/.config
+	export HOME=/run/pulse/home
+	exec setsid /usr/bin/pulseaudio -n -F /etc/pulse/xylem.pa \
+		--daemonize=no --exit-idle-time=-1 --disallow-exit \
+		--log-target=file:/run/pulse/pulseaudio.log
+}
+
+case "$1" in
+start)
+	[ -r /etc/pulse/xylem.pa ] || exit 0
+	start < /dev/null > /dev/null 2>&1 &
+	;;
+stop)
+	# Waits up to 2 s for it to go, so nothing holds the sound card or files
+	# when init unmounts the cards and remounts the root read-only next at
+	# shutdown
+	kill $(pidof pulseaudio) 2> /dev/null
+	n=0
+	while pidof pulseaudio > /dev/null && [ "$n" -lt 20 ]; do
+		usleep 100000
+		n=$((n + 1))
+	done
+	;;
+restart)
+	"$0" stop; sleep 1; "$0" start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+	;;
+esac

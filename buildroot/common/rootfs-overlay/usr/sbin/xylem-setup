@@ -1,0 +1,218 @@
+#!/bin/sh
+# The setup file on the LEAF drive (baseos-features.md item 9): headless first
+# setup of a release image, which has no SSH key and SSH off.
+# init runs `xylem-setup boot` once per start, after the storage script has
+# mounted the data and games partitions (inittab).
+#
+# At the top of the LEAF drive (/mnt/sdcard), either or both:
+#
+#   xylem-setup.txt   key=value lines (# starts a comment, unknown keys are
+#                     ignored):
+#                       hostname=NAME   the unit's name: letters, digits and
+#                                       "-", at most 63, not starting or
+#                                       ending with "-"
+#                       ssh=on|off      turn SSH on or off
+#                       cable=NN        the cable network's number: the unit
+#                                       at 10.NN.0.1, the computer 10.NN.0.2;
+#                                       the board's own (the default: 60 on
+#                                       the RG DS Plus, 61 on the MLP1) or 63
+#                                       to 99, so a second unit on the same
+#                                       computer doesn't clash (60, 61 and 62
+#                                       are the RG DS Plus's, the MLP1's and
+#                                       the RG DS's). Applied at once: the
+#                                       computer sees the cable unplugged and
+#                                       plugged back in.
+#   authorized_keys   SSH public keys, one per line, as OpenSSH writes them
+#                     (a .pub file's line). Also read as authorized_keys.txt
+#                     (Notepad's name for it). Its keys replace root's, and SSH
+#                     is turned on, unless xylem-setup.txt says ssh=off.
+#
+# Each is read once: applied to the data partition (/data/xylem/hostname,
+# /data/xylem/cable, xylem-ssh's /data/xylem/ssh), then deleted from the card, with a line in
+# xylem.log at the drive's top saying what was done or what was wrong. A file
+# with nothing usable in it is deleted all the same (a private key copied by
+# mistake would otherwise stay on the card); the log says why.
+#
+# Then, every start: the hostname from /data/xylem/hostname, and SSH if it's
+# on (xylem-ssh boot). The cable number is S10usbgadget's to read, in rcS
+# after dropbear (S51cable). Before all that, xylem-report keeps the previous boot's kernel log
+# (pstore) on the data partition, for the debug report. Messages go to the
+# kernel log as well.
+#
+#   xylem-setup boot   init's entry
+#
+# LEAF_CARD and XYLEM_DATA_MOUNT move the drive and the data partition, and
+# XYLEM_GADGET_INIT the cable's init script (tests).
+
+CARD=${LEAF_CARD:-/mnt/sdcard}
+DATA_MOUNT=${XYLEM_DATA_MOUNT:-/data}
+DATA=$DATA_MOUNT/xylem
+SETUP=$CARD/xylem-setup.txt
+LOG=$CARD/xylem.log
+HOSTNAME_FILE=$DATA/hostname
+CABLE_FILE=$DATA/cable
+GADGET_INIT=${XYLEM_GADGET_INIT:-/etc/init.d/S10usbgadget}
+SSH_DIR=$DATA/ssh
+# The cable number this board starts with: XYLEM_CABLE in the board file
+# (/etc/xylem/board); 60 without one, as S10usbgadget has it
+XYLEM_CABLE=
+[ ! -r /etc/xylem/board ] || . /etc/xylem/board
+OWN_CABLE=${XYLEM_CABLE:-60}
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+
+say() { echo "xylem-setup: $*" > /dev/kmsg; }
+
+# One block per boot in xylem.log, as the storage script writes it
+LOGGED=
+card_log() {
+	say "$*"
+	if [ -z "$LOGGED" ]; then
+		printf '== %s, boot %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(cut -c1-8 /proc/sys/kernel/random/boot_id)" >> "$LOG"
+		LOGGED=1
+	fi
+	echo "setup: $*" >> "$LOG"
+}
+
+# A file's lines, without Windows line ends or a leading byte-order mark
+BOM=$(printf '\357\273\277')
+CR=$(printf '\r')
+lines() { sed -e "1s/^$BOM//" -e "s/$CR\$//" "$1"; }
+
+valid_hostname() {
+	echo "$1" | grep -qE '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
+}
+
+# Removes a file from the card, and the "._" copy a Mac leaves beside it
+discard() {
+	rm -f "$1" "${1%/*}/._${1##*/}"
+}
+
+# The cable network's number in use: S10usbgadget's, from the data partition
+cable_now() {
+	n=$(cat /run/xylem/cable 2> /dev/null)
+	n=${n#10.}
+	echo "${n%%.*}"
+}
+
+ssh_choice=
+apply_setup() {
+	[ -f "$SETUP" ] || return 0
+	name= cable=
+	lines "$SETUP" > /tmp/xylem-setup.$$
+	while IFS= read -r line; do
+		line=$(echo "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+		case $line in
+		"" | "#"*) continue ;;
+		*=*) ;;
+		*) card_log "xylem-setup.txt: \"$line\" isn't key=value; skipped"; continue ;;
+		esac
+		key=$(echo "${line%%=*}" | sed 's/[[:space:]]*$//' | tr 'A-Z' 'a-z')
+		value=$(echo "${line#*=}" | sed 's/^[[:space:]]*//')
+		case $key in
+		hostname)
+			if valid_hostname "$value"; then
+				name=$value
+			else
+				card_log "xylem-setup.txt: \"$value\" can't be a hostname (letters, digits and -, up to 63); kept $(hostname)"
+			fi
+			;;
+		ssh)
+			case $(echo "$value" | tr 'A-Z' 'a-z') in
+			on | yes | 1) ssh_choice=on ;;
+			off | no | 0) ssh_choice=off ;;
+			*) card_log "xylem-setup.txt: ssh is on or off, not \"$value\"; skipped" ;;
+			esac
+			;;
+		cable)
+			# The numbers the boards start with: a unit takes its own
+			# or 63 to 99, never another board's
+			others=
+			for d in "60 the RG DS Plus" "61 the MLP1" "62 the RG DS"; do
+				[ "${d%% *}" = "$OWN_CABLE" ] || others="${others:+$others, }$d"
+			done
+			case $value in
+			"$OWN_CABLE" | 6[3-9] | [7-9][0-9]) cable=$value ;;
+			60 | 61 | 62) card_log "xylem-setup.txt: cable $value is another device's ($others); use $OWN_CABLE or 63 to 99" ;;
+			*) card_log "xylem-setup.txt: cable is $OWN_CABLE or 63 to 99, not \"$value\"; skipped" ;;
+			esac
+			;;
+		*) say "xylem-setup.txt: unknown key $key, ignored" ;;
+		esac
+	done < /tmp/xylem-setup.$$
+	rm -f /tmp/xylem-setup.$$
+	if [ -n "$name" ]; then
+		echo "$name" > "$HOSTNAME_FILE.new" && mv "$HOSTNAME_FILE.new" "$HOSTNAME_FILE" && { sync "$HOSTNAME_FILE" 2> /dev/null; true; } &&
+			card_log "hostname $name"
+	fi
+	if [ -n "$cable" ]; then
+		echo "$cable" > "$CABLE_FILE.new" && mv "$CABLE_FILE.new" "$CABLE_FILE" && sync "$CABLE_FILE" 2> /dev/null
+		if [ "$cable" = "$(cable_now)" ]; then
+			card_log "cable network 10.$cable.0.1 (already)"
+		elif "$GADGET_INIT" restart > /dev/null 2>&1; then
+			card_log "cable network 10.$cable.0.1 (the computer is 10.$cable.0.2)"
+		else
+			card_log "cable network 10.$cable.0.1 from the next start (couldn't restart it now)"
+		fi
+	fi
+	discard "$SETUP"
+}
+
+apply_keys() {
+	keys=
+	for f in "$CARD/authorized_keys" "$CARD/authorized_keys.txt"; do
+		[ -f "$f" ] && { keys=$f; break; }
+	done
+	[ -n "$keys" ] || return 0
+	mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR"
+	# A key line: a key type, then the key, maybe after options
+	lines "$keys" | grep -E '(^|[[:space:]])(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/]+=*' \
+		> "$SSH_DIR/authorized_keys.new"
+	n=$(grep -c . "$SSH_DIR/authorized_keys.new")
+	if [ "$n" -gt 0 ]; then
+		chmod 600 "$SSH_DIR/authorized_keys.new"
+		mv "$SSH_DIR/authorized_keys.new" "$SSH_DIR/authorized_keys"
+		sync "$SSH_DIR/authorized_keys" 2> /dev/null
+		card_log "$n SSH key(s) for root from ${keys##*/}"
+		[ -n "$ssh_choice" ] || ssh_choice=on
+	else
+		rm -f "$SSH_DIR/authorized_keys.new"
+		if grep -q 'PRIVATE KEY' "$keys"; then
+			card_log "${keys##*/} held a private key, not a public one: deleted from the card; copy the .pub file instead"
+		else
+			card_log "${keys##*/} had no SSH public key in it; the keys before it are kept"
+		fi
+	fi
+	discard "$keys"
+}
+
+boot() {
+	if ! mountpoint -q "$DATA_MOUNT"; then
+		say "no data partition at $DATA_MOUNT: no setup, SSH stays off"
+		return 0
+	fi
+	mkdir -p "$DATA"
+	command -v xylem-report > /dev/null && xylem-report keep
+	if mountpoint -q "$CARD"; then
+		apply_setup
+		apply_keys
+		case $ssh_choice in
+		on) xylem-ssh on > /dev/null && card_log "SSH on" || card_log "SSH didn't start (see the kernel log)" ;;
+		off) xylem-ssh off > /dev/null && card_log "SSH off" ;;
+		esac
+		[ -z "$LOGGED" ] || sync "$LOG" 2> /dev/null
+	fi
+	if [ -s "$HOSTNAME_FILE" ]; then
+		name=$(cat "$HOSTNAME_FILE")
+		valid_hostname "$name" && hostname "$name"
+	fi
+	xylem-ssh boot
+}
+
+case "${1:-}" in
+boot) boot ;;
+*)
+	echo "usage: xylem-setup boot" >&2
+	exit 2
+	;;
+esac

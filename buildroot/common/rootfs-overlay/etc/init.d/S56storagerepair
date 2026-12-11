@@ -1,0 +1,33 @@
+#!/bin/sh
+# Card repair before anything mounts the cards: the check or repair a
+# frontend asked for before this restart, or a held card's automatic check,
+# by the repair runner's boot step. The runner is the frontend layer's
+# (/usr/sbin/leaf-storage-repair, which Leaf's layer installs); without it
+# this does nothing.
+#
+# rcS, after S55usbstorage (when there is one) mounted the data partition,
+# where the requests and holds live (/data/leaf/storage-repair); storage start
+# mounts the games partition and the second card after rcS, a card that is
+# still held read-only. Dropbear has started by now, so a long repair can be
+# watched over SSH. Not in USB storage mode, whose boot leaves every card to
+# the computer.
+#
+# A normal boot looks for a request or a hold and finds neither: no runner
+# started, nothing else read.
+REPAIR=/usr/sbin/leaf-storage-repair
+STATE=/data/leaf/storage-repair
+
+case "$1" in
+start)
+	[ -x "$REPAIR" ] || exit 0
+	[ -e /run/xylem/usb-storage ] && exit 0
+	/etc/init.d/storage data
+	[ -f "$STATE/request" ] || [ -n "$(ls "$STATE/holds" 2> /dev/null)" ] || exit 0
+	"$REPAIR" pending || exit 0
+	xylem-mark storage-repair-start > /dev/null
+	"$REPAIR" boot > /dev/null 2>&1
+	echo "storage-repair: boot step finished with status $?" > /dev/kmsg
+	xylem-mark storage-repair-done > /dev/null
+	;;
+esac
+exit 0
