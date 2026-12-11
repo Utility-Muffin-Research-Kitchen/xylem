@@ -110,12 +110,20 @@
 	 * which is likely incorrect but I cannot validate; furthermore
 	 * the onboard charger of the rk817 cannot charge past 3.5A
 	 * anyway.
+	 *
+	 * xylem: 1.5 A, as Anbernic's own Linux charges and as ROCKNIX's
+	 * tree has it since 1b3a97497a (2026-11-24, ROCKNIX/distribution#3539:
+	 * on a 1.5 to 2 A charger a DS Plus didn't charge at all). The BSP's
+	 * 10 A reached the PMIC as 3.5 A, with no input current limit, and
+	 * the PMIC keeps it while the battery is in. On the non-Plus RG DS the
+	 * same 3.5 A kept GammaOS from starting on the charger until a card
+	 * set 1.5 A (Green Genes, 2026-12-02).
 	 */
 	battery: battery {
 		compatible = "simple-battery";
 		charge-full-design-microamp-hours = <4247000>;
 		charge-term-current-microamp = <300000>;
-		constant-charge-current-max-microamp = <10000000>;
+		constant-charge-current-max-microamp = <1500000>;
 		constant-charge-voltage-max-microvolt = <4350000>;
 		factory-internal-resistance-micro-ohms = <80000>;
 		precharge-current-microamp = <180000>;
