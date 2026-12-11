@@ -163,4 +163,18 @@ if changed boot-cmd "$(hash_of "$(setting BR2_PACKAGE_HOST_UBOOT_TOOLS_BOOT_SCRI
 	make -C "$OUTPUT" host-uboot-tools-rebuild
 fi
 
+# What the card image is, for the Makefile's copy-out to name it by: written
+# only by a build that made the image, from the root that went into it (a
+# development root has the SSH key, a release has none: post-build.sh). An
+# image a build didn't make again keeps no stamp, and copy-out refuses it.
+variant=$OUTPUT/images/xylem-variant
+rm -f "$variant"
+touch "$OUTPUT/.xylem-build-start"
 make -C "$OUTPUT" "$@"
+if [ "$OUTPUT/images/sdcard.img" -nt "$OUTPUT/.xylem-build-start" ]; then
+	if [ -e "$OUTPUT/target/root/.ssh/authorized_keys" ]; then
+		echo dev > "$variant"
+	else
+		echo release > "$variant"
+	fi
+fi

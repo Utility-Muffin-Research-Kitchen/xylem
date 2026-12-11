@@ -86,15 +86,27 @@ shell: builder volume
 # a sparse cp through the Docker bind mount fails partway ("error deallocating:
 # Invalid argument"), which once left a truncated card image. So copy it dense,
 # to a temporary name, compare checksums, and only then rename it.
+#
+# The name comes from the build, not from DEV here: the stamp build.sh writes
+# beside the image says whether its root is a development one (out/...-dev.img)
+# or a release (out/xylem-BOARD.img). So `make DEV=1` then a plain
+# `make copy-out` still names the development image as one.
 copy-out:
 	mkdir -p out
-	rm -f $(CARD) $(CARD).part
-	docker run --rm -v $(VOLUME):/work -v $(CURDIR)/out:/out --user root $(IMAGE) sh -c '\
-		set -e; cp --sparse=never $(OUTPUT)/images/sdcard.img /$(CARD).part; sync; \
-		want=$$(sha256sum < $(OUTPUT)/images/sdcard.img); got=$$(sha256sum < /$(CARD).part); \
+	@docker run --rm -v $(VOLUME):/work -v $(CURDIR)/out:/out --user root $(IMAGE) sh -c '\
+		set -e; \
+		case $$(cat $(OUTPUT)/images/xylem-variant 2>/dev/null) in \
+		dev) card=out/xylem-$(BOARD)-dev.img ;; \
+		release) card=out/xylem-$(BOARD).img ;; \
+		*) echo "copy-out: $(OUTPUT)/images has no xylem-variant stamp: the last build did not make the card image; build it again (make)" >&2; exit 1 ;; \
+		esac; \
+		rm -f /$$card /$$card.part; \
+		cp --sparse=never $(OUTPUT)/images/sdcard.img /$$card.part; sync; \
+		want=$$(sha256sum < $(OUTPUT)/images/sdcard.img); got=$$(sha256sum < /$$card.part); \
 		[ "$$want" = "$$got" ] || { echo "copy-out: the card image came out different, not using it" >&2; exit 1; }; \
-		chown $(shell id -u):$(shell id -g) /$(CARD).part; mv /$(CARD).part /$(CARD)'
-	@ls -l $(CARD)
+		chown $(shell id -u):$(shell id -g) /$$card.part; mv /$$card.part /$$card; \
+		echo "$$card" > /out/.copied'
+	@ls -l $$(cat out/.copied) && rm -f out/.copied
 
 # Everything again from what's in the repository. scripts/build.sh notices
 # most changed inputs by itself (the kernel's patches, config and device tree,
