@@ -93,8 +93,11 @@ setting() {
 	sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$OUTPUT/.config" |
 		sed -e 's#$(BR2_EXTERNAL_XYLEM_PATH)#/src/buildroot#g'
 }
-# The files given (folders by what's in them), as one hash
+# The files given (folders by what's in them), as one hash. None given (a
+# setting that's empty) is the hash of nothing: find with no path would walk
+# the current folder, all of /work.
 hash_of() {
+	[ $# -gt 0 ] || { printf '' | sha256sum | cut -d' ' -f1; return; }
 	# shellcheck disable=SC2086
 	find "$@" -type f 2> /dev/null | LC_ALL=C sort | xargs -r cat | sha256sum | cut -d' ' -f1
 }
