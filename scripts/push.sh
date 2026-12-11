@@ -169,6 +169,17 @@ if [ -n "$lacks" ]; then
 fi
 
 echo "push: reading the unit ($host)"
+# One board's build onto another's unit would go through file by file, and
+# leave it unbootable. The unit's /etc/os-release names its board
+# (VARIANT_ID, buildroot/common/post-build.sh); an image from before that
+# has none, and goes through with a word.
+unit_board=$(ssh_ '. /etc/os-release 2>/dev/null; echo "${VARIANT_ID:-}"')
+if [ -z "$unit_board" ]; then
+	echo "push: the unit's /etc/os-release names no board (an older image); taking it for $board"
+elif [ "$unit_board" != "$board" ]; then
+	echo "push: the unit is a $unit_board, and this is a $board build; nothing sent" >&2
+	exit 1
+fi
 upload_device
 dtb=$(cat "$work/new.dtb")
 ssh_ 'cat /etc/xylem/files 2> /dev/null || true' > "$work/old.files"
