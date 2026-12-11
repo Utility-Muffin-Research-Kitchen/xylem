@@ -21,10 +21,10 @@
 # up on the script before it booted anything, and the card had to come out.
 #
 # The quicker power button (the RK817 powering on after 100 ms instead of
-# 500) is set by Linux's RK817 driver now, patches/linux/0007: here it was an
+# 500) is set by Linux's RK817 driver now, common/linux/patches/0007: here it was an
 # I2C write, 12 ms of every boot.
 #
-# Development: xmark (u-boot/0010) adds bootstage marks between the steps,
+# Development: xmark (common/u-boot/0010) adds bootstage marks between the steps,
 # read back from Linux in /proc/device-tree/bootstage
 #
 # The boot flag: a word of RAM at 0x30040000 (reserved in the device tree,
@@ -45,10 +45,10 @@ if test ${run_main} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /Imag
 if test ${try} = 1; then fatwrite ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} /tried 1; setenv kernel /Image.try; fi
 if test ${try} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try.dtb; then setenv dtb /try.dtb; fi
 # The CPU clock is the boot loader's: 1800 MHz, set by the SPL once it has
-# raised vdd_cpu (u-boot/0029, 0030). Until 2026-11-17 a write here undid
+# raised vdd_cpu (common/u-boot/0029, 0030). Until 2026-11-17 a write here undid
 # U-Boot's halving of it.
 xmark x:try_checks
-# Development: timer5, started by the mainline SPL (u-boot/0021) and left
+# Development: timer5, started by the mainline SPL (common/u-boot/0021) and left
 # running by BL31, read right after the mark above, as xylem.t5=: the time
 # from the start of the SPL, across the counter restart in BL31. With the
 # old APLL readout on the command line as well, the script stopped at the

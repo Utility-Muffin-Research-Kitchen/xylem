@@ -6,9 +6,9 @@
 # kernel tree with our patches applied, since some options only exist once
 # they are:
 #
-#   sh /src/scripts/kernel-config.sh /work/output/build/linux-7.1.2
+#   sh /src/scripts/kernel-config.sh /work/output-rgdsplus/build/linux-7.1.2
 #
-# Then rebuild the kernel (build.sh linux-reconfigure all).
+# Then rebuild the kernel (build.sh BOARD linux-reconfigure all).
 set -eu
 
 TREE=$1
