@@ -221,14 +221,15 @@
 		label = "aw88166";
 		links = <&spk_mcpu>;
 		/*
-		 * xylem: off until the audio work. The aw88166 amplifiers fail to
-		 * probe without their firmware (aw88166_acf.bin), and the card
-		 * then failed with three refcount warnings. Off, it saves nothing
-		 * measurable (10 boots, 2026-11-16), only the failed probe and the
-		 * warnings. The amplifiers on i2c2 are off with it. The headphones
-		 * (the RK817's codec, "sound") stay.
+		 * xylem: the speakers, two AW88166 amplifiers on i2c2 fed by
+		 * i2s3_2ch, as their own card (stock wires them the same way:
+		 * 0x34 left, 0x35 right, the same resets). The driver is built
+		 * as a module (snd_soc_aw88166, loaded by S50pulseaudio from
+		 * /etc/xylem/sound-modules once / is mounted, so other boards
+		 * pay nothing at boot); common kernel patches 0029-0031 keep
+		 * probe from stalling if firmware is missing, start the amp
+		 * with the bit clock, and clamp the attenuation floor at 53.
 		 */
-		status = "disabled";
 
 		multi {
 			#address-cells = <1>;
@@ -867,7 +868,6 @@
 
 	amp_l: audio-codec@34 {
 		compatible = "awinic,aw88166";
-		status = "disabled";	/* xylem: with sound-speakers */
 		reg = <0x34>;
 		#sound-dai-cells = <0>;
 		reset-gpios = <&gpio4 RK_PA7 GPIO_ACTIVE_LOW>;
@@ -884,7 +884,6 @@
 
 	amp_r: audio-codec@35 {
 		compatible = "awinic,aw88166";
-		status = "disabled";	/* xylem: with sound-speakers */
 		reg = <0x35>;
 		#sound-dai-cells = <0>;
 		reset-gpios = <&gpio4 RK_PB2 GPIO_ACTIVE_LOW>;

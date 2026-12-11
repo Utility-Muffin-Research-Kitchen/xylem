@@ -1,0 +1,3 @@
+# Kernel modules for the RG DS Plus's sound cards, loaded by S50pulseaudio
+# once the root filesystem is mounted so other boards pay nothing at boot.
+snd_soc_aw88166

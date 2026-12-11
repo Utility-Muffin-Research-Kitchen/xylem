@@ -1,0 +1,3 @@
+# ROCKNIX/extra-firmware 8834a0c8, RK3566/aw88166_acf.bin (144,920 bytes):
+# the stock RG DS Plus card's /lib/firmware/aw883xx_acf.bin
+sha256  3f8a6a7fdd2dd550de620caf51828b8d62385542d4aec47450b7e68ce9c23794  aw88166_acf.bin

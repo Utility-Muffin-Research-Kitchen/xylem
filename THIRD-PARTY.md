@@ -34,9 +34,12 @@ that comes in later brings its line in the same commit.
   authors and sign-offs: two fixes to the USB gadget's NCM function (`0024`,
   `0025`) and Rockchip's IOMMU fix (`0027`, by Simon Xue). The GPU node for
   Arm's Mali driver (`0023`) follows ROCKNIX's RK3566 patch for it, by Danil
-  Zagoskin. The rest are xylem's, each saying what it changes and why. The
-  kernel's config starts from ROCKNIX's
-  (`buildroot/common/linux/linux.config.rocknix`).
+  Zagoskin. Two are **ROCKNIX's** for the AW88166 speaker amplifiers, by
+  Noxwell (https://github.com/ROCKNIX/distribution, `next` at `0f4806b59b`,
+  `projects/ROCKNIX/devices/RK3566/patches/linux/`, its `0027` and `0031`),
+  the second adapted to 7.1.2 as its header says (`0029`, `0030`). The rest
+  are xylem's, each saying what it changes and why. The kernel's config starts
+  from ROCKNIX's (`buildroot/common/linux/linux.config.rocknix`).
 - **U-Boot** v2025.10 (GPL-2.0-or-later), https://u-boot.org, with the
   patches in `buildroot/common/u-boot`. Some follow **plastron's**
   (Eric Reinsmidt's TortOS distro, https://github.com/ericreinsmidt/plastron);
@@ -78,6 +81,14 @@ that comes in later brings its line in the same commit.
 - **Its device tree** (`buildroot/board/rgdsplus/dts`) is ROCKNIX's
   `rk3568-anbernic-rg-ds-plus.dts` and `rk3568-anbernic-rg-ds.dtsi`
   (GPL-2.0-or-later or MIT), with xylem's changes.
+- **Awinic's speaker amplifier file** (`aw88166_acf.bin`, the tuning and DSP
+  code for the speakers' two AW88166 amplifiers), as **ROCKNIX** ships it in
+  https://github.com/ROCKNIX/extra-firmware (`RK3566/aw88166_acf.bin` at
+  `8834a0c8`); the stock card's `aw883xx_acf.bin` byte for byte. License:
+  none stated. Closed: fetched at build time and checked by SHA-256
+  (`buildroot/package/aw88166-firmware-xylem`), never committed here, in the
+  image as `/lib/firmware/aw88166_acf.bin`, and not covered by xylem's
+  license.
 - **Its boot loader** (`buildroot/board/rgdsplus/bootloader`): `idbloader.img`
   holds rkbin's DDR init `rk3568_ddr_1056MHz_v1.26.bin` and U-Boot's SPL;
   `u-boot.itb` holds U-Boot and rkbin's `rk3568_bl31_v1.46.elf`. rkbin's
