@@ -25,6 +25,7 @@ the SSH key. They're never sent unless named with --allow, and never removed.
 A kernel or module change goes as a trial: the kernel as /Image.try, the
 modules as /lib/modules/VERSION.try, kept only once the trial boot is up.
 """
+import copy
 import fnmatch
 import hashlib
 import io
@@ -89,6 +90,13 @@ def read_root(output):
                 continue
             if m.isfile():
                 root[path] = (m, tar.extractfile(m).read())
+            elif m.islnk():
+                # A hard link (tzdata's zones are mostly names for one
+                # another): the unit gets its own copy, with the target's data
+                data = tar.extractfile(m).read()
+                f = copy.copy(m)
+                f.type, f.linkname, f.size = tarfile.REGTYPE, "", len(data)
+                root[path] = (f, data)
             elif m.issym():
                 root[path] = (m, None)
     return root
