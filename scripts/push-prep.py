@@ -130,8 +130,10 @@ def boot_files(output, chain="mainline"):
         # post-image.sh and genimage.cfg)
         files[name] = os.path.join(images, "Image.lz4" if name == "Image" else name)
         # U-Boot runs the fallback script when the boot script fails. A unit
-        # without one is given one (cmd_plan); a build whose images have no
-        # boot.good.scr of their own gives a copy of its boot script.
+        # without one makes it from the boot script it has, before the new
+        # one goes on (push-device.sh's boot); this copy, the build's own
+        # boot.good.scr or else its boot script, is only for a card with no
+        # boot script at all.
         if name == good and not os.path.exists(files[name]):
             files[name] = files[script]
         if not os.path.exists(files[name]):

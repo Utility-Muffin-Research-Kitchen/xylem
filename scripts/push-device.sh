@@ -212,22 +212,27 @@ cmd_apply() {
 cmd_boot() {
 	[ -d "$BUNDLE/boot" ] || return 0
 	mount_boot rw
+	# The fallback script, only for a card that has none, first: it's the
+	# boot script the card booted with, before a new one replaces it. The
+	# build's copy is for a card with no boot script at all.
+	good=$BOOT/boot.good.scr
+	if [ -f "$BUNDLE/boot/boot.good.scr" ] && [ ! -e "$good" ] && [ ! -L "$good" ]; then
+		if [ -f "$BOOT/boot.scr" ]; then
+			cp "$BOOT/boot.scr" "$good.new"
+			echo "push: boot partition: boot.good.scr (the card's own boot.scr)"
+		else
+			cp "$BUNDLE/boot/boot.good.scr" "$good.new"
+			echo "push: boot partition: boot.good.scr (the build's)"
+		fi
+		mv -n "$good.new" "$good"
+		rm -f "$good.new"
+	fi
 	for f in "$BUNDLE"/boot/*; do
 		[ -f "$f" ] || continue
+		case ${f##*/} in boot.good.scr) continue ;; esac
 		dest=$BOOT/${f##*/}
-		case ${f##*/} in
-		boot.good.scr)
-			# The fallback script: only for a card that has none
-			[ ! -e "$dest" ] && [ ! -L "$dest" ] || continue
-			cp "$f" "$dest.new"
-			mv -n "$dest.new" "$dest"
-			rm -f "$dest.new"
-			;;
-		*)
-			cp "$f" "$dest.new"
-			mv -f "$dest.new" "$dest"
-			;;
-		esac
+		cp "$f" "$dest.new"
+		mv -f "$dest.new" "$dest"
 		echo "push: boot partition: ${f##*/}"
 	done
 	# A fresh trial: a tried mark left by an earlier one would skip it
