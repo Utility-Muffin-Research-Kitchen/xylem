@@ -372,18 +372,38 @@ static int done(int status)
 	return status;
 }
 
-/* XYLEM_SPLASH_TURN=1 in the board file (/etc/xylem/board) */
+/*
+ * XYLEM_SPLASH_TURN=1 in the board file (/etc/xylem/board), read as the
+ * shell reads it with `.`: the last setting counts, and 1, "1" and '1' are
+ * the same, with or without a newline or blanks after.
+ */
 static int board_turns(void)
 {
+	static const char key[] = "XYLEM_SPLASH_TURN=";
 	char line[128];
 	FILE *f = fopen("/etc/xylem/board", "r");
 	int yes = 0;
 
 	if (!f)
 		return 0;
-	while (fgets(line, sizeof(line), f))
-		if (strcmp(line, "XYLEM_SPLASH_TURN=1\n") == 0)
-			yes = 1;
+	while (fgets(line, sizeof(line), f)) {
+		char *v = line, *end;
+
+		while (*v == ' ' || *v == '\t')
+			v++;
+		if (strncmp(v, key, sizeof(key) - 1) != 0)
+			continue;
+		v += sizeof(key) - 1;
+		end = v + strlen(v);
+		while (end > v && (end[-1] == '\n' || end[-1] == '\r' ||
+				   end[-1] == ' ' || end[-1] == '\t'))
+			*--end = '\0';
+		if (end - v >= 2 && (*v == '"' || *v == '\'') && end[-1] == *v) {
+			v++;
+			*--end = '\0';
+		}
+		yes = strcmp(v, "1") == 0;
+	}
 	fclose(f);
 	return yes;
 }
