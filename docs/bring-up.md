@@ -1340,7 +1340,25 @@ and no boot retried or stepped down, in the SPL or in U-Boot (in November
 that unit stepped down on 9 of 101, 28 of 101 and 4 of 31). Every boot took
 the main script at SDR104 with the same sweep (`tune0+36f0`); init came at
 0.414 s on average and SSH at 0.547 s, at 40 to 45 °C. That run had no load
-and no cold boots; Helaas's had both.
+and no cold boots.
+
+A load run followed overnight, on the same card and build (`3d5a92e`):
+three minutes of load before each warm reboot (four CPU loops and direct
+reads of the card), paused at 70 °C and picked up again at 66 °C. 172 warm
+reboots, all back. The trail runs from 315 to 486 with no gap, no boot
+retried or stepped down, in the SPL or in U-Boot, and every boot took the
+main script at SDR104 (`mmc=9,150000000,4`). The SoC was at 64 to 72 °C at
+each reboot. Linux logged no SD errors, before a reboot or after it; init
+came at 0.413 s on average and SSH at 0.545 s. Before the temperature limit
+went in, two boots rebooted at 86 and 79 °C, and both came back clean.
+
+Heat narrows the tuning window, and that is the one thing it changed.
+U-Boot's sweep found every phase good on all 300 idle boots (`0-35/36@180`);
+warm, it found two to four bad ones on every boot: `6-3/36@230` on 163,
+`7-2/36@230` on 8 and `5-2/36@220` once. Linux took phase 230 on all 172,
+against 210 on 291 of the idle 300. Nothing failed because of it: the middle
+of the good run is a long way from the bad phases. Cold boots are still not
+covered on this unit; Helaas's had them.
 
 It showed one thing the trail doesn't flag. The SPL's time to `boot.cmd`
 (`xylem.t5`) came in two groups: 246 boots at 76.67 ms and 54 at about
@@ -1349,13 +1367,22 @@ marks put all of the extra time in the card's `op_cond` step, 13.5 ms
 against 2.26: the card answers busy to the first ACMD41, and the SPL waits
 and asks again. The read of `u-boot.itb` took 14.03 ms either way. That is
 about the +12 ms November's notes put down to the step-down, and whether
-some of that was this isn't known.
+some of that was this isn't known. Under load the two groups were the same:
+140 boots at 76.87 ms and 28 at 87.8 to 89.1 ms (19% slow, against 18%
+idle), so the `op_cond` wait doesn't depend on temperature. Both runs also
+had a few boots in neither group (80.0, 82.2, 82.8 and 94.0 ms warm; 77.8,
+79.9, 82.6 and 93.6 ms idle), none flagged on the trail and without the
+SPL's marks to say which step took the time.
 
 Helaas's unit reads another number altogether. The twelve values kept from
 it (November and December, warm and cold boots, two cards) run from `2ca221`
-to `2eb627`, which is 122 to 128 ms at timer5's 24 MHz. Why it differs from
-Eric's 76.67 ms isn't known, and its soaks didn't keep `xylem.t5` for every
-boot, so they can't say whether its card comes in two groups as well.
+to `2eb627`, which is 122 to 128 ms at timer5's 24 MHz. Eric's raw values
+are the same kind of count: `1c1307` on a fast boot (76.66 ms) and `201c71`
+on a slow one (87.68 ms), against `2ca221` (121.88 ms) on Helaas's. So the
+two units are counted the same way and the 45 ms between them is real. Why
+Helaas's unit takes that long isn't known, and its soaks didn't keep
+`xylem.t5` for every boot, so they can't say whether its card comes in two
+groups as well.
 
 ## The power button (2026-11-15)
 
