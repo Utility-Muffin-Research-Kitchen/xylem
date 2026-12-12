@@ -46,18 +46,42 @@ for f in $FRAGMENTS; do
 	[ -f "$f" ] || die "$f is missing"
 done
 
-mkdir -p /work/dl
-if [ ! -d "$BUILDROOT" ]; then
-	tarball=/work/dl/buildroot-$BUILDROOT_VERSION.tar.xz
-	[ -f "$tarball" ] || wget -q -O "$tarball" "https://buildroot.org/downloads/buildroot-$BUILDROOT_VERSION.tar.xz"
-	tar -C /work -xf "$tarball"
+mkdir -p /work
+if [ -d /cache ] && [ -w /cache ]; then
+	DL_DIR=/cache/dl
+else
+	DL_DIR=/work/dl
 fi
+export BR2_DL_DIR="$DL_DIR"
+mkdir -p "$DL_DIR"
+if [ "$DL_DIR" != "/work/dl" ]; then
+	for d in /work/dl "/work/buildroot-$BUILDROOT_VERSION/dl"; do
+		[ -d "$d" ] && cp -an "$d/." "$DL_DIR/" 2>/dev/null || true
+	done
+fi
+(
+	flock 9
+	if [ ! -d "$BUILDROOT" ]; then
+		tarball=$DL_DIR/buildroot-$BUILDROOT_VERSION.tar.xz
+		[ -f "$tarball" ] || wget -q -O "$tarball" "https://buildroot.org/downloads/buildroot-$BUILDROOT_VERSION.tar.xz"
+		tar -C /work -xf "$tarball"
+	fi
+) 9>"/work/.buildroot.lock"
 
 # ── The Buildroot config ────────────────────────────────────────────────
-make -C "$BUILDROOT" O="$OUTPUT" BR2_EXTERNAL="$X" BR2_DL_DIR=/work/dl \
+mkdir -p "$OUTPUT"
+make -C "$BUILDROOT" O="$OUTPUT" BR2_EXTERNAL="$X" BR2_DL_DIR="$DL_DIR" \
 	defconfig BR2_DEFCONFIG="$X/common/common.config"
 CONFIG_=BR2_ "$BUILDROOT/support/kconfig/merge_config.sh" -m -O "$OUTPUT" \
 	"$OUTPUT/.config" "$X/board/$BOARD/$BOARD.config"
+if [ -z "${XYLEM_INTERNAL_TOOLCHAIN:-}" ]; then
+	SDK_PATH=$(sh /src/scripts/toolchain.sh --ensure)
+	cp "$X/common/toolchain-external.config" "$OUTPUT/.xylem-toolchain.config"
+	printf 'BR2_TOOLCHAIN_EXTERNAL_PATH="%s"\n' "$SDK_PATH" >> "$OUTPUT/.xylem-toolchain.config"
+	CONFIG_=BR2_ "$BUILDROOT/support/kconfig/merge_config.sh" -m -O "$OUTPUT" \
+		"$OUTPUT/.config" "$OUTPUT/.xylem-toolchain.config"
+	FRAGMENTS="$FRAGMENTS $OUTPUT/.xylem-toolchain.config"
+fi
 make -C "$OUTPUT" olddefconfig
 
 # A fragment line in a final config: a setting exactly; an "is not set" as
@@ -126,29 +150,20 @@ if changed linux-patches "$(hash_of $kpatches)" && built linux; then
 	rm -f "$OUTPUT/.xylem-linux-config" "$OUTPUT/.xylem-linux-dts"
 fi
 # its config, and a board's fragments over it
+JOBS=${XYLEM_JOBS:-$(nproc)}
+LOAD=${XYLEM_LOAD:-$JOBS}
 kconf=$(setting BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE)
 kfrags=$(setting BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES)
 # shellcheck disable=SC2086
 if changed linux-config "$(cat "$kconf" $kfrags | sha256sum | cut -d' ' -f1)" && built linux; then
 	echo "build: the kernel's config changed; configuring it again"
-	make -C "$OUTPUT" linux-reconfigure
+	make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" BR2_JLEVEL="$JOBS" linux-reconfigure
 fi
+
 # and the board's device tree, which external.mk copies in before each build
 if changed linux-dts "$(hash_of "$X/board/$BOARD/dts")" && built linux; then
 	echo "build: the device tree changed; building the kernel again"
-	make -C "$OUTPUT" linux-rebuild
-fi
-# A board's kernel fragments, checked as the Buildroot ones are
-if [ -n "$kfrags" ]; then
-	make -C "$OUTPUT" linux-configure
-	kdotconfig=$(ls -d "$OUTPUT"/build/linux-[0-9]*/.config | head -1)
-	for f in $kfrags; do
-		grep -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set$)' "$f" | while IFS= read -r line; do
-			has_line "$kdotconfig" "$line" || { echo "build: not in the kernel's config: $line (${f#/src/})" >&2; echo x; }
-		done
-	done > "$OUTPUT/.xylem-kmissing"
-	[ ! -s "$OUTPUT/.xylem-kmissing" ] ||
-		die "$(wc -l < "$OUTPUT/.xylem-kmissing") kernel fragment line(s) dropped; stopping"
+	make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" BR2_JLEVEL="$JOBS" linux-rebuild
 fi
 
 # busybox's fragment
@@ -173,7 +188,33 @@ fi
 variant=$OUTPUT/images/xylem-variant
 rm -f "$variant"
 touch "$OUTPUT/.xylem-build-start"
-make -C "$OUTPUT" "$@"
+full_build=0
+if [ $# -eq 0 ]; then
+	full_build=1
+else
+	case " $* " in
+	*" all "* | *" world "*) full_build=1 ;;
+	esac
+fi
+if [ "$full_build" -eq 1 ] && [ -d "$OUTPUT/per-package" ] && [ -d "$OUTPUT/target" ]; then
+	rm -rf "$OUTPUT/target"
+fi
+make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" \
+	BR2_JLEVEL="$JOBS" NINJA_OPTS="-j$JOBS -l$LOAD" "$@"
+# A board's kernel fragments, checked as the Buildroot ones are
+if [ -n "$kfrags" ] && built linux; then
+	kdotconfig=$(ls -d "$OUTPUT"/build/linux-[0-9]*/.config | head -1)
+	for f in $kfrags; do
+		grep -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set$)' "$f" | while IFS= read -r line; do
+			has_line "$kdotconfig" "$line" || { echo "build: not in the kernel's config: $line (${f#/src/})" >&2; echo x; }
+		done
+	done > "$OUTPUT/.xylem-kmissing"
+	[ ! -s "$OUTPUT/.xylem-kmissing" ] ||
+		die "$(wc -l < "$OUTPUT/.xylem-kmissing") kernel fragment line(s) dropped; stopping"
+fi
+if [ "$full_build" -eq 1 ] && [ -d "$OUTPUT/target" ]; then
+	python3 -I /src/scripts/check-needed.py "$OUTPUT/target"
+fi
 if [ "$OUTPUT/images/sdcard.img" -nt "$OUTPUT/.xylem-build-start" ]; then
 	if [ -e "$OUTPUT/target/root/.ssh/authorized_keys" ]; then
 		echo dev > "$variant"
