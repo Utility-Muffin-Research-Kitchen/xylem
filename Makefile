@@ -161,7 +161,7 @@ endif
 OUTPUT := /work/output-$(BOARD)
 CARD := out/xylem-$(BOARD)$(if $(DEV),-dev,$(if $(strip $(LEAF_ZIP)),-leaf)).img
 
-.PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader lib32 legal-info shell clean copy-out update
+.PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader lib32 legal-info shell clean copy-out update card-check
 
 all: image
 
@@ -311,6 +311,14 @@ update: board builder volume
 	docker run --rm -e XYLEM_VERSION=$(VERSION) \
 		-v $(CURDIR):/src:ro -v $(VOLUME):/work -v $(CURDIR)/out:/out --user root $(IMAGE) \
 		sh /src/scripts/update-out.sh $(OUTPUT) $(BOARD) $(CHAIN) $(shell id -u):$(shell id -g)
+
+# The card in out/ read back as the boot will read it, with the build's own
+# tools (scripts/card-check.py): the partition table, the boot loader, the
+# boot scripts against the card, the root and the data partition.
+card-check: board builder volume
+	@docker run --rm -v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE) sh -c '\
+		PATH=$(OUTPUT)/host/bin:$(OUTPUT)/host/sbin:$$PATH \
+		python3 -I /src/scripts/card-check.py /src/$(CARD) /src/buildroot/board/$(BOARD)'
 
 # Keep $(CACHE_VOLUME) (xylem-cache: downloads, ccache, and prebuilt toolchain)
 # across `make clean` so clean rebuilds stay fast; remove it explicitly with
