@@ -1,0 +1,13 @@
+config BR2_PACKAGE_ROCKNIX_JOYPAD_XYLEM
+	bool "rocknix-joypad-xylem"
+	depends on BR2_LINUX_KERNEL
+	help
+	  ROCKNIX's out-of-tree joypad drivers (rocknix-joypad and
+	  rocknix-singleadc-joypad), as kernel modules: the MLP1's
+	  buttons and sticks, described by the device tree's
+	  "rocknix-joypad" node. At current ROCKNIX's pinned commit.
+
+	  https://github.com/ROCKNIX/rocknix-joypad
+
+comment "rocknix-joypad-xylem needs a Linux kernel to be built"
+	depends on !BR2_LINUX_KERNEL

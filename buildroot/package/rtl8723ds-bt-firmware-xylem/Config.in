@@ -1,0 +1,9 @@
+config BR2_PACKAGE_RTL8723DS_BT_FIRMWARE_XYLEM
+	bool "rtl8723ds-bt-firmware-xylem"
+	help
+	  The MLP1's Bluetooth firmware (RTL8723DS), which linux-firmware
+	  doesn't have: rtl8723ds_fw.bin and rtl8723ds_config.bin as dArkOS
+	  ships them, from armbian/firmware, by commit and sha256
+	  (THIRD-PARTY.md).
+
+	  https://github.com/christianhaitian/dArkOS

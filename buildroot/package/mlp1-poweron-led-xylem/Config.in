@@ -1,0 +1,6 @@
+config BR2_PACKAGE_MLP1_POWERON_LED_XYLEM
+	bool "mlp1-poweron-led-xylem"
+	help
+	  Charger plug-in LED hook (/usr/libexec/xylem/poweron-led) for the
+	  Miniloong Pocket 1. Glows the AW20036 LED ring on /dev/i2c-1 amber
+	  for 1.5 s when xylem-poweron keeps the unit off on plug-in.

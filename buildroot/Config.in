@@ -5,7 +5,7 @@ config BR2_XYLEM_BOARD
 	string "xylem: the board"
 	help
 	  The board this image is for: the name of its folder under board/
-	  (rgdsplus). Set by the board's config fragment
+	  (rgdsplus, mlp1). Set by the board's config fragment
 	  (board/BOARD/BOARD.config); external.mk takes the device tree from
 	  that folder, and scripts/build.sh checks it against the board asked
 	  for.
@@ -38,3 +38,6 @@ source "$BR2_EXTERNAL_XYLEM_PATH/package/portmaster-floor-xylem/Config.in"
 source "$BR2_EXTERNAL_XYLEM_PATH/package/box86-xylem/Config.in"
 source "$BR2_EXTERNAL_XYLEM_PATH/package/ffmpeg4-compat-xylem/Config.in"
 source "$BR2_EXTERNAL_XYLEM_PATH/package/flac8-compat-xylem/Config.in"
+source "$BR2_EXTERNAL_XYLEM_PATH/package/rocknix-joypad-xylem/Config.in"
+source "$BR2_EXTERNAL_XYLEM_PATH/package/rtl8723ds-bt-firmware-xylem/Config.in"
+source "$BR2_EXTERNAL_XYLEM_PATH/package/mlp1-poweron-led-xylem/Config.in"
