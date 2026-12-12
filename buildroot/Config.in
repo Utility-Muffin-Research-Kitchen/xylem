@@ -18,6 +18,15 @@ config BR2_XYLEM_GLIBC_UTILS
 	  toolchain's glibc-utils archive when Buildroot's own
 	  BR2_PACKAGE_GLIBC_UTILS is unavailable.
 
+config BR2_XYLEM_LEAF
+	bool "xylem: the Leaf frontend layer"
+	help
+	  Start the Leaf frontend from the games partition
+	  (/etc/init.d/leaf), install Leaf zips from the LEAF drive
+	  (/usr/sbin/leaf-install), and keep its card repair runner
+	  (/usr/sbin/leaf-storage-repair). On by default (LEAF=1);
+	  LEAF=0 omits it.
+
 source "$BR2_EXTERNAL_XYLEM_PATH/package/xylem-splash/Config.in"
 source "$BR2_EXTERNAL_XYLEM_PATH/package/xylem-tools/Config.in"
 source "$BR2_EXTERNAL_XYLEM_PATH/package/mesa3d-xylem/Config.in"

@@ -30,6 +30,24 @@ ifneq ($(filter-out 0 1,$(DEV)),)
 $(error DEV=$(DEV): DEV=1 for a development image; leave it out, or DEV=0, for a release)
 endif
 override DEV := $(filter 1,$(DEV))
+# LEAF=1 (the default) includes the Leaf frontend layer; LEAF=0 omits it.
+# LEAF_ZIP=path embeds a Leaf zip in a release image (out/xylem-BOARD-leaf.img).
+LEAF := 1
+ifneq ($(filter-out 0 1,$(LEAF)),)
+$(error LEAF=$(LEAF): LEAF=1 includes the Leaf layer (default); LEAF=0 omits it)
+endif
+ifeq ($(strip $(LEAF)),)
+override LEAF := 1
+endif
+LEAF_ZIP :=
+ifneq ($(strip $(LEAF_ZIP)),)
+ifneq ($(DEV),)
+$(error LEAF_ZIP=$(LEAF_ZIP): cannot set LEAF_ZIP with DEV=1 (only a release image carries Leaf))
+endif
+ifeq ($(LEAF),0)
+$(error LEAF_ZIP=$(LEAF_ZIP): cannot set LEAF_ZIP with LEAF=0 (the Leaf layer is omitted))
+endif
+endif
 # What /etc/os-release and /etc/xylem/version say: VERSION_ID (VERSION), the
 # release name in VERSION / PRETTY_NAME (NAME, defaulting to VERSION), and the
 # commit it was built from ("-dirty" with changes that aren't committed).
@@ -94,7 +112,7 @@ endif
 endif
 
 OUTPUT := /work/output-$(BOARD)
-CARD := out/xylem-$(BOARD)$(if $(DEV),-dev).img
+CARD := out/xylem-$(BOARD)$(if $(DEV),-dev,$(if $(strip $(LEAF_ZIP)),-leaf)).img
 
 .PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader shell clean copy-out update
 
@@ -118,6 +136,9 @@ board:
 
 DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION) \
 	-e XYLEM_NAME='$(or $(NAME),$(VERSION))' -e XYLEM_COMMIT=$(COMMIT) \
+DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION) \
+	-e XYLEM_NAME='$(or $(NAME),$(VERSION))' -e XYLEM_COMMIT=$(COMMIT) \
+	-e XYLEM_LEAF=$(LEAF) -e XYLEM_LEAF_ZIP='$(LEAF_ZIP)' \
 	-e XYLEM_JOBS=$(JOBS) -e XYLEM_LOAD=$(LOAD) -e XYLEM_INTERNAL_TOOLCHAIN=$(INTERNAL_TOOLCHAIN) \
 	-e XYLEM_BUILDER_ID="$$(docker image inspect -f '{{join .RootFS.Layers ","}}' $(IMAGE) 2>/dev/null || true)" \
 	-e BR2_DL_DIR=/cache/dl \
@@ -183,6 +204,7 @@ copy-out:
 		set -e; \
 		case $$(cat $(OUTPUT)/images/xylem-variant 2>/dev/null) in \
 		dev) card=out/xylem-$(BOARD)-dev.img ;; \
+		release-leaf) card=out/xylem-$(BOARD)-leaf.img ;; \
 		release) card=out/xylem-$(BOARD).img ;; \
 		*) echo "copy-out: $(OUTPUT)/images has no xylem-variant stamp: the last build did not make the card image; build it again (make DEV=1 or make VERSION=X.Y)" >&2; exit 1 ;; \
 		esac; \

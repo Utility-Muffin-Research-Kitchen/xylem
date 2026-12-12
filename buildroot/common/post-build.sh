@@ -69,6 +69,15 @@ fi
 KEYS=$BR2_EXTERNAL_XYLEM_PATH/../local/authorized_keys
 INITD=$TARGET_DIR/etc/init.d
 
+leaf_enabled=
+if grep -qx 'BR2_XYLEM_LEAF=y' "$BR2_CONFIG"; then
+	leaf_enabled=1
+fi
+if [ -n "${XYLEM_LEAF_ZIP:-}" ]; then
+	[ -z "${XYLEM_DEV:-}" ] || { echo "post-build: LEAF_ZIP cannot be set with DEV=1" >&2; exit 1; }
+	[ -n "$leaf_enabled" ] || { echo "post-build: LEAF_ZIP cannot be set when Leaf is disabled (LEAF=0)" >&2; exit 1; }
+fi
+
 if [ -n "${XYLEM_DEV:-}" ]; then
 	# Without a key the image boots with no way to log in: root has no
 	# password and dropbear turns down an empty one
@@ -142,6 +151,62 @@ grep -qx "XYLEM_BOARD=$board" "$TARGET_DIR/etc/xylem/board" 2> /dev/null || {
 	exit 1
 }
 
+# The Leaf layer (BR2_XYLEM_LEAF): init entries, optional bundled Leaf zip,
+# and clean removal when LEAF=0 toggles in the same build folder
+inittab=$TARGET_DIR/etc/inittab
+if [ -n "$leaf_enabled" ]; then
+	awk '
+		$0 == "::respawn:/etc/init.d/leaf run" || $0 == "::shutdown:/etc/init.d/leaf shutdown" { next }
+		{
+			if (!shut && /^::shutdown:/) {
+				print "::shutdown:/etc/init.d/leaf shutdown"
+				shut = 1
+			}
+			print
+			if (!respawn && $0 == "::once:/usr/sbin/xylem-setup boot") {
+				print "::respawn:/etc/init.d/leaf run"
+				respawn = 1
+			}
+		}
+		END { if (!respawn || !shut) exit 1 }
+	' "$inittab" > "$inittab.new" && mv "$inittab.new" "$inittab" || {
+		echo "post-build: couldn't add Leaf entries to etc/inittab" >&2
+		rm -f "$inittab.new"
+		exit 1
+	}
+else
+	awk '$0 != "::respawn:/etc/init.d/leaf run" && $0 != "::shutdown:/etc/init.d/leaf shutdown"' \
+		"$inittab" > "$inittab.new" && mv "$inittab.new" "$inittab"
+	rm -f "$TARGET_DIR/etc/init.d/leaf" \
+		"$TARGET_DIR/etc/xylem/takes-boot" \
+		"$TARGET_DIR/etc/xylem/takes-power-button" \
+		"$TARGET_DIR/etc/xylem/weston-restart" \
+		"$TARGET_DIR/usr/sbin/leaf-install" \
+		"$TARGET_DIR/usr/sbin/leaf-storage-repair"
+fi
+
+BUNDLE=$TARGET_DIR/usr/share/xylem/leaf-bundle
+rm -rf "$BUNDLE"
+if [ -n "${XYLEM_LEAF_ZIP:-}" ]; then
+	case $XYLEM_LEAF_ZIP in
+	/*) zip=$XYLEM_LEAF_ZIP ;;
+	*) zip=$BR2_EXTERNAL_XYLEM_PATH/../$XYLEM_LEAF_ZIP ;;
+	esac
+	case ${zip##*/} in
+	[Ll]eaf*-xylem-"$board".zip | [Ll]eaf*-xylem-"$board"[!a-z0-9]*.zip) ;;
+	*) echo "post-build: LEAF_ZIP isn't a Leaf zip for this board ($board): $XYLEM_LEAF_ZIP" >&2; exit 1 ;;
+	esac
+	[ -f "$zip" ] || { echo "post-build: no LEAF_ZIP at $XYLEM_LEAF_ZIP" >&2; exit 1; }
+	for_board=$(unzip -p "$zip" ".system/leaf/platforms/$board/launcher/xylem-release" 2> /dev/null | sed -n 's/^platform=//p' | head -n 1)
+	[ "$for_board" = "$board" ] || {
+		echo "post-build: LEAF_ZIP holds no Leaf for this board ($board): $XYLEM_LEAF_ZIP" >&2
+		exit 1
+	}
+	mkdir -p "$BUNDLE"
+	cp "$zip" "$BUNDLE/"
+	echo "post-build: the image carries ${zip##*/}"
+fi
+
 # What this image is, in /etc/xylem/version (read by /usr/sbin/xylem-update)
 # and in place of Buildroot's own os-release: xylem, its version
 # (make VERSION=), its name (make NAME=, defaulting to VERSION), the commit
@@ -172,6 +237,7 @@ PRETTY_NAME="xylem $name"
 VARIANT_ID=$board
 XYLEM_TOOLCHAIN_SDK=$toolchain_sdk
 EOT
+[ -z "$leaf_enabled" ] || echo 'OS_NAME="Leaf"' >> "$TARGET_DIR/usr/lib/os-release"
 ln -s ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
 
 # The system's EGL, GLES and GBM are the Mali blob's wrappers
@@ -240,6 +306,18 @@ if [ -z "${XYLEM_DEV:-}" ]; then
 		{ echo "post-build: a release's inittab doesn't run xylem-setup" >&2; bad=1; }
 	grep -qx '::sysinit:/usr/sbin/xylem-update boot' "$TARGET_DIR/etc/inittab" ||
 		{ echo "post-build: a release's inittab doesn't run xylem-update" >&2; bad=1; }
+	if [ -n "$leaf_enabled" ]; then
+		for f in etc/init.d/leaf usr/sbin/leaf-install usr/sbin/leaf-storage-repair \
+			etc/xylem/takes-boot etc/xylem/weston-restart; do
+			[ -x "$TARGET_DIR/$f" ] || { echo "post-build: not in a release's root, or not executable: $f" >&2; bad=1; }
+		done
+		[ -e "$TARGET_DIR/etc/xylem/takes-power-button" ] ||
+			{ echo "post-build: not in a release's root: etc/xylem/takes-power-button" >&2; bad=1; }
+		grep -qx '::respawn:/etc/init.d/leaf run' "$TARGET_DIR/etc/inittab" ||
+			{ echo "post-build: a release's inittab doesn't run leaf" >&2; bad=1; }
+		grep -qx '::shutdown:/etc/init.d/leaf shutdown' "$TARGET_DIR/etc/inittab" ||
+			{ echo "post-build: a release's inittab doesn't stop leaf at shutdown" >&2; bad=1; }
+	fi
 	# The root stays read-only in use: nothing in init's table may remount it
 	if grep -v '^#' "$TARGET_DIR/etc/inittab" | grep -q 'remount,rw'; then
 		echo "post-build: etc/inittab would remount the root read-write" >&2

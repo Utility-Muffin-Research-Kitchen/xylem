@@ -34,7 +34,12 @@ X=/src/buildroot
 BUILDROOT_VERSION=2026.02.3
 BUILDROOT=/work/buildroot-$BUILDROOT_VERSION
 OUTPUT=${XYLEM_OUTPUT:-/work/output-$BOARD}
+case "${XYLEM_LEAF:-1}" in
+0 | 1) LEAF=${XYLEM_LEAF:-1} ;;
+*) echo "build: bad XYLEM_LEAF='$XYLEM_LEAF' (use 0 or 1)" >&2; exit 1 ;;
+esac
 FRAGMENTS="$X/common/common.config $X/board/$BOARD/$BOARD.config"
+[ "$LEAF" != 1 ] || FRAGMENTS="$FRAGMENTS $X/common/leaf.config"
 
 die() { echo "build: $*" >&2; exit 1; }
 
@@ -75,8 +80,16 @@ fi
 mkdir -p "$OUTPUT"
 make -C "$BUILDROOT" O="$OUTPUT" BR2_EXTERNAL="$X" BR2_DL_DIR="$DL_DIR" \
 	defconfig BR2_DEFCONFIG="$X/common/common.config"
+extra_frags="$X/board/$BOARD/$BOARD.config"
+[ "$LEAF" != 1 ] || extra_frags="$extra_frags $X/common/leaf.config"
+# shellcheck disable=SC2086
 CONFIG_=BR2_ "$BUILDROOT/support/kconfig/merge_config.sh" -m -O "$OUTPUT" \
-	"$OUTPUT/.config" "$X/board/$BOARD/$BOARD.config"
+	"$OUTPUT/.config" $extra_frags
+if [ "$LEAF" = 1 ]; then
+	sed -i 's#^\(BR2_ROOTFS_OVERLAY="[^"]*\)"$#\1 $(BR2_EXTERNAL_XYLEM_PATH)/common/leaf-overlay"#' "$OUTPUT/.config"
+	grep -q 'BR2_ROOTFS_OVERLAY=.*$(BR2_EXTERNAL_XYLEM_PATH)/common/leaf-overlay' "$OUTPUT/.config" ||
+		die "failed to append common/leaf-overlay to BR2_ROOTFS_OVERLAY"
+fi
 if [ -z "${XYLEM_INTERNAL_TOOLCHAIN:-}" ]; then
 	gcc_ver=$(sed -n 's/^BR2_GCC_VERSION_\([0-9][0-9]*\)_X=y$/\1/p' "$X/common/common.config")
 	hdr_ver=$(sed -n 's/^BR2_KERNEL_HEADERS_\([0-9][0-9]*_[0-9][0-9]*\)=y$/\1/p' "$X/common/common.config")
@@ -120,6 +133,9 @@ for f in $FRAGMENTS; do
 		o=${line#\# }; o=${o%%[= ]*}
 		# shellcheck disable=SC2086
 		[ -n "${later# }" ] && grep -qE "^(# )?$o[= ]" $later && continue
+		case "$LEAF:$line" in
+		1:BR2_ROOTFS_OVERLAY=*) continue ;;
+		esac
 		has_line "$OUTPUT/.config" "$line" || { echo "build: not in the final config: $line (${f#/src/})" >&2; echo x; }
 	done
 done > "$OUTPUT/.xylem-missing"
@@ -253,6 +269,8 @@ fi
 if [ "$OUTPUT/images/sdcard.img" -nt "$OUTPUT/.xylem-build-start" ]; then
 	if [ -e "$OUTPUT/target/root/.ssh/authorized_keys" ]; then
 		echo dev > "$variant"
+	elif ls "$OUTPUT/target/usr/share/xylem/leaf-bundle/"*.zip > /dev/null 2>&1; then
+		echo release-leaf > "$variant"
 	else
 		echo release > "$variant"
 	fi
