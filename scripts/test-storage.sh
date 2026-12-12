@@ -191,12 +191,28 @@ dirty() { [ $(( $(od -An -tu1 -j106 -N1 "$(part games)") & 2 )) -ne 0 ]; }
 clean() { ! dirty; }
 label_is() { { exfatlabel "$(part games)" || tune.exfat -l "$(part games)"; } 2>&1 | grep -q "$1"; }
 
-# Root B's place: no entry yet (the updater adds it), and the games partition
-# starting at least 1 GiB after data
-gap_ok() {
-	check "no root B entry: the updater adds it" [ -z "$(pnum rootfs_b)" ]
+# Root B: right after data, 1 GiB, root A's type, hidden and no-automount,
+# the script's fixed PARTUUID, and LEAF starting where it ends, or after
+# that (before: a LEAF another layout put further on). Only beside a 1 GiB
+# root A.
+ROOTB_UUID=D1A638C0-13CC-57E7-BD9C-35D7EE3FD1E0
+rootb_wanted() { [ "$(field rootfs size)" = 2097152 ]; }
+rootb_ok() { # rootb_ok [before]
+	if ! rootb_wanted; then
+		check "no root B beside a root A of $(field rootfs size) sectors" [ -z "$(pnum rootfs_b)" ]
+		return
+	fi
 	de=$(( $(field data start) + $(field data size) ))
-	check "games starts past root B's 1 GiB after data" [ "$(field games start)" -ge $((de + 2097152)) ]
+	check "root B starts where data ends ($de)" [ "$(field rootfs_b start)" = "$de" ]
+	check "root B is 1 GiB" [ "$(field rootfs_b size)" = 2097152 ]
+	check "root B's PARTUUID is $ROOTB_UUID" [ "$(field rootfs_b uuid)" = $ROOTB_UUID ]
+	check "root B has root A's type" [ "$(field rootfs_b type)" = "$(field rootfs type)" ]
+	check "root B is hidden and no-automount" sh -c "sfdisk --dump $LOOP | grep 'name=\"rootfs_b\"' | grep -q 'GUID:62,63'"
+	if [ "${1:-}" = before ]; then
+		check "games starts after root B ends ($((de + 2097152)))" [ "$(field games start)" -gt $((de + 2097152)) ]
+	else
+		check "games starts where root B ends" [ "$(field games start)" = $((de + 2097152)) ]
+	fi
 }
 
 echo "== a fresh 8 GiB card: the first boot"
@@ -209,7 +225,7 @@ start=$(field games start) size=$(field games size)
 data_end=$(( $(field data start) + $(field data size) ))
 want=$(( (data_end + 2097152 + 8191) / 8192 * 8192 ))
 check "games starts 1 GiB after data, 4 MiB aligned ($start, want $want)" [ "$start" = "$want" ]
-gap_ok
+rootb_ok
 # sfdisk ends it on a 1 MiB boundary at or before the last usable sector
 end=$((start + size)) last=$(( $(sectors) - 33 ))
 check "games runs to within 1 MiB of the card's end ($end of $last)" [ "$end" -le "$last" -a "$end" -gt $((last - 2048)) ]
@@ -418,7 +434,7 @@ detach
 second_off
 rm -f $T/second.img
 
-echo "== a card too small for root B's place and games: left as it is"
+echo "== a card too small for root B and games: left as it is"
 card $T/small.img $(( $(ls -l $IMAGE | awk '{print $5}') + 512 * 1048576 ))
 attach $T/small.img
 check "start fails" sh -c "! XYLEM_STORAGE_DISK=$DISK XYLEM_STORAGE_DATA=$T/data XYLEM_STORAGE_MOUNT=$T/sdcard XYLEM_STORAGE_KMSG=$T/kmsg XYLEM_STORAGE_ROMS_DEV=none sh $STORAGE start"
@@ -517,17 +533,20 @@ flash() {
 }
 
 # After a boot that added LEAF back (KIND exFAT or FAT): where it was, as
-# long, not formatted, root B's place before it, the files as they were.
-# ROOTB: before (LEAF further on, where another layout put it), or none (LEAF
-# where root B would go: no room for it)
+# long, not formatted, root B before it, the files as they were. ROOTB:
+# before (LEAF further on, where another layout put it), or none (LEAF where
+# root B would go: no root B, and the log says why)
 kept() { # kept KIND [before|none]
 	check "it said so" logged "earlier games partition ($1) is still at sector $OLD_START"
 	check "not formatted" fails logged formatted
 	check "games is where it was ($OLD_START)" [ "$(field games start)" = "$OLD_START" ]
 	check "and as long ($OLD_SIZE)" [ "$(field games size)" = "$OLD_SIZE" ]
 	case "${2:-}" in
-	none) check "no root B" [ -z "$(pnum rootfs_b)" ] ;;
-	*) gap_ok ;;
+	none)
+		check "no root B" [ -z "$(pnum rootfs_b)" ]
+		check "it said why" logged "no room for root B"
+		;;
+	*) rootb_ok ${2:-} ;;
 	esac
 	check "the backup GPT is at the end of the card" sh -c "sfdisk --dump $LOOP | grep -q 'last-lba: $(( $(sectors) - 34 ))'"
 	check "the files are the same, by SHA-256" same_files
@@ -536,7 +555,7 @@ kept() { # kept KIND [before|none]
 }
 
 layout() { # the cases on $IMAGE's layout, named $1
-	echo "== $1: a fresh card: LEAF made and formatted"
+	echo "== $1: a fresh card: LEAF made and formatted, root B added"
 	card $T/f.img $((8 * GIB))
 	attach $T/f.img
 	# The whole search for a LEAF another layout made, and the format
@@ -546,7 +565,7 @@ layout() { # the cases on $IMAGE's layout, named $1
 	echo "  (start took $(echo "$t0 $t1" | awk '{printf "%.0f", ($2 - $1) * 1000}') ms in the container)"
 	nodes
 	check "it formatted LEAF" logged "formatted exFAT"
-	gap_ok
+	rootb_ok
 	check "games is mounted exFAT" mounted $T/sdcard exfat
 	fill $T/sdcard
 	again $T/f.img
@@ -602,7 +621,7 @@ layout() { # the cases on $IMAGE's layout, named $1
 	detach
 	rm -f $T/v.img
 
-	echo "== $1: power lost as LEAF's entry is added back"
+	echo "== $1: power lost between adding root B and adding LEAF back"
 	made $T/c.img $((8 * GIB))
 	flash $T/c.img
 	attach $T/c.img
@@ -610,6 +629,7 @@ layout() { # the cases on $IMAGE's layout, named $1
 	storage stop
 	detach
 	attach $T/c.img
+	! rootb_wanted || check "root B is there" [ -n "$(pnum rootfs_b)" ]
 	check "LEAF's entry isn't" [ -z "$(pnum games)" ]
 	check "the next boot: start succeeds" storage start
 	nodes
@@ -678,7 +698,26 @@ layout() { # the cases on $IMAGE's layout, named $1
 	check "start succeeds" storage start
 	check "nothing logged" [ ! -s $T/kmsg ]
 	check "not formatted" fails logged formatted
-	gap_ok
+	rootb_ok
+	check "games is where it was" [ "$(field games start)" = "$OLD_START" ]
+	check "the files are the same" same_files
+	again $T/l.img
+	storage stop
+	detach
+	rm -f $T/l.img
+
+	echo "== $1: a card made before root B that boots this script without a reflash"
+	made $T/l.img $((8 * GIB))
+	[ -z "$(pnum rootfs_b $T/l.img)" ] || sfdisk --quiet --delete $T/l.img "$(pnum rootfs_b $T/l.img)" > /dev/null 2>&1
+	attach $T/l.img
+	check "start succeeds" storage start
+	if rootb_wanted; then
+		check "root B added" logged "root B added"
+	else
+		check "nothing logged" [ ! -s $T/kmsg ]
+	fi
+	check "not formatted" fails logged formatted
+	rootb_ok
 	check "games is where it was" [ "$(field games start)" = "$OLD_START" ]
 	check "the files are the same" same_files
 	again $T/l.img
@@ -720,14 +759,14 @@ kept_across() {
 
 for how in dd rpi; do
 	case $how in dd) size=$((8 * GIB)) uuid=uuid ;; rpi) size=$((8 * GIB - 524288)) uuid= ;; esac
-	echo "== across: a card whose LEAF is 4 MiB further on, flashed with this image ($how): kept, root B's 1 GiB before it"
+	echo "== across: a card whose LEAF is 4 MiB further on, flashed with this image ($how): kept, root B before it"
 	from $FURTHER $T/x.img $size
 	onto $T/x.img ${how#dd}
 	attach $T/x.img
 	check "start succeeds" storage start
 	kept_across exFAT before $T/x.img $uuid
 
-	echo "== across: a card whose LEAF is 4 MiB sooner, flashed with this image ($how): kept, no room for root B"
+	echo "== across: a card whose LEAF is 4 MiB sooner, flashed with this image ($how): kept, without root B"
 	from $SOONER $T/x.img $size
 	onto $T/x.img ${how#dd}
 	attach $T/x.img
@@ -764,7 +803,7 @@ kept_across FAT before $T/x.img
 # boot goes by the mark on data, which keeps the PARTUUID when there was one
 for how in dd rpi; do
 	case $how in dd) uuid=uuid ;; rpi) uuid= ;; esac
-	echo "== across: power lost before LEAF's entry, a card whose LEAF is 4 MiB further on under this image ($how)"
+	echo "== across: power lost between root B and LEAF's entry, a card whose LEAF is 4 MiB further on under this image ($how)"
 	from $FURTHER $T/x.img $((8 * GIB))
 	onto $T/x.img ${how#dd}
 	attach $T/x.img
@@ -772,6 +811,7 @@ for how in dd rpi; do
 	storage stop
 	detach
 	attach $T/x.img
+	! rootb_wanted || check "root B is there" [ -n "$(pnum rootfs_b)" ]
 	check "LEAF's entry isn't" [ -z "$(pnum games)" ]
 	check "the mark on data says where" sh -c "mount -t ext4 -o ro $(part data) $T/data && grep -q '^$OLD_START ' $T/data/xylem/games-keeping; r=\$?; umount $T/data; exit \$r"
 	check "the next boot: start succeeds" storage start
@@ -787,7 +827,7 @@ nodes
 check "it said so" logged "at sector $OLD_START has no file system"
 check "it formatted LEAF" logged "formatted exFAT"
 check "games is where this layout puts it ($(lstart $IMAGE))" [ "$(field games start)" = "$(lstart $IMAGE)" ]
-gap_ok
+rootb_ok
 fill $T/sdcard
 again $T/x.img
 storage stop
