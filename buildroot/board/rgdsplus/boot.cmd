@@ -35,13 +35,33 @@
 # clears it and leaves the boot to /boot.good.scr, which U-Boot runs next. The
 # command line then says xylem.last=unfinished. armed: the mark was set by
 # this same U-Boot run (a booti that came back), not by a boot that died.
+# Root A is the root partition the image has (rootfs), its kernel and device
+# tree at /; root B is added by /etc/init.d/storage on the first boot
+# (rootfs_b), its kernel and device tree under /b/. /slot-b marks root B as
+# the confirmed slot; /try-X asks for one trial of slot X, which goes ahead
+# only when this script writes /tried-X first. Only in the main run of a
+# boot (run_main): a boot after one that died takes the confirmed slot.
 setexpr.l bootflag *0x30040000
 setenv run_main 1
 if test "${bootflag}" = 58594c42 && test "${armed}" != 1; then mw.l 0x30040000 0; setenv lastboot unfinished; setenv run_main 0; fi
-setenv kernel /Image
-setenv dtb /rk3568-anbernic-rg-ds-plus.dtb
+setenv slot a
+if test -e ${devtype} ${devnum}:${distro_bootpart} /slot-b; then setenv slot b; fi
+setenv trial 0
+if test ${run_main} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try-a && test ! -e ${devtype} ${devnum}:${distro_bootpart} /tried-a; then setenv trial a; fi
+if test ${run_main} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try-b && test ! -e ${devtype} ${devnum}:${distro_bootpart} /tried-b; then setenv trial b; fi
+if test ${trial} != 0; then fatwrite ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} /tried-${trial} 1; fi
+setenv took 0
+if test ${trial} != 0 && test -e ${devtype} ${devnum}:${distro_bootpart} /tried-${trial}; then setenv took 1; fi
+if test ${took} = 1; then setenv slot ${trial}; fi
+setenv sdir /
+if test ${slot} = b; then setenv sdir /b/; fi
+setenv rootuuid b921b045-1df0-41c3-af44-4c6f280d3fae
+if test ${slot} = b; then setenv rootuuid d1a638c0-13cc-57e7-bd9c-35d7ee3fd1e0; fi
+setenv kernel ${sdir}Image
+setenv dtb ${sdir}rk3568-anbernic-rg-ds-plus.dtb
+# The lab kernel trial (scripts/push.sh): only in root A, and not during a slot trial
 setenv try 0
-if test ${run_main} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /Image.try && test ! -e ${devtype} ${devnum}:${distro_bootpart} /tried; then setenv try 1; fi
+if test ${run_main} = 1 && test ${took} = 0 && test ${slot} = a && test -e ${devtype} ${devnum}:${distro_bootpart} /Image.try && test ! -e ${devtype} ${devnum}:${distro_bootpart} /tried; then setenv try 1; fi
 if test ${try} = 1; then fatwrite ${devtype} ${devnum}:${distro_bootpart} ${scriptaddr} /tried 1; setenv kernel /Image.try; fi
 if test ${try} = 1 && test -e ${devtype} ${devnum}:${distro_bootpart} /try.dtb; then setenv dtb /try.dtb; fi
 # The CPU clock is the boot loader's: 1800 MHz, set by the SPL once it has
@@ -70,7 +90,7 @@ xmark x:kernel_loaded
 # sequence sleeps about 90 ms. ro: root mounts read-only, and stays so
 # (etc/inittab): a read-write mount writes the superblock and waits for the
 # card first.
-setenv bootargs "root=PARTUUID=b921b045-1df0-41c3-af44-4c6f280d3fae rootwait ro rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-poweron driver_async_probe=* xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.t5=${t5} xylem.last=${lastboot}"
+setenv bootargs "root=PARTUUID=${rootuuid} rootwait ro rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-poweron driver_async_probe=* xylem.slot=${slot} xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.t5=${t5} xylem.last=${lastboot}"
 setenv dloaded 0
 if test ${run_main} = 1 && load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb}; then setenv dloaded 1; fi
 xmark x:dtb_loaded

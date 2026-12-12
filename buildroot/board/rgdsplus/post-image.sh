@@ -26,4 +26,5 @@ init=$(sed -n '/^setenv bootargs/s/.*[" ]init=\([^ "]*\).*/\1/p' "$BOARD_DIR/boo
 # read the plain 14 MB. The frame format with independent blocks, which is what
 # U-Boot's LZ4 takes (the kernel's own Image.lz4 is LZ4's legacy format).
 "$HOST_DIR/bin/lz4" -9 -BI -f -q "$BINARIES_DIR/Image" "$BINARIES_DIR/Image.lz4"
+cp "$BINARIES_DIR/boot.scr" "$BINARIES_DIR/boot.good.scr"
 support/scripts/genimage.sh -c "$BOARD_DIR/genimage.cfg"
