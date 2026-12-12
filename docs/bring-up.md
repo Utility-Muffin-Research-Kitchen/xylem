@@ -143,7 +143,8 @@ header"); the console record covers it.
 Following plastron's boot-time log (`docs/boot-time.md` there), most of whose
 tricks carry over.
 
-**U-Boot** (`board/rgdsplus/u-boot/`): plastron's patches for the caches on
+**U-Boot** (`common/u-boot/`, since the common layer; then
+`board/rgdsplus/u-boot/`): plastron's patches for the caches on
 from the start of `board_init_f` (gated on the RK3568 here) and for bootstage
 marks through U-Boot's init, and `rgdsplus.config`, the board's changes to the
 EVB defconfig with a reason each: no networking, USB, display, SPI flash or
@@ -151,7 +152,8 @@ OP-TEE. U-Boot start to `main_loop` went from 1.107 s to 0.101 s (driver model
 before relocation 0.41 s to 12.5 ms; no 0.24 s of Ethernet probing).
 
 **Kernel**: `linux.config` is now made by `scripts/kernel-config.sh` from
-ROCKNIX's config and `board/rgdsplus/linux-rgdsplus.config`, plastron's
+ROCKNIX's config and `common/linux/linux-xylem.config` (then
+`board/rgdsplus/linux-rgdsplus.config`), plastron's
 method: every ROCKNIX module off, then our changes, each with a reason. What
 stays was found by listing every driver with a device bound on the running
 unit; PortMaster's CFW compatibility guide sets the rest of the floor

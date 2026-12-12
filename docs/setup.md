@@ -40,27 +40,35 @@ mkdir -p local
 cp ~/.ssh/id_ed25519.pub local/authorized_keys
 ```
 
-`local/authorized_keys` is how you log in: the build installs it for root,
-who has no password. Without it the image boots, but nobody can log in. It
-never goes into git.
+`local/authorized_keys` is how you log in: a development build (`make DEV=1`)
+installs it for root, who has no password. It never goes into git.
 
 ## 3. Build the card image
 
 ```sh
-make
+make DEV=1
 ```
 
 The first build takes a while: it builds the cross-compiler first. The result
-is `out/sdcard.img`. Logs go to the terminal; `make shell` gives you a shell in
-the build container.
+is `out/xylem-rgdsplus-dev.img`. Logs go to the terminal; `make shell` gives
+you a shell in the build container.
 
-**After a pull, run `make rebuild`, not `make`.** Buildroot builds each part
-once and doesn't notice when its inputs in the repository change: a plain
-`make` after a pull keeps the old kernel, device tree, boot script and boot
-screen, but takes the new root files and the new bootloader. That mix may not
-boot (the top LED stays amber). `make rebuild` keeps the downloads and builds
-everything else again from the repository, the cross-compiler included, so it
-takes about as long as the first build.
+`DEV=1` makes a development image: your key in it, and dropbear started at
+boot. A plain `make` builds a release, `out/xylem-rgdsplus.img`, with no key
+and no SSH, and stops if either is left in the root. Until the card's setup
+file can turn SSH on, nobody can log in to a release. `BOARD=name` builds
+another board's image; the RG DS Plus is the default and the only one so far.
+
+**After a pull, `make` is usually enough.** Buildroot builds each part once
+and doesn't notice when its inputs in the repository change, so the build
+script looks for itself: it rebuilds the kernel when its patches, config or
+device tree changed, busybox when its fragment did, the boot script when
+`boot.cmd` did, and the boot screen every time. Two things it can't see: a
+Buildroot option turned on or off for a package that is already built, and a
+file taken out of an overlay, which stays in the root. After either, or when a
+build behaves oddly, run `make rebuild` (with the same `DEV` and `BOARD`). It
+keeps the downloads and builds everything else again from the repository, the
+cross-compiler included, so it takes about as long as the first build.
 
 The bootloader is already in the repository
 (`buildroot/board/rgdsplus/bootloader/`), so `make` uses it as is.
@@ -74,7 +82,7 @@ Find the card again every time: disk numbers change.
 ```sh
 diskutil list external physical     # the xylem card, say /dev/disk4
 diskutil unmountDisk /dev/disk4
-sudo dd if=out/sdcard.img of=/dev/rdisk4 bs=4m status=progress
+sudo dd if=out/xylem-rgdsplus-dev.img of=/dev/rdisk4 bs=4m status=progress
 diskutil eject /dev/disk4
 ```
 
@@ -111,6 +119,31 @@ after a reboot on a build from before 2026-11-23, unplug the cable and plug
 it back in: see known issues.
 
 `reboot` and `poweroff` work over SSH.
+
+## 7. After a change: push it, and measure it
+
+Once a unit runs a development image, a new build goes to it over the cable
+instead of through the card reader:
+
+```sh
+make DEV=1
+scripts/push.sh rgdsplus 10.60.0.1
+```
+
+It sends the files that differ, takes out what the new build no longer has,
+and boots a new kernel once on trial: if that boot doesn't come up, a press of
+reset boots the old kernel again. `--plan` shows what it would send without
+sending it. It won't replace what keeps the unit reachable (busybox, libc,
+the boot screen, dropbear, the cable network) unless told to with `--allow`,
+and it won't push a release. The top of `scripts/push.sh` has the rest.
+
+What a change costs at boot, as medians over ten reboots:
+
+```sh
+scripts/boots.sh -l before 10.60.0.1
+```
+
+Run it before and after, and put both tables in the PR.
 
 ## Known issues
 

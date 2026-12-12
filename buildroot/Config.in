@@ -1,3 +1,13 @@
-# xylem's own Buildroot packages. Everything else is Buildroot's (busybox,
-# dropbear, util-linux) plus the board overlay.
+# xylem's own Buildroot options and packages. Everything else is Buildroot's
+# (busybox, dropbear, util-linux) plus the overlays.
+
+config BR2_XYLEM_BOARD
+	string "xylem: the board"
+	help
+	  The board this image is for: the name of its folder under board/
+	  (rgdsplus). Set by the board's config fragment
+	  (board/BOARD/BOARD.config); external.mk takes the device tree from
+	  that folder, and scripts/build.sh checks it against the board asked
+	  for.
+
 source "$BR2_EXTERNAL_XYLEM_PATH/package/xylem-splash/Config.in"

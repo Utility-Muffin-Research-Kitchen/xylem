@@ -1,8 +1,11 @@
 # xylem Agent Instructions
 
-xylem is Leaf's own Linux distro, for the Anbernic RG DS Plus first and the
-MLP1 later. A Buildroot external tree, built in Docker, that boots from the SD
-card (the device has no eMMC and no SPI flash).
+xylem is Leaf's own Linux distro for the Rockchip RK356x family of handhelds:
+the Anbernic RG DS Plus first, the MLP1 next. A Buildroot external tree, built
+in Docker, that boots from the SD card. What every board shares lives in
+`buildroot/common`; a board's folder (`buildroot/board/BOARD`) holds only what
+is its own, and common scripts read what differs from `/etc/xylem/board`,
+never from a board's name.
 
 ## The one rule above the rest: speed first
 
@@ -33,7 +36,7 @@ bootloader packing, the kernel-from-source route, the card layout, the USB-NCM
 link, the updater. Read it for reference. Never write to it, switch its branch,
 or add a worktree of it for xylem.
 
-## The device
+## The first board: the RG DS Plus
 
 Rockchip RK3568 (4x Cortex-A55, Mali-G52), 1 GB RAM. Two 1024x768 MIPI DSI
 panels, one Goodix touch, one analog stick, RTL8821CS Wi-Fi/BT. No eMMC, no SPI
