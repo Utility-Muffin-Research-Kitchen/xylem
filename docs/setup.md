@@ -54,24 +54,27 @@ is `out/xylem-rgdsplus-dev.img`. Logs go to the terminal; `make shell` gives
 you a shell in the build container.
 
 `DEV=1` makes a development image: your key in it, and dropbear started at
-boot. A plain `make` builds a release, `out/xylem-rgdsplus.img`, with no key
-and no SSH, and stops if either is left in the root. Until the card's setup
-file can turn SSH on, nobody can log in to a release. `BOARD=name` builds
-another board's image; the RG DS Plus is the default and the only one so far.
+boot. `make VERSION=0.2` (with optional `NAME=beta2`, from a clean working
+tree) builds a release, `out/xylem-rgdsplus.img`, with no key and no SSH, and
+stops if either is left in the root or if `VERSION` is missing. Until the
+card's setup file can turn SSH on, nobody can log in to a release.
+`BOARD=name` builds another board's image; the RG DS Plus is the default and
+the only one so far.
 
-**After a pull, `make` is usually enough.** Buildroot builds each part once
+**After a pull, `make DEV=1` is usually enough.** Buildroot builds each part once
 and doesn't notice when its inputs in the repository change, so the build
 script looks for itself: it rebuilds the kernel when its patches, config or
 device tree changed, busybox when its fragment did, the boot script when
 `boot.cmd` did, and the boot screen every time. Two things it can't see: a
 Buildroot option turned on or off for a package that is already built, and a
 file taken out of an overlay, which stays in the root. After either, or when a
-build behaves oddly, run `make rebuild` (with the same `DEV` and `BOARD`). It
-keeps the downloads and builds everything else again from the repository, the
-cross-compiler included, so it takes about as long as the first build.
+build behaves oddly, run `make rebuild` (with the same `DEV`, `VERSION` and
+`BOARD`). It keeps the downloads and builds everything else again from the
+repository, the cross-compiler included, so it takes about as long as the first
+build.
 
 The bootloader is already in the repository
-(`buildroot/board/rgdsplus/bootloader/`), so `make` uses it as is.
+(`buildroot/board/rgdsplus/bootloader/`), so the build uses it as is.
 `make bootloader` rebuilds it from source (U-Boot plus Rockchip's DDR init,
 SPL and BL31 from rkbin, all pinned).
 
