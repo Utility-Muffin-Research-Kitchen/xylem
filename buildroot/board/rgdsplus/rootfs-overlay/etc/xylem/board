@@ -22,3 +22,6 @@ XYLEM_CABLE=60
 # The port a cable to a computer goes in, as the OS's screens name it. The one
 # marked OTG is host-only.
 XYLEM_USB_PORT="port marked DC/USB"
+# The device tree's name on the boot partition, which the boot script loads
+# and the updater writes a slot's copy of (/usr/sbin/xylem-update)
+XYLEM_DTB=rk3568-anbernic-rg-ds-plus.dtb

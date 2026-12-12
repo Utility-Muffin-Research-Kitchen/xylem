@@ -23,15 +23,16 @@ LOAD :=
 INTERNAL_TOOLCHAIN :=
 BOARD := rgdsplus
 DEV :=
+CHAIN := mainline
 # DEV=1 is a development image; left out, or DEV=0, a release. Anything else
 # stops here rather than counting as set.
 ifneq ($(filter-out 0 1,$(DEV)),)
 $(error DEV=$(DEV): DEV=1 for a development image; leave it out, or DEV=0, for a release)
 endif
 override DEV := $(filter 1,$(DEV))
-# What /etc/os-release says: VERSION_ID (VERSION), the release name in
-# VERSION / PRETTY_NAME (NAME, defaulting to VERSION), and the commit it was
-# built from ("-dirty" with changes that aren't committed).
+# What /etc/os-release and /etc/xylem/version say: VERSION_ID (VERSION), the
+# release name in VERSION / PRETTY_NAME (NAME, defaulting to VERSION), and the
+# commit it was built from ("-dirty" with changes that aren't committed).
 VERSION :=
 NAME :=
 ifneq ($(findstring $$,$(value NAME)),)
@@ -42,7 +43,7 @@ _xylem_sp := $(subst ,, )
 _xylem_tab := $(subst ,,	)
 _xylem_name_raw := $(subst $(_xylem_sp),_,$(subst $(_xylem_tab),_,$(NAME)))
 
-IMAGE_GOALS := all image rebuild linux-rebuild
+IMAGE_GOALS := all image rebuild linux-rebuild update
 BUILDING_IMAGE := $(if $(MAKECMDGOALS),$(filter $(IMAGE_GOALS),$(MAKECMDGOALS)),all)
 
 ifneq ($(DEV),)
@@ -95,7 +96,7 @@ endif
 OUTPUT := /work/output-$(BOARD)
 CARD := out/xylem-$(BOARD)$(if $(DEV),-dev).img
 
-.PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader shell clean copy-out
+.PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader shell clean copy-out update
 
 all: image
 
@@ -203,6 +204,18 @@ copy-out:
 rebuild: board builder volume
 	docker run --rm -v $(VOLUME):/work $(IMAGE) rm -rf $(OUTPUT)
 	$(MAKE) image
+
+# The update file beside the release card (scripts/update-pack.sh), from the
+# last release build: out/xylem-BOARD-CHAIN-VERSION.xup, checked against the
+# volume's copy as copy-out checks the card. Refuses DEV=1 / version=dev builds.
+update: board builder volume
+	@if [ -n "$(DEV)" ]; then \
+		echo "update: DEV=1 builds aren't updates" >&2; exit 1; \
+	fi
+	mkdir -p out
+	docker run --rm -e XYLEM_VERSION=$(VERSION) \
+		-v $(CURDIR):/src:ro -v $(VOLUME):/work -v $(CURDIR)/out:/out --user root $(IMAGE) \
+		sh /src/scripts/update-out.sh $(OUTPUT) $(BOARD) $(CHAIN) $(shell id -u):$(shell id -g)
 
 # Keep $(CACHE_VOLUME) (xylem-cache: downloads, ccache, and prebuilt toolchain)
 # across `make clean` so clean rebuilds stay fast; remove it explicitly with

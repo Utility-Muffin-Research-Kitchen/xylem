@@ -142,10 +142,17 @@ grep -qx "XYLEM_BOARD=$board" "$TARGET_DIR/etc/xylem/board" 2> /dev/null || {
 	exit 1
 }
 
-# What this image is, in place of Buildroot's own os-release: xylem, its
-# version (make VERSION=), its name (make NAME=, defaulting to VERSION), the
-# commit it was built from and the board. A frontend adds its own name when one
-# is layered on.
+# What this image is, in /etc/xylem/version (read by /usr/sbin/xylem-update)
+# and in place of Buildroot's own os-release: xylem, its version
+# (make VERSION=), its name (make NAME=, defaulting to VERSION), the commit
+# it was built from and the board. Both come from the same values so
+# os-release and /etc/xylem/version never disagree.
+mkdir -p "$TARGET_DIR/etc/xylem"
+{
+	echo "version $version"
+	echo "build $commit"
+	[ -z "$name" ] || echo "name $name"
+} > "$TARGET_DIR/etc/xylem/version"
 if grep -qx 'BR2_TOOLCHAIN_EXTERNAL=y' "$BR2_CONFIG"; then
 	tc_path=$(sed -n 's/^BR2_TOOLCHAIN_EXTERNAL_PATH="\(.*\)"$/\1/p' "$BR2_CONFIG")
 	toolchain_sdk=${tc_path##*/}
