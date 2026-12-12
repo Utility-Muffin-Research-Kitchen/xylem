@@ -232,12 +232,14 @@ if [ -z "${XYLEM_DEV:-}" ]; then
 		bad=1
 	fi
 	# The way in a release has: the setup file, the SSH switch, the debug
-	# report, and init running the setup file
-	for f in usr/sbin/xylem-setup usr/sbin/xylem-ssh usr/sbin/xylem-report; do
+	# report, the updater, and init running the setup file and the updater
+	for f in usr/sbin/xylem-setup usr/sbin/xylem-ssh usr/sbin/xylem-report usr/sbin/xylem-update; do
 		[ -x "$TARGET_DIR/$f" ] || { echo "post-build: not in a release's root, or not executable: $f" >&2; bad=1; }
 	done
 	grep -qx '::once:/usr/sbin/xylem-setup boot' "$TARGET_DIR/etc/inittab" ||
 		{ echo "post-build: a release's inittab doesn't run xylem-setup" >&2; bad=1; }
+	grep -qx '::sysinit:/usr/sbin/xylem-update boot' "$TARGET_DIR/etc/inittab" ||
+		{ echo "post-build: a release's inittab doesn't run xylem-update" >&2; bad=1; }
 	# The root stays read-only in use: nothing in init's table may remount it
 	if grep -v '^#' "$TARGET_DIR/etc/inittab" | grep -q 'remount,rw'; then
 		echo "post-build: etc/inittab would remount the root read-write" >&2

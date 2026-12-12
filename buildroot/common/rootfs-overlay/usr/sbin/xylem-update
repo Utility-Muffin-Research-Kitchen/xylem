@@ -1,0 +1,671 @@
+#!/bin/sh
+# The updater's unit side (XYLEM-OS-1 "The update file"): an update file on
+# the LEAF drive replaces the root, the kernel, the device tree and the boot
+# script, in the root slot not in use, and that slot is then tried once.
+#
+#   xylem-update boot     init's, right after `storage start` (etc/inittab),
+#                         before any frontend: applies an update file from LEAF
+#   xylem-update info     key=value lines for a frontend (XYLEM-OS-1):
+#                         slot, chain, version, build, state
+#   xylem-update status   the slot, the version and the state, for people
+#
+# The slots. Root A is the root partition the image has (rootfs), root B the
+# entry the storage script adds on the first boot (rootfs_b, its fixed
+# PARTUUID below). The boot script picks one and says which on the kernel's
+# command line (xylem.slot=a or b); a boot script without slots says nothing,
+# and then nothing here runs. Each slot's kernel and device tree are on the
+# boot partition: root A's where the image put them (/Image or /Image.gz,
+# and the board's XYLEM_DTB), root B's under b/ with the same names.
+#
+# Which slot is the confirmed one, and a trial of the other, as the boot
+# scripts read them (board/BOARD/boot.cmd):
+#
+#   both chains  /slot-b on the boot partition: root B is the confirmed slot;
+#                without it, root A is
+#   mainline     /try-X: try slot X once. The boot script writes /tried-X
+#                before it boots it, so a trial that hangs and is switched
+#                off, or panics, boots the confirmed slot next time
+#   rkuboot      a request in the reserved RAM page (Rockchip's U-Boot can't
+#                write the card): the word at 0x30040008 is XYTA or XYTB,
+#                written here just before the restart. The boot script moves
+#                it to 0x3004000c and boots that slot once. A power cut loses
+#                it, which also comes back to the confirmed slot
+#
+# What this keeps on the data partition, in /data/xylem/update:
+#
+#   state     one line: "applying ID TRIES" while a file is written (a power
+#             cut there leaves it for the next boot to try again, up to
+#             MAX_TRIES), or "trial SLOT ID ASKS VERSION BUILD" while a slot
+#             is on trial
+#   history   a line per file that is done with: its ID (the SHA-256 of its
+#             manifest), how it ended, its version and build, the time. A
+#             file in it is never applied again
+#   boot-X.scr  the boot script slot X's update brought, put on the boot
+#             partition once slot X confirms
+#
+# A power cut at any point leaves a card that boots the confirmed slot: the
+# slot not in use is written only while nothing points at it, its kernel and
+# device tree go on the boot partition under temporary names and are renamed
+# into place, and the trial is marked last.
+#
+# For tests (scripts/test-update.sh) the places can be moved, the reserved
+# RAM page is a file (XYLEM_UPDATE_RAM), the restart a command
+# (XYLEM_UPDATE_RESTART), and XYLEM_UPDATE_CUT names a step at which the
+# script and everything it started are killed, as a power cut would stop them.
+set -u
+
+DATA=${XYLEM_UPDATE_DATA:-/data}
+LEAF=${XYLEM_UPDATE_LEAF:-/mnt/sdcard}
+BOOT=${XYLEM_UPDATE_BOOT:-/run/xylem/boot}
+CMDLINE=${XYLEM_UPDATE_CMDLINE:-/proc/cmdline}
+KMSG=${XYLEM_UPDATE_KMSG:-/dev/kmsg}
+RAM=${XYLEM_UPDATE_RAM:-}
+DISK=${XYLEM_UPDATE_DISK:-}
+RESTART=${XYLEM_UPDATE_RESTART:-}
+CUT=${XYLEM_UPDATE_CUT:-}
+# The running kernel's release, whose modules a healthy root has (tests name
+# the root's own: the container's kernel isn't the unit's)
+KERNEL_RELEASE=${XYLEM_UPDATE_KERNEL_RELEASE:-$(uname -r)}
+SCREEN=${XYLEM_UPDATE_SCREEN:-xylem-screen}
+BOARD_FILE=/etc/xylem/board
+VERSION_FILE=/etc/xylem/version
+STATE=$DATA/xylem/update
+TMP=/tmp/xylem-update
+# The root is written and read back in chunks of this many MiB
+CHUNK=16
+# Boots that may try to write one file before it is given up on
+MAX_TRIES=2
+# Restarts that ask for one trial before it is given up on, when no trial
+# came of the asking (a power cut lost the request, or the boot script
+# couldn't mark the trial)
+MAX_ASKS=2
+# What has to load for a trial to confirm: the OS is healthy, whether or not
+# a frontend comes up after it (the frontend's start is not the test)
+HEALTH="/usr/bin/weston /usr/bin/pulseaudio /usr/sbin/dropbear /usr/bin/xylem-screen
+/usr/lib/libSDL2-2.0.so.0 /usr/lib/libEGL.so.1 /usr/lib/libGLESv2.so.2"
+ROOTB_UUID=d1a638c0-13cc-57e7-bd9c-35d7ee3fd1e0
+# The reserved RAM page (the device tree's bootflag@30040000): the boot flag
+# at 0, rkuboot's trial request at 8 and the request it took at 12
+PAGE=0x30040000
+REQ_a=58595441
+REQ_b=58595442
+MEMBERS="manifest root.ext4.gz kernel devicetree boot.scr"
+
+EVENTS=
+log() {
+	echo "xylem-update: $*" >> "$KMSG"
+	EVENTS="$EVENTS$*
+"
+}
+
+# What happened goes into xylem.log on LEAF too, as the storage script's does
+flush_log() {
+	[ -n "$EVENTS" ] && mountpoint -q "$LEAF" || return 0
+	{
+		echo "== $(date '+%Y-%m-%d %H:%M:%S'), the updater"
+		printf '%s' "$EVENTS"
+	} >> "$LEAF/xylem.log"
+	EVENTS=
+	sync
+}
+
+screen() { $SCREEN "$@" > /dev/null 2>&1 || :; }
+
+# A test's power cut: everything in this process group stops here
+cut_here() {
+	[ "$CUT" = "$1" ] || return 0
+	kill -9 0
+}
+
+# The disk the root is mounted from, as the storage script finds it
+root_disk() {
+	majmin=
+	while read -r _ _ dev _ point _; do
+		[ "$point" = / ] && { majmin=$dev; break; }
+	done < /proc/self/mountinfo
+	[ -n "$majmin" ] || return 1
+	link=$(readlink "/sys/dev/block/$majmin") || return 1
+	link=${link%/*}
+	DISK=${link##*/}
+	[ -n "$DISK" ] && [ "$DISK" != block ]
+}
+
+# Root A, root B and the boot partition by their GPT names, and the roots'
+# sizes in bytes. The boot partition's name is xylem-boot (older lab cards
+# say boot, Green Genes beta 1 rkuboot ggboot).
+find_parts() {
+	ROOT_a= ROOT_b= SIZE_a= SIZE_b= BOOTP=
+	{ [ -n "$DISK" ] || root_disk; } || return 1
+	for p in /sys/block/"$DISK"/"$DISK"*; do
+		[ -r "$p/partition" ] || continue
+		name=
+		while IFS='=' read -r key value; do
+			[ "$key" = PARTNAME ] && name=$value
+		done < "$p/uevent"
+		read -r size < "$p/size"
+		case $name in
+		rootfs) ROOT_a=${p##*/} SIZE_a=$((size * 512)) ;;
+		rootfs_b) ROOT_b=${p##*/} SIZE_b=$((size * 512)) ;;
+		xylem-boot | boot | ggboot) BOOTP=${p##*/} ;;
+		esac
+	done
+	[ -n "$ROOT_a" ] && [ -n "$BOOTP" ]
+}
+
+# The slot this boot runs, the chain, from the boot script's command line
+read_cmdline() {
+	SLOT= CHAIN=mainline
+	for w in $(cat "$CMDLINE"); do
+		case $w in
+		xylem.slot=a | xylem.slot=b) SLOT=${w#*=} ;;
+		xylem.chain=*) CHAIN=${w#*=} ;;
+		esac
+	done
+	case $CHAIN in
+	mainline) KERNEL=Image SCRIPT=boot.scr ;;
+	rkuboot) KERNEL=Image.gz SCRIPT=rkuboot.scr ;;
+	*) SLOT= ;;
+	esac
+	OTHER=a
+	[ "$SLOT" != a ] || OTHER=b
+}
+
+# The board and the running version
+read_system() {
+	XYLEM_BOARD= XYLEM_DTB= VERSION= BUILD=
+	[ -r "$BOARD_FILE" ] && . "$BOARD_FILE"
+	[ -r "$VERSION_FILE" ] || return 1
+	while read -r key value; do
+		case $key in
+		version) VERSION=$value ;;
+		build) BUILD=$value ;;
+		esac
+	done < "$VERSION_FILE"
+	[ -n "$XYLEM_BOARD" ] && [ -n "$XYLEM_DTB" ] && [ -n "$VERSION" ]
+}
+
+# The boot partition, mounted while it is written
+boot_mount() {
+	mountpoint -q "$BOOT" && return 0
+	mkdir -p "$BOOT" && mount -t vfat -o noatime,flush "/dev/$BOOTP" "$BOOT" 2> /dev/null || {
+		log "couldn't mount the boot partition ($BOOTP)"
+		return 1
+	}
+}
+boot_umount() {
+	sync
+	! mountpoint -q "$BOOT" || umount "$BOOT"
+}
+# A slot's folder on the boot partition
+sdir() { [ "$1" = a ] || echo b/; }
+
+# The reserved RAM page: a word as eight hex digits, and set. Only with a
+# device tree that reserves it, or a test's file.
+ram_ok() { [ -n "$RAM" ] || [ -d /proc/device-tree/reserved-memory/bootflag@30040000 ]; }
+ram_get() { # ram_get OFFSET
+	if [ -n "$RAM" ]; then
+		od -An -tx4 -j"$1" -N4 "$RAM" | tr -d ' \n'
+	else
+		devmem $((PAGE + $1)) 32 | sed 's/^0x//' | tr 'A-F' 'a-f'
+	fi
+}
+ram_set() { # ram_set OFFSET HEX
+	ram_ok || return 0
+	if [ -n "$RAM" ]; then
+		h=$(printf '%08x' "0x$2")
+		# little-endian, as the CPU stores it
+		printf "\\$(printf %o 0x${h#??????})\\$(printf %o 0x$(echo "$h" | cut -c5-6))\\$(printf %o 0x$(echo "$h" | cut -c3-4))\\$(printf %o 0x${h%??????})" |
+			dd of="$RAM" bs=1 seek="$1" conv=notrunc 2> /dev/null
+	else
+		devmem $((PAGE + $1)) 32 "0x$2"
+	fi
+}
+
+state_read() {
+	ST= ST1= ST2= ST3= ST4= ST5=
+	[ -r "$STATE/state" ] || return 0
+	read -r ST ST1 ST2 ST3 ST4 ST5 < "$STATE/state"
+}
+state_put() {
+	mkdir -p "$STATE" && echo "$*" > "$STATE/state.new" && sync && mv "$STATE/state.new" "$STATE/state" && sync
+}
+history_add() { # history_add ID RESULT VERSION BUILD
+	mkdir -p "$STATE"
+	echo "$1 $2 $3 $4 $(date -u +%Y-%m-%dT%H:%MZ)" >> "$STATE/history"
+	sync
+}
+# How a file ended last time, if it is in the history
+history_of() { sed -n "s/^$1 \([^ ]*\) .*/\1/p" "$STATE/history" 2> /dev/null | tail -n 1; }
+
+# newer, same or older: version $1 against $2, number by number
+vercmp() {
+	a=$1. b=$2.
+	while [ -n "$a" ] || [ -n "$b" ]; do
+		x=${a%%.*} y=${b%%.*}
+		a=${a#*.} b=${b#*.}
+		[ -n "$x" ] || x=0
+		[ -n "$y" ] || y=0
+		[ "$x" -gt "$y" ] && { echo newer; return; }
+		[ "$x" -lt "$y" ] && { echo older; return; }
+	done
+	echo same
+}
+numbers() { case $1 in '' | *[!0-9.]* | .* | *. | *..*) return 1 ;; esac; }
+digits() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
+
+# The checks, in the format's order. Sets REASON when the file is refused,
+# WAIT when it is to stay as it is, and the manifest's fields otherwise.
+check() {
+	f=$1 REASON= WAIT=
+	set -- $(tar -tf "$f" 2> /dev/null)
+	[ "${1:-}" = manifest ] || { REASON="not an update file"; return 1; }
+	mkdir -p "$TMP"
+	tar -xOf "$f" manifest 2> /dev/null | head -c 8192 > "$TMP/manifest"
+	M_FORMAT= M_BOARD= M_CHAIN= M_VERSION= M_BUILD= M_SLOT= M_SIZE= M_SHA= M_LIST=
+	first=1
+	while IFS= read -r line; do
+		if [ $first = 1 ]; then
+			M_FORMAT=$line first=0
+			continue
+		fi
+		value=${line#* }
+		case ${line%% *} in
+		board) M_BOARD=$value ;;
+		chain) M_CHAIN=$value ;;
+		version) M_VERSION=$value ;;
+		build) M_BUILD=$value ;;
+		slot_size) M_SLOT=$value ;;
+		root_size) M_SIZE=$value ;;
+		root_sha256) M_SHA=$value ;;
+		member) M_LIST="$M_LIST$value
+" ;;
+		esac
+	done < "$TMP/manifest"
+	case $M_FORMAT in
+	"xylem-update 1") ;;
+	"xylem-update "*) REASON="format ${M_FORMAT#xylem-update } isn't one this system knows"; return 1 ;;
+	*) REASON="not an update file"; return 1 ;;
+	esac
+	[ "$M_BOARD" = "$XYLEM_BOARD" ] || { REASON="it is for the board $M_BOARD, not $XYLEM_BOARD"; return 1; }
+	[ "$M_CHAIN" = "$CHAIN" ] || { REASON="it is for the $M_CHAIN boot chain, and this card has $CHAIN"; return 1; }
+	numbers "$M_VERSION" || { REASON="its version ($M_VERSION) isn't a version"; return 1; }
+	# A lab build runs dev (Eric and Helaas, 2026-12-12): any numbered update
+	# is newer, so a lab card can move onto a release by an update. An update
+	# is never dev: its version is numbers (above)
+	if [ "$VERSION" != dev ]; then
+		case $(vercmp "$M_VERSION" "$VERSION") in
+		older) REASON="its version $M_VERSION is older than this system's $VERSION"; return 1 ;;
+		same) [ "$M_BUILD" != "$BUILD" ] || { REASON="this system is version $M_VERSION already"; return 1; } ;;
+		esac
+	fi
+	ID=$(sha256sum < "$TMP/manifest" | cut -c1-64)
+	was=$(history_of "$ID")
+	[ -z "$was" ] || { REASON="this unit had it before ($was)"; return 1; }
+	TRIES=0
+	if [ "$ST" = applying ] && [ "$ST1" = "$ID" ]; then
+		TRIES=$ST2
+		[ "$TRIES" -lt "$MAX_TRIES" ] || {
+			history_add "$ID" gave-up "$M_VERSION" "$M_BUILD"
+			rm -f "$STATE/state"
+			sync
+			REASON="writing it failed $TRIES times"
+			return 1
+		}
+	fi
+	eval "slot_bytes=\${SIZE_$OTHER}"
+	digits "$M_SLOT" && digits "$M_SIZE" && [ "$M_SLOT" = "$slot_bytes" ] && [ "$M_SIZE" -le "$M_SLOT" ] ||
+		{ REASON="it is made for a slot of ${M_SLOT:-?} bytes, and this card's is $slot_bytes"; return 1; }
+	# The members: these, in this order, each as big as the manifest says
+	[ "$*" = "$MEMBERS" ] || { REASON="its members aren't an update's ($*)"; return 1; }
+	tar -tvf "$f" 2> /dev/null > "$TMP/list"
+	for m in ${MEMBERS#manifest }; do
+		bytes=$(echo "$M_LIST" | sed -n "s/^$m \([0-9]*\) [0-9a-f]*\$/\1/p")
+		have=$(sed -n "s/^[^ ]* *[^ ]* *\([0-9]*\) .* $m\$/\1/p" "$TMP/list")
+		[ -n "$bytes" ] && [ "$bytes" = "$have" ] || { REASON="its $m isn't the size the manifest says"; return 1; }
+	done
+	set -- $(tar -xOf "$f" boot.scr 2> /dev/null | od -An -v -tx1 -N31)
+	[ "${1:-}${2:-}${3:-}${4:-}" = 27051956 ] && [ "${31:-}" = 06 ] ||
+		{ REASON="its boot.scr isn't a U-Boot script"; return 1; }
+	# Last, the hashes, which read the whole file
+	screen "Checking an update" "Version $M_VERSION, from the LEAF drive"
+	for m in ${MEMBERS#manifest }; do
+		want=$(echo "$M_LIST" | sed -n "s/^$m [0-9]* \([0-9a-f]*\)\$/\1/p")
+		got=$(tar -xOf "$f" "$m" 2> /dev/null | sha256sum | cut -c1-64)
+		[ "$got" = "$want" ] || { REASON="its $m is damaged (the SHA-256 isn't the manifest's)"; return 1; }
+	done
+	return 0
+}
+
+refuse() { # refuse FILE
+	log "${1##*/}: not applied: $REASON"
+	mv -f "$1" "$1.refused" 2> /dev/null
+	sync
+	screen "Update not applied" "${1##*/}" "" "$REASON" ""
+	sleep "${XYLEM_UPDATE_PAUSE:-4}"
+}
+
+# The restart into the next boot. The boot flag is cleared first: this boot
+# got far enough, and a set flag would make the next boot skip the main boot
+# script (and so the trial) for the fallback.
+restart() {
+	boot_umount
+	ram_set 0 0
+	log "restarting"
+	flush_log
+	if [ -n "$RESTART" ]; then
+		eval "$RESTART"
+		exit 0
+	fi
+	/etc/init.d/storage stop > /dev/null 2>&1
+	sync
+	reboot -f
+}
+
+# Restart into a trial of slot $1: on rkuboot, with the request in RAM
+ask() {
+	if [ "$CHAIN" = rkuboot ]; then
+		ram_set 12 0
+		eval "ram_set 8 \$REQ_$1"
+	fi
+	restart
+}
+
+fail() { # fail WHAT: the file stays, and the next boot tries it again
+	log "${f##*/}: $1; trying again at the next boot"
+	boot_umount
+	screen "The update didn't finish" "$1" "" "It is tried again at the next start."
+	sleep "${XYLEM_UPDATE_PAUSE:-4}"
+	return 1
+}
+
+# Writes file $1 to the slot not in use and asks for its trial
+apply() {
+	f=$1 X=$OTHER
+	eval "dev=/dev/\${ROOT_$X}"
+	state_put applying "$ID" $((TRIES + 1)) || { fail "couldn't write the data partition"; return 1; }
+	cut_here applying
+	# No trial of slot X may be asked for while it is written: marks left
+	# from before (a cut while a rollback was recorded leaves /try-X beside
+	# /tried-X) go first, /try-X before /tried-X, so that at no point is
+	# there a /try-X alone
+	boot_mount || { fail "couldn't mount the boot partition"; return 1; }
+	rm -f "$BOOT/try-$X"
+	sync
+	rm -f "$BOOT/tried-$X"
+	sync
+	cut_here unmarked
+	log "${f##*/}: version $M_VERSION ($M_BUILD), writing slot $X"
+	# On LEAF now, not at the restart: a power cut while writing then leaves
+	# this line, and the next boot's second one shows it started over
+	# (Gray, 2026-12-10)
+	flush_log
+	title="Updating to version $M_VERSION"
+	say="Leave it on: it restarts by itself when it's done."
+	screen -p 0 "$title" "$say"
+	mib=$((CHUNK * 1048576))
+	n=$(((M_SIZE + mib - 1) / mib))
+	# The root, in chunks, each on the card before the next
+	tar -xOf "$f" root.ext4.gz 2> /dev/null | gunzip -c 2> /dev/null | {
+		i=0
+		while [ $i -lt $n ]; do
+			dd of="$dev" bs=1M seek=$((i * CHUNK)) count=$CHUNK iflag=fullblock conv=fsync 2> /dev/null || exit 1
+			i=$((i + 1))
+			cut_here write-$i
+			[ $((i % 4)) != 0 ] || screen -p $((70 * i / n)) "$title" "$say"
+		done
+	} || { fail "couldn't write slot $X"; return 1; }
+	cut_here written
+	# Read back from the card, not the page cache
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
+	got=$({
+		i=0
+		while [ $i -lt $n ]; do
+			dd if="$dev" bs=1M skip=$((i * CHUNK)) count=$CHUNK 2> /dev/null
+			i=$((i + 1))
+			cut_here read-$i
+			[ $((i % 4)) != 0 ] || screen -p $((70 + 25 * i / n)) "$title" "$say"
+		done
+	} | head -c "$M_SIZE" | sha256sum | cut -c1-64)
+	[ "$got" = "$M_SHA" ] || { fail "slot $X read back differently from what was written"; return 1; }
+	cut_here read
+	# Its kernel and device tree on the boot partition, under temporary names
+	# and then renamed, read back first
+	boot_mount || { fail "couldn't mount the boot partition"; return 1; }
+	d=$BOOT/$(sdir $X)
+	mkdir -p "$d" &&
+		tar -xOf "$f" kernel > "$d$KERNEL.new" 2> /dev/null &&
+		tar -xOf "$f" devicetree > "$d$XYLEM_DTB.new" 2> /dev/null ||
+		{ fail "couldn't write the boot partition"; return 1; }
+	cut_here boot-new
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
+	for m in kernel:$KERNEL devicetree:$XYLEM_DTB; do
+		want=$(echo "$M_LIST" | sed -n "s/^${m%%:*} [0-9]* \([0-9a-f]*\)\$/\1/p")
+		[ "$(sha256sum < "$d${m#*:}.new" | cut -c1-64)" = "$want" ] ||
+			{ fail "the boot partition read back differently"; return 1; }
+	done
+	mv -f "$d$KERNEL.new" "$d$KERNEL" && mv -f "$d$XYLEM_DTB.new" "$d$XYLEM_DTB" && sync ||
+		{ fail "couldn't write the boot partition"; return 1; }
+	cut_here boot
+	# The boot script it brings, for when the slot confirms
+	tar -xOf "$f" boot.scr > "$STATE/boot-$X.scr.new" 2> /dev/null && sync &&
+		mv -f "$STATE/boot-$X.scr.new" "$STATE/boot-$X.scr" && sync ||
+		{ fail "couldn't write the data partition"; return 1; }
+	cut_here script
+	# The trial, marked last: the state first, so a cut between the two
+	# leaves a trial the old root asks for again (finish)
+	rm -f "$BOOT/tried-$X"
+	sync
+	state_put trial "$X" "$ID" 1 "$M_VERSION" "$M_BUILD" || { fail "couldn't write the data partition"; return 1; }
+	cut_here state
+	if [ "$CHAIN" = mainline ]; then
+		: > "$BOOT/try-$X" && sync || { fail "couldn't write the boot partition"; return 1; }
+	fi
+	cut_here try
+	rm -f "$f"
+	sync
+	cut_here deleted
+	screen -p 100 "$title" "Restarting to try it."
+	log "version $M_VERSION written to slot $X; restarting to try it"
+	ask "$X"
+}
+
+# The OS's libraries load: every file in HEALTH resolves through the dynamic
+# loader, with nothing missing
+healthy() {
+	WHY=
+	ldso=
+	for l in /lib/ld-linux-aarch64.so.1 /lib/ld-linux-*.so.*; do
+		[ -x "$l" ] && { ldso=$l; break; }
+	done
+	[ -n "$ldso" ] || { WHY="no dynamic loader"; return 1; }
+	# Modules for the kernel that booted it (Eric, 2026-12-11): a root built
+	# with another kernel than the one beside it doesn't confirm
+	[ -d "/lib/modules/$KERNEL_RELEASE" ] || { WHY="no modules for the kernel it runs ($KERNEL_RELEASE)"; return 1; }
+	for h in $HEALTH; do
+		[ -e "$h" ] || { WHY="no $h"; return 1; }
+		# A missing library: "lib => not found" lines, or, when the program
+		# itself needs it, glibc's "error while loading shared libraries"
+		out=$("$ldso" --list "$h" 2>&1) && ! echo "$out" | grep -q 'not found' ||
+			{ WHY="$h doesn't load: $(echo "$out" | grep -E 'not found|error' | head -n 1 | sed 's/^[^:]*: //' | tr -s ' \t' ' ')"; return 1; }
+	done
+}
+
+# A trial that is over: confirmed by this root when it is the slot on
+# trial and healthy, or rolled back
+confirm() {
+	log "version $TV in slot $X is healthy: confirmed"
+	# The slot mark first: from here on the slot boots as the confirmed one
+	if [ "$X" = b ]; then
+		: > "$BOOT/slot-b"
+	else
+		rm -f "$BOOT/slot-b"
+	fi
+	sync
+	cut_here confirm-slot
+	# The boot script the update brought replaces the card's main one (never
+	# the fallback, *.good.scr), so it runs from the next boot on: only now,
+	# so the trial ran under the script the card had, and a bad one stops a
+	# confirmed slot, with the fallback script still there
+	s=$STATE/boot-$X.scr
+	if [ -f "$s" ] && ! cmp -s "$s" "$BOOT/$SCRIPT"; then
+		cp "$s" "$BOOT/$SCRIPT.new" && sync && mv -f "$BOOT/$SCRIPT.new" "$BOOT/$SCRIPT" && sync &&
+			log "the boot script is the one version $TV brought"
+	fi
+	cut_here confirm-script
+	# The marks before the state, so none are left behind: a cut in between
+	# boots the confirmed slot X (/slot-b says so) and this runs again
+	rm -f "$BOOT/try-$X"
+	sync
+	rm -f "$BOOT/tried-$X"
+	sync
+	[ "$CHAIN" != rkuboot ] || ram_set 12 0
+	cut_here confirm-marks
+	history_add "$ID" confirmed "$TV" "$TB"
+	rm -f "$STATE/state" "$s"
+	sync
+	cut_here confirm-state
+	boot_umount
+}
+
+rollback() { # rollback RESULT WHY
+	log "$2: back on version $VERSION"
+	history_add "$ID" "$1" "$TV" "$TB"
+	# The state before the marks: a cut between the two leaves marks that
+	# ask for nothing (a /try-X beside its /tried-X)
+	rm -f "$STATE/state" "$STATE/boot-$X.scr"
+	sync
+	cut_here rollback
+	rm -f "$BOOT/try-$X" "$BOOT/tried-$X"
+	[ "$CHAIN" != rkuboot ] || { ram_set 12 0; ram_set 8 0; }
+	boot_umount
+	screen "The update didn't start" "Version $TV didn't come up, so this is version $VERSION again." \
+		"" "Its file won't be applied again."
+	sleep "${XYLEM_UPDATE_PAUSE:-4}"
+}
+
+finish() {
+	[ "$ST" = trial ] || return 0
+	X=$ST1 ID=$ST2 ASKS=$ST3 TV=$ST4 TB=$ST5
+	boot_mount || return 0
+	if [ "$SLOT" = "$X" ]; then
+		healthy && { confirm; return 0; }
+		# Not confirmed: the boot script takes the other slot from the
+		# next boot on, and that root records the rollback
+		log "version $TV in slot $X isn't healthy ($WHY); restarting into the other slot"
+		restart
+	fi
+	tried=
+	if [ "$CHAIN" = mainline ]; then
+		[ ! -e "$BOOT/tried-$X" ] || tried=1
+	else
+		eval "req=\$REQ_$X"
+		[ "$(ram_get 12)" != "$req" ] || tried=1
+	fi
+	if [ -n "$tried" ]; then
+		rollback rolled-back "version $TV in slot $X was tried and didn't confirm"
+	elif [ "$ASKS" -ge "$MAX_ASKS" ]; then
+		rollback gave-up "a trial of version $TV in slot $X was asked for $ASKS times and never started"
+	else
+		log "a trial of version $TV in slot $X was asked for and didn't start; asking again"
+		state_put trial "$X" "$ID" $((ASKS + 1)) "$TV" "$TB"
+		[ "$CHAIN" != mainline ] || { : > "$BOOT/try-$X"; sync; }
+		cut_here ask
+		ask "$X"
+	fi
+}
+
+# An update file on LEAF: the first one that passes is applied, and the unit
+# restarts; one that doesn't is renamed out of the way
+apply_from_leaf() {
+	mountpoint -q "$LEAF" || return 0
+	for f in "$LEAF"/*; do
+		case ${f##*/} in *.[xX][uU][pP]) ;; *) continue ;; esac
+		[ -f "$f" ] || continue
+		if [ "$ST" = trial ]; then
+			log "${f##*/}: waits until the update on trial is done"
+			continue
+		fi
+		[ -n "$ROOT_b" ] || {
+			# No room for root B (LEAF starts where it would go, as another
+			# layout put it): flashing over keeps LEAF there, so only an
+			# erased card gets one (Eric, 2026-12-11: say what to do)
+			log "${f##*/}: waits: this card has no second root slot, so it can't take updates. To get one: copy the LEAF drive's files off, erase the card, flash it again, and copy them back"
+			continue
+		}
+		if [ "$CHAIN" = rkuboot ] && ! ram_ok; then
+			log "${f##*/}: waits: no reserved RAM page to ask the boot loader through"
+			continue
+		fi
+		if check "$f"; then
+			apply "$f"
+			# Here only when it failed: the file stays for the next boot
+			return 0
+		fi
+		refuse "$f"
+	done
+	# A file being written when the power went, and not there any more (or
+	# refused now): nothing is being applied
+	if [ "$ST" = applying ]; then
+		rm -f "$STATE/state"
+		sync
+	fi
+}
+
+boot() {
+	mountpoint -q "$DATA" || return 0
+	read_cmdline
+	[ -n "$SLOT" ] || return 0
+	read_system || return 0
+	find_parts || return 0
+	state_read
+	finish
+	flush_log
+	state_read
+	apply_from_leaf
+	flush_log
+}
+
+# For a frontend (the OS contract, XYLEM-OS-1, "xylem-update"): always the
+# same five keys, whatever is missing, and exit 0. slot: a or b, none on a
+# card whose boot script has no slots; chain: mainline or rkuboot; version
+# and build: the running root's, as os-release's VERSION_ID and BUILD_ID say
+# them, empty when the image has none; state: the first word of the state on
+# data (trial, applying), none without one
+info() {
+	read_cmdline
+	read_system
+	state_read
+	echo "slot=${SLOT:-none}"
+	echo "chain=$CHAIN"
+	echo "version=$VERSION"
+	echo "build=$BUILD"
+	echo "state=${ST:-none}"
+}
+
+# For people checking a unit: the slot, the version, the state, the last of
+# the history, and the marks the boot script reads. Nothing parses it:
+# frontends read info
+status() {
+	read_cmdline
+	read_system
+	state_read
+	echo "slot ${SLOT:-none} (${CHAIN}), version ${VERSION:-none} (${BUILD:-?})"
+	echo "state: ${ST:-none} $ST1 $ST2 $ST3 $ST4 $ST5"
+	[ ! -r "$STATE/history" ] || tail -n 5 "$STATE/history"
+	if find_parts && mkdir -p "$BOOT" && mount -t vfat -o ro "/dev/$BOOTP" "$BOOT" 2> /dev/null; then
+		echo "boot partition ($BOOTP):" $(cd "$BOOT" && ls -d slot-b try-a try-b tried-a tried-b b 2> /dev/null)
+		umount "$BOOT"
+	fi
+	[ "$CHAIN" != rkuboot ] || ! ram_ok ||
+		echo "RAM page: flag $(ram_get 0), request $(ram_get 8), taken $(ram_get 12)"
+}
+
+case ${1:-} in
+boot) boot ;;
+info) info ;;
+status) status ;;
+*) echo "usage: xylem-update boot|info|status" >&2; exit 2 ;;
+esac
+exit 0
