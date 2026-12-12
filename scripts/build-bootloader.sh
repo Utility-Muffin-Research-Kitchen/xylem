@@ -44,16 +44,22 @@ SRC=$WORK/u-boot-$UBOOT_VERSION
 
 mkdir -p /work/dl "$WORK/rkbin"
 
-# Rockchip's prebuilt pieces. The board is "DEEP LP3", so LPDDR3: the 1056 MHz
-# DDR init. BL31 v1.46, the same version stock ships.
+# Rockchip's prebuilt pieces. The RG DS Plus is "DEEP LP3", so LPDDR3: the
+# 1056 MHz DDR init. BL31 v1.46, the same version stock ships. On the MLP1,
+# stock's SPL runs from the eMMC, and units without an eMMC carry stock's own
+# first stage on the card: rk3566_ddr_1056MHz_v1.21 and rk356x_spl_v1.14.
 rkbin() {
-	f="$WORK/rkbin/$(basename "$1")"
-	[ -f "$f" ] || wget -q -O "$f" "https://raw.githubusercontent.com/rockchip-linux/rkbin/$RKBIN/$1"
-	echo "$2  $f" | sha256sum -c - >/dev/null
+	f="$WORK/rkbin/$(basename "$2")"
+	[ -f "$f" ] || wget -q -O "$f" "https://raw.githubusercontent.com/rockchip-linux/rkbin/$1/$2"
+	echo "$3  $f" | sha256sum -c - >/dev/null
 }
-rkbin bin/rk35/rk3568_ddr_1056MHz_v1.26.bin 1af305b6930af4d7afe3af8ddc88d1b353427dae451bfdb4a2e1dbc52488f725
-rkbin bin/rk35/rk3568_bl31_v1.46.elf c81ac7e8e1fd727cf7f0db62a9aaea760bde2b270e34d98eb264a264b86df749
-rkbin bin/rk35/rk356x_spl_v1.14.bin add54b882996c06b3c22f4bdc1bc3f1be90edb5a306d6d72a1c348b452997236
+rkbin "$RKBIN" bin/rk35/rk3568_ddr_1056MHz_v1.26.bin 1af305b6930af4d7afe3af8ddc88d1b353427dae451bfdb4a2e1dbc52488f725
+rkbin "$RKBIN" bin/rk35/rk3568_bl31_v1.46.elf c81ac7e8e1fd727cf7f0db62a9aaea760bde2b270e34d98eb264a264b86df749
+rkbin "$RKBIN" bin/rk35/rk356x_spl_v1.14.bin add54b882996c06b3c22f4bdc1bc3f1be90edb5a306d6d72a1c348b452997236
+if [ "$BOARD" = mlp1 ]; then
+	DDR_RKBIN=f2f49cc9c4285164a158f63738866fd8cf135628
+	rkbin "$DDR_RKBIN" bin/rk35/rk3566_ddr_1056MHz_v1.21.bin 8c9bf50c0d9220fecd13de06e0b69119c4e10efff83b061e3f09995995ffc8b6
+fi
 
 tarball=/work/dl/u-boot-$UBOOT_VERSION.tar.gz
 [ -f "$tarball" ] || wget -q -O "$tarball" "https://github.com/u-boot/u-boot/archive/refs/tags/$UBOOT_VERSION.tar.gz"
@@ -76,19 +82,44 @@ for p in $(grep -v -e '^#' -e '^$' "$BOARD_DIR/u-boot/series"); do
 done
 
 # The generic RK3568 EVB config: it brings up the SD and runs our boot command,
-# which loads boot.scr from the FAT partition. The RG DS Plus panels and
-# controls aren't U-Boot's concern; it only has to load the kernel. The
-# board's changes on top, each with its reason, are in rgdsplus.config.
+# which loads boot.scr from the FAT partition. The boards' panels and controls
+# aren't U-Boot's concern; it only has to load the kernel. Each board's changes
+# on top, each with its reason, are in BOARD.config.
 make evb-rk3568_defconfig
 scripts/kconfig/merge_config.sh -m .config "$BOARD_DIR/u-boot/$BOARD.config"
 make olddefconfig
+
+has_line() {
+	case $1 in
+	"# "*) o=${1#\# }; o=${o%% *}; ! grep -q "^$o=" .config ;;
+	*) grep -qxF -- "$1" .config ;;
+	esac
+}
+missing=$(grep -E '^(CONFIG_[A-Za-z0-9_]+=|# CONFIG_[A-Za-z0-9_]+ is not set$)' "$BOARD_DIR/u-boot/$BOARD.config" |
+	while IFS= read -r line; do has_line "$line" || echo "$line"; done)
+if [ -n "$missing" ]; then
+	echo "build-bootloader: dropped from $BOARD's U-Boot config:" >&2
+	echo "$missing" >&2
+	exit 1
+fi
 
 make -j"$(nproc)" \
 	BL31="$WORK/rkbin/rk3568_bl31_v1.46.elf" \
 	ROCKCHIP_TPL="$WORK/rkbin/rk3568_ddr_1056MHz_v1.26.bin"
 
-# The card's first stage is the build's idbloader.img: the DDR init and
-# mainline SPL
 mkdir -p "$OUT"
-cp idbloader.img u-boot.itb "$OUT/"
+if [ "$BOARD" = mlp1 ]; then
+	cp u-boot.itb "$OUT/"
+	./tools/mkimage -n rk3568 -T rksd \
+		-d "$WORK/rkbin/rk3566_ddr_1056MHz_v1.21.bin:$WORK/rkbin/rk356x_spl_v1.14.bin" \
+		"$OUT/idbloader.img"
+	head -c 4 "$OUT/idbloader.img" | grep -q RKNS || {
+		echo "build-bootloader: no RKNS header in $OUT/idbloader.img" >&2
+		exit 1
+	}
+else
+	# The card's first stage is the build's idbloader.img: the DDR init and
+	# mainline SPL
+	cp idbloader.img u-boot.itb "$OUT/"
+fi
 ls -l "$OUT"
