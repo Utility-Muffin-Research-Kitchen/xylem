@@ -37,6 +37,9 @@
 # Wi-Fi and Bluetooth as they were last, in the background, once the boot is
 # through (xylem-radio)
 ::once:/usr/sbin/xylem-radio boot
+# The power button turns the unit off until a frontend takes it, once the boot
+# is through (xylem-powerkey)
+::once:/usr/sbin/xylem-powerkey boot
 # USB storage mode: on a boot S55usbstorage chose for it, the cards go to a
 # computer over the cable until a button or the cable pulled restarts; on
 # any other boot this ends at once

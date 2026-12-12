@@ -14,6 +14,13 @@
  *                           down, a line each, until killed: for a loop that
  *                           checks other things too, without opening and
  *                           closing the devices each time round.
+ *   xylem-key press CODE       waits for good for key CODE to go down, on the
+ *                           devices that have it only (so a touch or the
+ *                           stick never wakes it), and exits true; false if
+ *                           no device has it. A press that ends a sleep
+ *                           (CLOCK_BOOTTIME gained on CLOCK_MONOTONIC since
+ *                           the last look) doesn't count: the press that
+ *                           woke the unit isn't one to act on.
  *
  * Releases and auto-repeats don't count as presses, so a key still held from
  * before doesn't either.
@@ -199,9 +206,73 @@ static int presses(long ms, int once)
 	}
 }
 
+/* Time spent asleep since boot, in ms: CLOCK_BOOTTIME counts it, MONOTONIC not */
+static long asleep_ms(void)
+{
+	struct timespec b, m;
+
+	clock_gettime(CLOCK_BOOTTIME, &b);
+	clock_gettime(CLOCK_MONOTONIC, &m);
+	return (b.tv_sec - m.tv_sec) * 1000 + (b.tv_nsec - m.tv_nsec) / 1000000;
+}
+
+/* Key CODE going down on a device that has it, once, a sleep's waking press
+   left out */
+static int press(int code)
+{
+	DIR *dir = opendir("/sys/class/input");
+	struct dirent *e;
+	struct pollfd p[MAX_DEVICES];
+	int n = 0;
+	long slept;
+
+	if (!dir)
+		return 1;
+	while ((e = readdir(dir)) && n < MAX_DEVICES) {
+		char path[64];
+		int fd;
+
+		if (strncmp(e->d_name, "event", 5) || !has_key(e->d_name, code))
+			continue;
+		snprintf(path, sizeof(path), "/dev/input/%.32s", e->d_name);
+		if ((fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)) >= 0)
+			p[n++] = (struct pollfd){ .fd = fd, .events = POLLIN };
+	}
+	closedir(dir);
+	if (!n)
+		return 1;
+	slept = asleep_ms();
+	for (;;) {
+		if (poll(p, n, -1) < 0 && errno != EINTR)
+			return 1;
+		for (int i = 0; i < n; i++) {
+			struct input_event ev[16];
+			ssize_t got;
+
+			if (!(p[i].revents & POLLIN))
+				continue;
+			while ((got = read(p[i].fd, ev, sizeof(ev))) > 0)
+				for (size_t j = 0; j < (size_t)got / sizeof(ev[0]); j++) {
+					long now;
+
+					if (ev[j].type != EV_KEY || ev[j].code != code || ev[j].value != 1)
+						continue;
+					/* More than 100 ms asleep since the last look: this press
+					   woke the unit */
+					now = asleep_ms();
+					if (now - slept > 100) {
+						slept = now;
+						continue;
+					}
+					return 0;
+				}
+		}
+	}
+}
+
 static int usage(void)
 {
-	fputs("usage: xylem-key held CODE [MS] | xylem-key wait [MS] | xylem-key watch\n", stderr);
+	fputs("usage: xylem-key held CODE [MS] | xylem-key wait [MS] | xylem-key watch | xylem-key press CODE\n", stderr);
 	return 2;
 }
 
@@ -218,5 +289,12 @@ int main(int argc, char **argv)
 		return presses(argc >= 3 ? atol(argv[2]) : -1, 1);
 	if (argc == 2 && !strcmp(argv[1], "watch"))
 		return presses(-1, 0);
+	if (argc == 3 && !strcmp(argv[1], "press")) {
+		int code = atoi(argv[2]);
+
+		if (code <= 0 || code >= KEY_CNT)
+			return usage();
+		return press(code);
+	}
 	return usage();
 }
