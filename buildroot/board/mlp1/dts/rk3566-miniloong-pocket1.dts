@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Miniloong Pocket 1: ROCKNIX's mainline device tree (rk3566-miniloong.dtsi)
+ * with xylem's additions on top, each with its reason.
+ */
+/dts-v1/;
+#include "rk3566-miniloong.dtsi"
+
+/ {
+	model = "Miniloong Pocket 1";
+	compatible = "miniloong,pocket1", "rockchip,rk3566";
+
+	/*
+	 * As on the RG DS Plus (buildroot/board/rgdsplus/dts): a RAM log that
+	 * survives a warm reset (pstore/ramoops), read from /sys/fs/pstore after
+	 * the next boot, and right after it the boot flag that boot.cmd sets
+	 * before it starts the kernel and S99bootdone clears. The MLP1 has 1 GiB,
+	 * so 768 MiB is clear of U-Boot and of its load addresses here too.
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ramoops@30000000 {
+			compatible = "ramoops";
+			reg = <0x0 0x30000000 0x0 0x40000>;
+			record-size = <0x10000>;
+			console-size = <0x10000>;
+		};
+
+		bootflag@30040000 {
+			reg = <0x0 0x30040000 0x0 0x1000>;
+			no-map;
+		};
+	};
+
+	/* The HDMI port stays off for good (graphics on the panel only) */
+	hdmi-con {
+		status = "disabled";
+	};
+};
+
+/*
+ * The RK817 cuts the power on poweroff. ROCKNIX's tree doesn't say so, and
+ * without it Linux's poweroff fell to PSCI, which stopped the CPU and left
+ * the PMIC on.
+ */
+&rk817 {
+	system-power-controller;
+};
+
+/*
+ * The eMMC holds stock LoongOS and is never written or mounted: no driver
+ * binds to it. (U-Boot has no eMMC driver either.)
+ */
+&sdhci {
+	status = "disabled";
+};
+
+/*
+ * The boot card. Its power is on from before the boot ROM (SPL read U-Boot
+ * from it) and must stay on: the root is on it. Tuning and power-up waits as
+ * on the RG DS Plus.
+ */
+&vcc_sd {
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&sdmmc0 {
+	no-sdio;
+	no-mmc;
+	rockchip,desired-num-phases = <36>;
+	post-power-on-delay-ms = <1>;
+};
+
+/*
+ * The second card slot, as stock has it (stock 1.4.0.52's device tree): no
+ * I/O regulator of its own and no UHS, so the card signals at 3.3 V in high
+ * speed. ROCKNIX's tree gives it the boot slot's vccio_sd with SDR104, which
+ * UHS on the boot card holds at 1.8 V: the two slots would ask one rail for
+ * two voltages.
+ */
+&sdmmc2 {
+	/delete-property/ vqmmc-supply;
+	/delete-property/ sd-uhs-sdr104;
+	no-sdio;
+	no-mmc;
+	status = "okay";
+};
+
+/*
+ * Bluetooth on uart1, ROCKNIX's node but for its compatible: ROCKNIX's tree
+ * names the RTL8821CS, and mainline's hci_h5 takes the RTL8723DS by its own
+ * name.
+ */
+&uart1 {
+	bluetooth {
+		compatible = "realtek,rtl8723ds-bt";
+	};
+};
+
+/*
+ * The USB-C port as a USB device only, for networking over the cable and USB
+ * storage mode.
+ */
+&usb_host0_xhci {
+	dr_mode = "peripheral";
+	phys = <&usb2phy0_otg>;
+	phy-names = "usb2-phy";
+	maximum-speed = "high-speed";
+	status = "okay";
+};
+
+/*
+ * The panel, its backlight and the display pipeline (vp1 to dsi0) are on as
+ * ROCKNIX has them. HDMI stays off: graphics on the panel only.
+ */
+&hdmi {
+	status = "disabled";
+};
+
+&hdmi_sound {
+	status = "disabled";
+};
+
+/*
+ * The LED ring (AW20036 on i2c1): disabled so no kernel driver binds and
+ * userspace (jawaka-ledd and /usr/libexec/xylem/poweron-led) drives the chip
+ * over /dev/i2c-1 directly. The enable line (GPIO4 C3, high enables) is held
+ * high by a GPIO hog on gpio4.
+ */
+/delete-node/ &led_left;
+
+&i2c1 {
+	status = "okay";
+
+	led_ring: led-controller@3a {
+		compatible = "awinic,aw20036";
+		reg = <0x3a>;
+		enable-gpios = <&gpio4 RK_PC3 GPIO_ACTIVE_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		/* ring LED 0, about 4 o'clock: group 4 */
+		led@c { reg = <12>; color = <LED_COLOR_ID_BLUE>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <0>; led-max-microamp = <9840>; };
+		led@d { reg = <13>; color = <LED_COLOR_ID_GREEN>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <0>; led-max-microamp = <9840>; };
+		led@e { reg = <14>; color = <LED_COLOR_ID_RED>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <0>; led-max-microamp = <9840>; };
+		/* ring LED 1, about 2:30 o'clock: group 0 */
+		led@0 { reg = <0>; color = <LED_COLOR_ID_BLUE>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <1>; led-max-microamp = <9840>; };
+		led@1 { reg = <1>; color = <LED_COLOR_ID_GREEN>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <1>; led-max-microamp = <9840>; };
+		led@2 { reg = <2>; color = <LED_COLOR_ID_RED>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <1>; led-max-microamp = <9840>; };
+		/* ring LED 2, about 1 o'clock: group 1 */
+		led@3 { reg = <3>; color = <LED_COLOR_ID_BLUE>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <2>; led-max-microamp = <9840>; };
+		led@4 { reg = <4>; color = <LED_COLOR_ID_GREEN>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <2>; led-max-microamp = <9840>; };
+		led@5 { reg = <5>; color = <LED_COLOR_ID_RED>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <2>; led-max-microamp = <9840>; };
+		/* ring LED 3, about 11:30 o'clock: group 2 */
+		led@6 { reg = <6>; color = <LED_COLOR_ID_BLUE>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <3>; led-max-microamp = <9840>; };
+		led@7 { reg = <7>; color = <LED_COLOR_ID_GREEN>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <3>; led-max-microamp = <9840>; };
+		led@8 { reg = <8>; color = <LED_COLOR_ID_RED>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <3>; led-max-microamp = <9840>; };
+		/* ring LED 4, about 10 o'clock: group 3 */
+		led@9 { reg = <9>; color = <LED_COLOR_ID_BLUE>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <4>; led-max-microamp = <9840>; };
+		led@a { reg = <10>; color = <LED_COLOR_ID_GREEN>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <4>; led-max-microamp = <9840>; };
+		led@b { reg = <11>; color = <LED_COLOR_ID_RED>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <4>; led-max-microamp = <9840>; };
+		/* ring LED 5, about 8:30 o'clock: group 7 */
+		led@15 { reg = <21>; color = <LED_COLOR_ID_BLUE>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <5>; led-max-microamp = <9840>; };
+		led@16 { reg = <22>; color = <LED_COLOR_ID_GREEN>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <5>; led-max-microamp = <9840>; };
+		led@17 { reg = <23>; color = <LED_COLOR_ID_RED>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <5>; led-max-microamp = <9840>; };
+		/* ring LED 6, about 7 o'clock: group 6 */
+		led@12 { reg = <18>; color = <LED_COLOR_ID_BLUE>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <6>; led-max-microamp = <9840>; };
+		led@13 { reg = <19>; color = <LED_COLOR_ID_GREEN>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <6>; led-max-microamp = <9840>; };
+		led@14 { reg = <20>; color = <LED_COLOR_ID_RED>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <6>; led-max-microamp = <9840>; };
+		/* ring LED 7, about 5:30 o'clock: group 5 */
+		led@f { reg = <15>; color = <LED_COLOR_ID_BLUE>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <7>; led-max-microamp = <9840>; };
+		led@10 { reg = <16>; color = <LED_COLOR_ID_GREEN>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <7>; led-max-microamp = <9840>; };
+		led@11 { reg = <17>; color = <LED_COLOR_ID_RED>; function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <7>; led-max-microamp = <9840>; };
+	};
+};
+
+/*
+ * The LED ring chip's enable (GPIO4 C3, stock's reset-gpio, high enables),
+ * held high from boot with no driver on the chip. Its registers keep their
+ * reset state until userspace sets it up; the chip starts in sleep mode.
+ */
+&gpio4 {
+	led-ring-enable-hog {
+		gpio-hog;
+		gpios = <RK_PC3 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "led-ring-enable";
+	};
+};
+
+/*
+ * The panel's waits. ROCKNIX's generic DSI driver reads "delays=" in decimal
+ * but an init step's "wait=" in hex (simple_strtoul(val, NULL, 16)), so
+ * ROCKNIX's "wait=200" after sleep-out (11) and "wait=40" after display-on (29)
+ * waited 512 and 64 ms, where stock's sequence has 200 and 40 (c8 and 28).
+ * Here the waits match mainline's panel-ilitek-ili9881c.c (10/20/20 ms around
+ * reset, 120 ms (78) after sleep-out, 20 ms (14) after display-on and after
+ * enable): 210 ms instead of 1056 ms.
+ */
+&panel {
+	panel_description =
+		"G size=229,143 delays=10,20,20,20,20 format=rgb888 lanes=4 flags=0xa03",
+		"M clock=74250 horizontal=720,462,14,20 vertical=960,30,8,20 default=1",
+		"M clock=45693 horizontal=720,144,14,20 vertical=960,30,8,20",
+		"M clock=118800 horizontal=720,530,15,20 vertical=960,30,8,20",
+		"I seq=ff988103",
+		"I seq=0100", "I seq=0200", "I seq=0372", "I seq=0400", "I seq=0500", "I seq=0609", "I seq=0700",
+		"I seq=0800", "I seq=0901", "I seq=0a00", "I seq=0b00", "I seq=0c01", "I seq=0d00", "I seq=0e00", "I seq=0f00",
+		"I seq=1000", "I seq=1100", "I seq=1200", "I seq=1300", "I seq=1400", "I seq=1500", "I seq=1600", "I seq=1700",
+		"I seq=1800", "I seq=1900", "I seq=1a00", "I seq=1b00", "I seq=1c00", "I seq=1d00", "I seq=1e40", "I seq=1f80",
+		"I seq=2005", "I seq=2102", "I seq=2200", "I seq=2300", "I seq=2400", "I seq=2500", "I seq=2600", "I seq=2700",
+		"I seq=2833", "I seq=2902", "I seq=2a00", "I seq=2b00", "I seq=2c00", "I seq=2d00", "I seq=2e00", "I seq=2f00",
+		"I seq=3100", "I seq=3200", "I seq=3300", "I seq=3404", "I seq=3500", "I seq=3600", "I seq=3700",
+		"I seq=383c", "I seq=3900", "I seq=3a40", "I seq=3b40", "I seq=3c00", "I seq=3d00", "I seq=3e00", "I seq=3f00",
+		"I seq=4000", "I seq=4100", "I seq=4200", "I seq=4300", "I seq=4400",
+		"I seq=5001", "I seq=5123", "I seq=5245", "I seq=5367", "I seq=5489", "I seq=55ab", "I seq=5601", "I seq=5723",
+		"I seq=5845", "I seq=5967", "I seq=5a89", "I seq=5bab", "I seq=5ccd", "I seq=5def", "I seq=5e11", "I seq=5f01",
+		"I seq=6000", "I seq=6115", "I seq=6214", "I seq=630e", "I seq=640f", "I seq=650c", "I seq=660d", "I seq=6706",
+		"I seq=6802", "I seq=6907", "I seq=6a02", "I seq=6b02", "I seq=6c02", "I seq=6d02", "I seq=6e02", "I seq=6f02",
+		"I seq=7002", "I seq=7102", "I seq=7202", "I seq=7302", "I seq=7402", "I seq=7501", "I seq=7600", "I seq=7714",
+		"I seq=7815", "I seq=790e", "I seq=7a0f", "I seq=7b0c", "I seq=7c0d", "I seq=7d06", "I seq=7e02", "I seq=7f07",
+		"I seq=8002", "I seq=8102", "I seq=8202", "I seq=8302", "I seq=8402", "I seq=8502", "I seq=8602", "I seq=8702",
+		"I seq=8802", "I seq=8902", "I seq=8a02",
+		"I seq=ff988104",
+		"I seq=3801", "I seq=3900",
+		"I seq=6c15", "I seq=6e2a", "I seq=6f34",
+		"I seq=3a94",
+		"I seq=8d14",
+		"I seq=87ba",
+		"I seq=2676",
+		"I seq=b2d1", "I seq=b506",
+		"I seq=3b98",
+		"I seq=ff988101",
+		"I seq=2209",
+		"I seq=2e78",
+		"I seq=3100",
+		"I seq=5390", "I seq=55a2", "I seq=50b7", "I seq=51b7",
+		"I seq=6022", "I seq=6100", "I seq=6219", "I seq=6310",
+		"I seq=a008", "I seq=a11a", "I seq=a227", "I seq=a315", "I seq=a417", "I seq=a52a", "I seq=a61e", "I seq=a71f",
+		"I seq=a88b", "I seq=a91b", "I seq=aa27", "I seq=ab78", "I seq=ac18", "I seq=ad18", "I seq=ae4c", "I seq=af21",
+		"I seq=b027", "I seq=b154", "I seq=b267", "I seq=b339",
+		"I seq=c008", "I seq=c11a", "I seq=c227", "I seq=c315", "I seq=c417", "I seq=c52a", "I seq=c61e", "I seq=c71f",
+		"I seq=c88b", "I seq=c91b", "I seq=ca27", "I seq=cb78", "I seq=cc18", "I seq=cd18", "I seq=ce4c", "I seq=cf21",
+		"I seq=d027", "I seq=d154", "I seq=d267", "I seq=d339",
+		"I seq=ff988100",
+		"I seq=3500",
+		"I seq=11 wait=78",
+		"I seq=29 wait=14";
+};
+
+/*
+ * I2C0 at 400 kHz, as on the RG DS Plus (ROCKNIX's MLP1 tree leaves the
+ * 100 kHz default). The PMIC's regulators are read over it at probe, and the
+ * boot card's controller waits for LDO5.
+ */
+&i2c0 {
+	clock-frequency = <400000>;
+};

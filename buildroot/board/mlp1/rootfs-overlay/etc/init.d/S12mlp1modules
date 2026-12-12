@@ -1,0 +1,29 @@
+#!/bin/sh
+# The MLP1's controls at boot: rocknix-joypad, the gamepad ("retrogame_joypad").
+# Nothing else loads it: the shell mode runs no udevd, and xylem-weston's udevd
+# has module loading disabled.
+#
+# The LED ring needs no module: no driver binds to it (the device tree's node
+# is disabled, a GPIO hog holds its enable line), and userspace drives the chip
+# over /dev/i2c-1 itself.
+#
+# 8250_dw binds UART2 (fe660000; stdout-path) early, and Bluetooth loads the
+# same module for UART1 later.
+#
+# Right after the USB gadget (S10), in the background so rcS goes on; stamped
+# modules-loaded (xylem-mark) for scripts/boots.sh.
+case "$1" in
+start)
+	{
+		modprobe rocknix-joypad
+		modprobe 8250_dw
+		xylem-mark modules-loaded > /dev/null
+	} < /dev/null > /dev/null 2>&1 &
+	;;
+stop)
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac

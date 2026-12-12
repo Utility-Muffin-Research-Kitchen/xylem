@@ -1,0 +1,49 @@
+From: Green Genes
+Subject: [PATCH] rockchip: rk3568: the CPU at the APLL's 816 MHz, not halved
+
+U-Boot proper's clock driver sets the APLL to 816 MHz with the core
+divider at 2, so on the MLP1 the CPU ran U-Boot, the kernel's unpacking
+and the kernel's boot up to cpufreq (about 0.2 s of it) at 408 MHz
+(CLKSEL_CON2 read 1 from boot.cmd, 2026-11-24). xylem's u-boot/0029 fixes
+the divider and raises the APLL to 1104 MHz, which wants 900 mV; on the
+MLP1 the voltage stock's loader leaves on vdd_cpu (a TCS4525) isn't known,
+so this keeps 816 MHz, which needs the same 850 mV as 408 MHz in the
+RK3566's operating points, and only drops the halving. The clock driver
+set the CPU clock only when the APLL's rate differed from its own, and
+stock's loader leaves it at 816 MHz with the halving already set (a first
+build with only the divider changed still read CLKSEL_CON2 1), so it now
+sets it every time.
+---
+--- a/drivers/clk/rockchip/clk_rk3568.c	2025-10-06 15:13:09
++++ b/drivers/clk/rockchip/clk_rk3568.c	2026-11-24 12:00:00
+@@ -549,7 +549,11 @@
+ 		      SCLK_CORE_PRE_SEL_SHIFT) |
+ 		     (SCLK_CORE_SRC_SEL_APLL <<
+ 		      SCLK_CORE_SRC_SEL_SHIFT) |
+-		     (1 << SCLK_CORE_SRC_DIV_SHIFT));
++		     /*
++		      * Green Genes, as xylem's u-boot/0029: the core at the
++		      * PLL's rate. This divided it by two.
++		      */
++		     (0 << SCLK_CORE_SRC_DIV_SHIFT));
+ 
+ 	/*
+ 	 * set up dependent divisors for DBG and ACLK clocks.
+@@ -2876,11 +2880,16 @@
+ 		priv->armclk_init_hz = priv->armclk_enter_hz;
+ 	}
+ 
+-	if (priv->armclk_init_hz != APLL_HZ) {
++	/*
++	 * Green Genes: every time, not only when the APLL's rate differs: on
++	 * the MLP1, stock's loader leaves the APLL at 816 MHz with the core
++	 * divided by two, and only this undoes the division.
++	 */
++	{
+ 		ret = rk3568_armclk_set_clk(priv, APLL_HZ);
+ 		if (!ret)
+ 			priv->armclk_init_hz = APLL_HZ;
+ 	}
+ 	if (priv->cpll_hz != CPLL_HZ) {
+ 		ret = rockchip_pll_set_rate(&rk3568_pll_clks[CPLL], priv->cru,
+ 					    CPLL, CPLL_HZ);

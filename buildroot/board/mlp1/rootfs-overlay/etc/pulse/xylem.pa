@@ -1,0 +1,12 @@
+# PulseAudio on the MLP1 (S50pulseaudio): the RK817 card named outright,
+# since the shell mode runs no udevd for module-udev-detect; one socket at
+# a fixed path.
+.fail
+load-module module-device-restore
+load-module module-stream-restore restore_device=false
+load-module module-card-restore
+load-module module-alsa-card device_id=0
+load-module module-native-protocol-unix socket=/run/pulse/native auth-anonymous=1
+load-module module-default-device-restore
+load-module module-always-sink
+load-module module-suspend-on-idle
