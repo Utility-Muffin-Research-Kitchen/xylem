@@ -282,6 +282,10 @@ if grep -qx 'BR2_PACKAGE_PORTMASTER_FLOOR_XYLEM=y' "$BR2_CONFIG"; then
 	for f in usr/bin/pm-floor usr/bin/systemctl usr/bin/retroarch usr/gnu/bin/tar usr/gnu/bin/stat usr/bin/taskset usr/bin/getconf usr/bin/ldd; do
 		[ -x "$TARGET_DIR/$f" ] || { echo "post-build: $f missing or not executable on PortMaster floor" >&2; exit 1; }
 	done
+	for f in pgrep pkill; do
+		[ -x "$TARGET_DIR/usr/bin/$f" ] || [ -x "$TARGET_DIR/bin/$f" ] ||
+			{ echo "post-build: $f missing or not executable on PortMaster floor" >&2; exit 1; }
+	done
 	[ -x "$TARGET_DIR/sbin/zramctl" ] || [ -x "$TARGET_DIR/usr/sbin/zramctl" ] ||
 		{ echo "post-build: zramctl missing or not executable on PortMaster floor" >&2; exit 1; }
 	[ -f "$TARGET_DIR/usr/share/portmaster-floor/env" ] ||
