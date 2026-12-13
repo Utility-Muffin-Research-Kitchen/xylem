@@ -46,6 +46,8 @@ check "systemctl stub answers 4 for queries and 0 for actions" \
 	sh -c '/usr/bin/systemctl status foo; s=$?; /usr/bin/systemctl is-active foo; a=$?; /usr/bin/systemctl restart foo; r=$?; [ "$s" = 4 ] && [ "$a" = 4 ] && [ "$r" = 0 ]'
 check "FFmpeg 4 and FLAC 8 compat libraries installed" \
 	sh -c 'for f in libavcodec.so.58 libavformat.so.58 libavutil.so.56 libswresample.so.3 libswscale.so.5 libFLAC.so.8; do [ -f "/usr/lib/$f" ] || exit 1; done'
+check "OpenMP runtime (libgomp.so.1) installed" \
+	sh -c '[ -f /usr/lib/libgomp.so.1 ] || [ -f /lib/libgomp.so.1 ]'
 check "no mod_Leaf.txt shipped on the OS root" \
 	sh -c '[ ! -e /usr/share/portmaster-floor/mod_Leaf.txt ] && [ -z "$(find / -xdev -name mod_Leaf.txt 2>/dev/null)" ]'
 check "32-bit loader and box86 installed" \

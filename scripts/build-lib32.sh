@@ -123,4 +123,6 @@ for lib in $(printf '%s\n' "$dynamic" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p');
 done
 mkdir -p "$OUTPUT/images"
 tar -C "$R" --owner=0 --group=0 --numeric-owner -cf "$OUTPUT/images/lib32.tar" .
+lib32_hash=$(find "$X/common/lib32.config" "$X/common/patches-portmaster/sdl2" "$X/package/libmali-xylem" "$X/package/box86-xylem" /src/scripts/build-lib32.sh -type f 2>/dev/null | LC_ALL=C sort | xargs -r cat | sha256sum | cut -d' ' -f1)
+echo "$lib32_hash" > "$OUTPUT/images/.xylem-lib32-hash"
 echo "build-lib32: $(du -sk "$R" | cut -f1) KB in $(find "$R" -type f | wc -l) files"

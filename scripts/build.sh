@@ -75,6 +75,11 @@ if [ -n "${XYLEM_LEAF_ZIP:-}" ]; then
 	[ "$for_board" = "$BOARD" ] || die "LEAF_ZIP holds no Leaf for this board ($BOARD): $XYLEM_LEAF_ZIP"
 fi
 
+if [ -f "$OUTPUT/.xylem-portmaster" ] && [ "$(cat "$OUTPUT/.xylem-portmaster")" = 1 ] &&
+	[ "$PORTMASTER" = 0 ] && [ -d "$OUTPUT/target" ]; then
+	die "cannot switch PORTMASTER=1 to PORTMASTER=0 in an existing build folder (Buildroot leaves removed packages in target/); run 'make PORTMASTER=0 rebuild' instead"
+fi
+
 mkdir -p /work
 if [ -d /cache ] && [ -w /cache ]; then
 	DL_DIR=/cache/dl
@@ -161,6 +166,7 @@ EOF
 	FRAGMENTS="$FRAGMENTS $OUTPUT/.xylem-toolchain.config"
 fi
 make -C "$OUTPUT" olddefconfig
+echo "$PORTMASTER" > "$OUTPUT/.xylem-portmaster"
 
 # A fragment line in a final config: a setting exactly; an "is not set" as
 # anything but set (an option whose dependency went is just absent)
@@ -313,16 +319,25 @@ done
 
 if grep -qx 'BR2_GCC_ENABLE_OPENMP=y' "$OUTPUT/.config" && built host-gcc-final &&
 	[ ! -e "$OUTPUT/target/usr/lib/libgomp.so.1" ] && [ ! -e "$OUTPUT/target/lib/libgomp.so.1" ]; then
-	echo "build: OpenMP enabled; rebuilding host-gcc-final for libgomp"
-	make -C "$OUTPUT" host-gcc-final-dirclean
+	if ls "$OUTPUT"/host/*/lib*/libgomp.so.1 > /dev/null 2>&1; then
+		echo "build: OpenMP enabled; reinstalling gcc-final for libgomp"
+		make -C "$OUTPUT" gcc-final-dirclean
+	else
+		echo "build: OpenMP enabled; rebuilding host-gcc-final and gcc-final for libgomp"
+		make -C "$OUTPUT" host-gcc-final-dirclean gcc-final-dirclean
+	fi
 fi
 
 LIB32_TAR=${XYLEM_LIB32_TAR:-/work/output-lib32/images/lib32.tar}
 export XYLEM_LIB32="$LIB32"
 export XYLEM_LIB32_TAR="$LIB32_TAR"
-if [ "$LIB32" = 1 ] && [ "${1:-all}" != toolchain ] && [ ! -f "$LIB32_TAR" ]; then
-	echo "build: $LIB32_TAR not built yet; building the 32-bit library root"
-	sh /src/scripts/build-lib32.sh
+if [ "$LIB32" = 1 ] && [ "${1:-all}" != toolchain ]; then
+	lib32_hash=$(hash_of "$X/common/lib32.config" "$X/common/patches-portmaster/sdl2" "$X/package/libmali-xylem" "$X/package/box86-xylem" /src/scripts/build-lib32.sh)
+	lib32_stamp=$(dirname "$LIB32_TAR")/.xylem-lib32-hash
+	if [ ! -f "$LIB32_TAR" ] || [ "$(cat "$lib32_stamp" 2>/dev/null || true)" != "$lib32_hash" ]; then
+		echo "build: building the 32-bit library root"
+		sh /src/scripts/build-lib32.sh
+	fi
 fi
 
 # The boot script, which host-uboot-tools makes from the board's boot.cmd.
