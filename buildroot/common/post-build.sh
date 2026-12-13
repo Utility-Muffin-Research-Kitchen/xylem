@@ -275,6 +275,19 @@ if [ "${XYLEM_LIB32:-}" = 1 ]; then
 		{ echo "post-build: a 32-bit Mesa driver in the root (usr/lib32)" >&2; exit 1; }
 fi
 
+if grep -qx 'BR2_PACKAGE_PORTMASTER_FLOOR_XYLEM=y' "$BR2_CONFIG"; then
+	[ -x "$TARGET_DIR/bin/bash" ] || { echo "post-build: bin/bash missing from PortMaster floor" >&2; exit 1; }
+	[ "$(readlink "$TARGET_DIR/bin/sh" 2> /dev/null || true)" = busybox ] ||
+		{ echo "post-build: bin/sh must stay BusyBox on PortMaster floor" >&2; exit 1; }
+	for f in usr/bin/pm-floor usr/bin/systemctl usr/bin/retroarch usr/gnu/bin/tar usr/gnu/bin/stat usr/bin/taskset usr/bin/getconf usr/bin/ldd; do
+		[ -x "$TARGET_DIR/$f" ] || { echo "post-build: $f missing or not executable on PortMaster floor" >&2; exit 1; }
+	done
+	[ -x "$TARGET_DIR/sbin/zramctl" ] || [ -x "$TARGET_DIR/usr/sbin/zramctl" ] ||
+		{ echo "post-build: zramctl missing or not executable on PortMaster floor" >&2; exit 1; }
+	[ -f "$TARGET_DIR/usr/share/portmaster-floor/env" ] ||
+		{ echo "post-build: usr/share/portmaster-floor/env missing on PortMaster floor" >&2; exit 1; }
+fi
+
 # What in the image isn't xylem's, and where it comes from
 install -D -m 0644 "$BR2_EXTERNAL_XYLEM_PATH/../THIRD-PARTY.md" \
 	"$TARGET_DIR/usr/share/licenses/xylem/THIRD-PARTY.md"

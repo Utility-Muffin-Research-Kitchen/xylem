@@ -328,6 +328,20 @@ if grep -qx 'BR2_GCC_ENABLE_OPENMP=y' "$OUTPUT/.config" && built host-gcc-final 
 	fi
 fi
 
+if built util-linux && {
+	{ grep -qx 'BR2_PACKAGE_UTIL_LINUX_SCHEDUTILS=y' "$OUTPUT/.config" && [ ! -e "$OUTPUT/target/usr/bin/taskset" ]; } ||
+	{ grep -qx 'BR2_PACKAGE_UTIL_LINUX_ZRAMCTL=y' "$OUTPUT/.config" && [ ! -e "$OUTPUT/target/sbin/zramctl" ] && [ ! -e "$OUTPUT/target/usr/sbin/zramctl" ]; }
+}; then
+	echo "build: util-linux sub-options enabled; rebuilding util-linux"
+	make -C "$OUTPUT" util-linux-dirclean
+fi
+
+if grep -qx 'BR2_PACKAGE_GLIBC_UTILS=y' "$OUTPUT/.config" && built glibc &&
+	{ [ ! -e "$OUTPUT/target/usr/bin/getconf" ] || [ ! -e "$OUTPUT/target/usr/bin/ldd" ]; }; then
+	echo "build: glibc utils enabled; reinstalling glibc"
+	make -C "$OUTPUT" glibc-reinstall
+fi
+
 LIB32_TAR=${XYLEM_LIB32_TAR:-/work/output-lib32/images/lib32.tar}
 export XYLEM_LIB32="$LIB32"
 export XYLEM_LIB32_TAR="$LIB32_TAR"
