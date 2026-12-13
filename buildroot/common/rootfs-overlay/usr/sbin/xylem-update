@@ -415,9 +415,10 @@ apply() {
 		done
 	} || { fail "couldn't write slot $X"; return 1; }
 	cut_here written
-	# Read back from the card, not the page cache
+	# Read back from the card, not the page cache (skip in simulated boots where
+	# RAM is a test file, or it evicts the entire Docker VM cache each run)
 	sync
-	echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
+	[ -n "$RAM" ] || echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
 	got=$({
 		i=0
 		while [ $i -lt $n ]; do
@@ -439,7 +440,7 @@ apply() {
 		{ fail "couldn't write the boot partition"; return 1; }
 	cut_here boot-new
 	sync
-	echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
+	[ -n "$RAM" ] || echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
 	for m in kernel:$KERNEL devicetree:$XYLEM_DTB; do
 		want=$(echo "$M_LIST" | sed -n "s/^${m%%:*} [0-9]* \([0-9a-f]*\)\$/\1/p")
 		[ "$(sha256sum < "$d${m#*:}.new" | cut -c1-64)" = "$want" ] ||

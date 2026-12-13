@@ -45,10 +45,10 @@ VOLUME=${VOLUME:-xylem-work}
 BUILDER=${BUILDER:-xylem-builder}
 OUTPUT=${OUTPUT:-/work/output-$BOARD}
 CHAINS=${CHAINS:-mainline}
-# The Docker volume the test's update files are made in, removed at the end,
-# and the image the built root is imported as
+# The Docker volume the test's update files are made in and the imported root
+# image, both removed at the end (unless KEEP_FILES=1 keeps the volume)
 FILES=${FILES:-xylem-test-update-files}
-TEST_IMAGE=${TEST_IMAGE:-xylem-update-test}
+TEST_IMAGE=${TEST_IMAGE:-xylem-update-test-$BOARD-$$}
 UPDATE=buildroot/common/rootfs-overlay/usr/sbin/xylem-update
 STORAGE=buildroot/common/rootfs-overlay/etc/init.d/storage
 
@@ -77,16 +77,27 @@ if [ "${1:-}" = --files ]; then
 	v2=${card_ver}.2
 	v_older=0.0.1
 	[ "$BOARD" = rgdsplus ] && wrong_board=mlp1 || wrong_board=rgdsplus
+	# Shrink one working root copy to its used blocks plus small edit headroom
+	# so packing, applying and reading back the synthetic test files doesn't
+	# hash 800 MiB of trailing zeroes dozens of times (slot_size remains 1 GiB)
+	cp "$I/rootfs.ext2" "$W/base.ext4"
+	mount -o loop "$W/base.ext4" "$W/m"
+	cp "/src/$UPDATE" "$W/m/usr/sbin/xylem-update"
+	umount "$W/m"
+	e2fsck -fy "$W/base.ext4" > /dev/null 2>&1 || [ $? -le 2 ]
+	resize2fs -M "$W/base.ext4" > /dev/null 2>&1
+	base_mib=$(( ($(wc -c < "$W/base.ext4") + 1048575) / 1048576 + 16 ))
+	truncate -s "${base_mib}M" "$W/base.ext4"
+	resize2fs "$W/base.ext4" > /dev/null 2>&1
 	root() { # root NAME VERSION BUILD [sick|nomod]
-		cp $I/rootfs.ext2 $W/$1.ext4
-		mount -o loop $W/$1.ext4 $W/m
-		printf 'version %s\nbuild %s\nname test %s\n' "$2" "$3" "$1" > $W/m/etc/xylem/version
-		cp /src/$UPDATE $W/m/usr/sbin/xylem-update
+		cp "$W/base.ext4" "$W/$1.ext4"
+		mount -o loop "$W/$1.ext4" "$W/m"
+		printf 'version %s\nbuild %s\nname test %s\n' "$2" "$3" "$1" > "$W/m/etc/xylem/version"
 		# A root whose OS isn't healthy: Weston's own library gone
-		[ "${4:-}" != sick ] || rm -f $W/m/usr/lib/libweston-*.so*
+		[ "${4:-}" != sick ] || rm -f "$W/m/usr/lib/libweston-"*.so*
 		# A root whose modules are for another kernel than the one beside it
-		[ "${4:-}" != nomod ] || for d in $W/m/lib/modules/*; do mv "$d" "$d-other"; done
-		umount $W/m
+		[ "${4:-}" != nomod ] || for d in "$W/m/lib/modules"/*; do mv "$d" "$d-other"; done
+		umount "$W/m"
 	}
 	root v1 "$v1" tv1
 	root v2 "$v2" tv2
@@ -144,6 +155,11 @@ if [ "${1:-}" != --inside ]; then
 	for c in $CHAINS; do
 		[ -f "$(card_of $c)" ] || { echo "no $(card_of $c): build it first (make BOARD=$BOARD VERSION=0.2)" >&2; exit 1; }
 	done
+	cleanup() {
+		docker rmi -f "$TEST_IMAGE" > /dev/null 2>&1 || :
+		[ -n "${KEEP_FILES:-}" ] || docker volume rm -f "$FILES" > /dev/null 2>&1 || :
+	}
+	trap cleanup EXIT INT TERM
 	# The built root file system as a Docker image
 	docker run --rm --privileged --user root -v "$VOLUME":/work:ro "$BUILDER" sh -c "
 		set -e; mkdir -p /mnt/r; mount -o loop,ro $OUTPUT/images/rootfs.ext2 /mnt/r
@@ -152,15 +168,14 @@ if [ "${1:-}" != --inside ]; then
 	# then too), when only the cases changed
 	if [ -z "${KEEP_FILES:-}" ] || ! docker volume inspect "$FILES" > /dev/null 2>&1; then
 		docker volume rm "$FILES" > /dev/null 2>&1 || :
-		docker run --rm --privileged --user root -v "$VOLUME":/work:ro -v "$PWD":/src:ro -v "$FILES":/files \
+		docker run --rm --privileged --user root --tmpfs /tmp:rw,exec,size=4g -v "$VOLUME":/work:ro -v "$PWD":/src:ro -v "$FILES":/files \
 			-e BOARD="$BOARD" -e OUTPUT="$OUTPUT" -e CHAINS="$CHAINS" \
 			"$BUILDER" sh "/src/scripts/${0##*/}" --files
 	fi
 	status=0
-	docker run --rm --privileged -v "$PWD":/src:ro -v "$FILES":/files:ro \
+	docker run --rm --privileged --tmpfs /tmp:rw,exec,size=7g -v "$PWD":/src:ro -v "$FILES":/files:ro \
 		-e BOARD="$BOARD" -e CHAINS="$CHAINS" \
 		"$TEST_IMAGE" /bin/sh "/src/scripts/${0##*/}" --inside || status=$?
-	[ -n "${KEEP_FILES:-}" ] || docker volume rm "$FILES" > /dev/null 2>&1 || :
 	exit $status
 fi
 
@@ -401,8 +416,10 @@ root_b_is() { [ "$(head -c "$(field "$1" root_size)" "$(part rootfs_b)" | sha)" 
 root_b_untouched() { [ "$(head -c 16777216 "$(part rootfs_b)" | sha)" = "$RB_SHA" ]; }
 
 # The card a case starts from: the built image, its first boot done (root B
-# and LEAF made), this tree's updater and boot scripts on it
-fresh() {
+# and LEAF made), this tree's updater and boot scripts on it. prepare_ready
+# runs the first-boot storage setup once after the first-boot check below so
+# later cases start from $T/base-ready.img directly.
+fresh_raw() {
 	cp $T/base.img $T/card.img
 	truncate -s 3G $T/card.img
 	head -c 16 /dev/zero > $T/ram
@@ -415,6 +432,36 @@ fresh() {
 	detach
 	attach $T/card.img
 	RB_SHA=$(head -c 16777216 "$(part rootfs_b)" | sha)
+}
+prepare_ready() {
+	mv $T/base.img $T/base-ready.img
+	truncate -s 3G $T/base-ready.img
+	attach $T/base-ready.img
+	mount -t ext4 -o ro,noload "$(part rootfs)" $T/r
+	storage start
+	storage stop
+	umount $T/r
+	detach
+}
+sparse_cp() { # sparse_cp SRC DST
+	rm -f "$2"
+	: > "$2"
+	truncate -s 64M "$T/.zero64"
+	i=0
+	while :; do
+		dd if="$1" bs=64M skip=$i count=1 of="$T/.slice64" 2> /dev/null
+		[ -s "$T/.slice64" ] || break
+		cmp -s "$T/.slice64" "$T/.zero64" ||
+			dd if="$T/.slice64" of="$2" bs=64M seek=$i conv=notrunc 2> /dev/null
+		i=$((i + 1))
+	done
+	rm -f "$T/.slice64" "$T/.zero64"
+	truncate -s "$(ls -l "$1" | awk '{print $5}')" "$2"
+}
+fresh() {
+	sparse_cp $T/base-ready.img $T/card.img
+	head -c 16 /dev/zero > $T/ram
+	attach $T/card.img
 }
 done_card() { detach; rm -f $T/card.img; }
 
@@ -481,7 +528,7 @@ for CHAIN in $CHAINS; do
 	sync
 
 	echo "== $CHAIN: no update file"
-	fresh
+	fresh_raw
 	check "the first boot made root B" [ -n "$(pnum rootfs_b)" ]
 	check "and LEAF" [ -n "$(pnum games)" ]
 	uboot cold
@@ -496,6 +543,7 @@ for CHAIN in $CHAINS; do
 	check "and leaves no state" [ -z "$(state)" ]
 	unlook
 	done_card
+	prepare_ready
 
 	echo "== $CHAIN: an update applied and confirmed ($CARD_VER to $V1)"
 	fresh
@@ -564,7 +612,10 @@ for CHAIN in $CHAINS; do
 	# A kill at each step, then the power off and on: the card boots the
 	# confirmed slot (or, once the trial is marked, the trial), and the boots
 	# after that finish the update by themselves
-	for step in applying unmarked write-1 write-32 written read-32 read boot-new boot script state try deleted; do
+	up1_chunks=$(( ($(field up1 root_size) + 16777215) / 16777216 ))
+	mid_chunk=$((up1_chunks / 2))
+	[ "$mid_chunk" -ge 2 ] || mid_chunk=2
+	for step in applying unmarked write-1 write-$mid_chunk written read-$mid_chunk read boot-new boot script state try deleted; do
 		echo "== $CHAIN: power lost at the apply's step '$step'"
 		fresh
 		put /files/up1-$CHAIN.xup
@@ -825,7 +876,7 @@ for CHAIN in $CHAINS; do
 	unlook
 	check "root B untouched" root_b_untouched
 	done_card
-	rm -f $T/base.img
+	rm -f $T/base-ready.img $T/base.img
 done
 
 # Every info this run read, one per line with | for its line ends, for the

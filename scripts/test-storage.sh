@@ -43,7 +43,7 @@ SCRIPT=${SCRIPT:-buildroot/common/rootfs-overlay/etc/init.d/storage}
 # another tree's (Green Genes' storage-test) running beside this one keeps
 # its own
 CARDS=${CARDS:-xylem-test-storage-cards}
-TEST_IMAGE=${TEST_IMAGE:-xylem-storage-test}
+TEST_IMAGE=${TEST_IMAGE:-xylem-storage-test-$BOARD-$$}
 
 # Each layout's card, by genimage from the board's genimage.cfg card image
 # (sdcard.img), in the builder with the build volume's genimage
@@ -70,7 +70,8 @@ if [ "${1:-}" = --cards ]; then
 		rm -rf $W/tmp $W/out
 		"$G" --config $W/$1.cfg --rootpath $W/root --tmppath $W/tmp --inputpath $W/in \
 			--outputpath $W/out > $W/$1.log 2>&1 || { cat $W/$1.log >&2; exit 1; }
-		mv $W/out/sdcard.img /cards/$1.img
+		cp --sparse=always $W/out/sdcard.img /cards/$1.img
+		rm -f $W/out/sdcard.img
 	}
 	layout_card further 1028
 	layout_card sooner 1020
@@ -81,18 +82,22 @@ fi
 if [ "${1:-}" != --inside ]; then
 	cd "$(dirname "$0")/.."
 	[ -f "$CARD_IMAGE" ] || { echo "no $CARD_IMAGE: build the image first" >&2; exit 1; }
+	cleanup() {
+		docker rmi -f "$TEST_IMAGE" > /dev/null 2>&1 || :
+		docker volume rm -f "$CARDS" > /dev/null 2>&1 || :
+	}
+	trap cleanup EXIT INT TERM
 	# The built root filesystem as a Docker image
 	docker run --rm --privileged --user root -v "$VOLUME":/work:ro "$BUILDER" sh -c "
 		set -e; mkdir -p /mnt/r; mount -o loop,ro $ROOTFS /mnt/r
 		tar -C /mnt/r -c .; umount /mnt/r" | docker import - "$TEST_IMAGE" > /dev/null
 	docker volume rm "$CARDS" > /dev/null 2>&1 || :
-	docker run --rm --user root -v "$VOLUME":/work:ro -v "$PWD":/src:ro -v "$CARDS":/cards \
+	docker run --rm --user root --tmpfs /tmp:rw,exec,size=4g -v "$VOLUME":/work:ro -v "$PWD":/src:ro -v "$CARDS":/cards \
 		-e BOARD="$BOARD" "$BUILDER" sh "/src/scripts/${0##*/}" --cards
 	status=0
-	docker run --rm --privileged -v "$PWD":/src:ro -v "$CARDS":/cards:ro \
+	docker run --rm --privileged --tmpfs /tmp:rw,exec,size=10g -v "$PWD":/src:ro -v "$CARDS":/cards:ro \
 		-e CARD_IMAGE="$CARD_IMAGE" -e SCRIPT="$SCRIPT" "$TEST_IMAGE" \
 		/bin/sh "/src/scripts/${0##*/}" --inside || status=$?
-	docker volume rm "$CARDS" > /dev/null 2>&1 || :
 	exit $status
 fi
 
@@ -112,10 +117,31 @@ check() { # check DESCRIPTION COMMAND...
 	if "$@" > /dev/null 2>&1; then ok "$what"; else bad "$what"; fi
 }
 
+# Sparse copy of a file with multi-GiB holes: BusyBox cp has no --sparse flag,
+# so copying an 8 GiB test card would expand all trailing zeroes in tmpfs.
+sparse_cp() { # sparse_cp SRC DST
+	rm -f "$2"
+	: > "$2"
+	truncate -s 64M "$T/.zero64"
+	i=0
+	while :; do
+		dd if="$1" bs=64M skip=$i count=1 of="$T/.slice64" 2> /dev/null
+		[ -s "$T/.slice64" ] || break
+		cmp -s "$T/.slice64" "$T/.zero64" ||
+			dd if="$T/.slice64" of="$2" bs=64M seek=$i conv=notrunc 2> /dev/null
+		i=$((i + 1))
+	done
+	rm -f "$T/.slice64" "$T/.zero64"
+}
+
 # A card: the image copied into a file of the given size, the way a flashed
 # card is, with the image's backup GPT left where the image ended
 card() { # card FILE BYTES [FROM]
-	cp "${3:-$IMAGE}" "$1"
+	if [ -n "${3:-}" ]; then
+		sparse_cp "$3" "$1"
+	else
+		cp "$IMAGE" "$1"
+	fi
 	truncate -s "$2" "$1"
 }
 
