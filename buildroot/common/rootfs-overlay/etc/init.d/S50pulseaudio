@@ -48,12 +48,12 @@ start)
 	start < /dev/null > /dev/null 2>&1 &
 	;;
 stop)
-	# Waits up to 2 s for it to go, so nothing holds the sound card or files
+	# Waits up to 5 s for it to go, so nothing holds the sound card or files
 	# when init unmounts the cards and remounts the root read-only next at
 	# shutdown
 	kill $(pidof pulseaudio) 2> /dev/null
 	n=0
-	while pidof pulseaudio > /dev/null && [ "$n" -lt 20 ]; do
+	while pidof pulseaudio > /dev/null && [ "$n" -lt 50 ]; do
 		usleep 100000
 		n=$((n + 1))
 	done
