@@ -5,9 +5,10 @@ chain).
 
     scripts/card-check.py CARD.img BOARD_DIR
 
-BOARD_DIR is the board's folder (buildroot/board/BOARD): its bootloader/ holds
-the two boot-loader files the build put on the card. Needs mtools, lz4,
-debugfs and e2fsck on PATH (run via `make BOARD=BOARD card-check`).
+BOARD_DIR is the board's folder (buildroot/board/BOARD): its genimage.cfg gives
+the expected partition table, and its bootloader/ holds the two boot-loader files
+the build put on the card. Needs mtools, lz4, debugfs and e2fsck on PATH (run via
+`make BOARD=BOARD card-check`).
 """
 import binascii
 import os
@@ -130,6 +131,43 @@ def root_text(card_path, partition, path):
     return done.stdout.decode("utf-8", "replace")
 
 
+def expected_partitions(board_dir):
+    """Partition names in GPT order from BOARD_DIR/genimage.cfg's sdcard.img."""
+    cfg_path = os.path.join(board_dir, "genimage.cfg")
+    with open(cfg_path, "r", encoding="utf-8") as stream:
+        lines = stream.readlines()
+    depth = 0
+    in_card = False
+    current = None
+    in_table = True
+    partitions = []
+    for raw in lines:
+        line = re.sub(r"#.*", "", raw).strip()
+        if not line:
+            continue
+        if not in_card:
+            if re.match(r"image\s+sdcard\.img\s*\{$", line):
+                in_card = True
+                depth = 1
+            continue
+        if depth == 1:
+            match = re.match(r"partition\s+(\S+)\s*\{$", line)
+            if match:
+                current = match.group(1)
+                in_table = True
+        elif depth == 2 and current is not None:
+            if re.match(r'in-partition-table\s*=\s*"?false"?\b', line):
+                in_table = False
+        depth += line.count("{") - line.count("}")
+        if depth == 1 and current is not None:
+            if in_table:
+                partitions.append(current)
+            current = None
+        if depth <= 0:
+            break
+    return partitions
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -151,22 +189,26 @@ def main():
         check(backup == primary, "both copies list the same partitions")
     else:
         backup_first = 0
-    if board == "mlp1":
-        check(primary_first == 34 and backup_first == 34,
-              "first usable LBA is 34 in both headers (primary %d, backup %d)" % (primary_first, backup_first))
+    check(primary_first == 34 and backup_first == 34,
+          "first usable LBA is 34 in both headers (primary %d, backup %d)" % (primary_first, backup_first))
+    expected = expected_partitions(board_dir)
     names = [p["name"] for p in primary]
-    layouts = (["xylem-boot", "rootfs", "data"],)
-    if board == "mlp1":
-        layouts = (["xylem-boot", "rootfs", "uboot", "data"],)
-    if not check(names in layouts, "partitions: %s" % ", ".join(names)):
+    if not check(expected and names == expected,
+                 "partitions: %s" % ", ".join(names) if names == expected
+                 else "partitions: %s (expected %s)" % (", ".join(names), ", ".join(expected))):
         return
-    uboot = None
-    if board == "mlp1":
-        boot, root, uboot, data = primary
-        check(uboot["number"] == 3 and uboot["start"] == UBOOT_OFFSET and uboot["size"] == 8 * MIB and uboot["flags"] == 0,
-              "uboot is partition 3, at 8 MiB, 8 MiB, without attributes (stock's SPL reads it)")
-    else:
-        boot, root, data = primary
+    by_name = {p["name"]: p for p in primary}
+    if not check({"xylem-boot", "rootfs", "data"}.issubset(by_name),
+                 "has xylem-boot, rootfs and data partitions"):
+        return
+    boot = by_name["xylem-boot"]
+    root = by_name["rootfs"]
+    data = by_name["data"]
+    uboot = by_name.get("uboot")
+    if uboot is not None:
+        uboot_num = expected.index("uboot") + 1
+        check(uboot["number"] == uboot_num and uboot["start"] == UBOOT_OFFSET and uboot["size"] == 8 * MIB and uboot["flags"] == 0,
+              "uboot is partition %d, at 8 MiB, 8 MiB, without attributes (stock's SPL reads it)" % uboot_num)
     check(boot["number"] == 1 and boot["type"] == FAT_TYPE,
           "%s is partition 1, the one U-Boot's boot command reads, at %d MiB, %d MiB" %
           (boot["name"], boot["start"] // MIB, boot["size"] // MIB))

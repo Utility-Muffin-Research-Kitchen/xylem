@@ -30,4 +30,4 @@ support/scripts/genimage.sh -c "$BOARD_DIR/genimage.cfg"
 # Set first_usable_lba to 34 (past the GPT entries at LBA 2..33, rather than
 # genimage's 688 past idbloader.img at sector 64) so cards written with Rufus
 # on Windows still boot.
-/usr/bin/python3 -I "$BOARD_DIR/gpt-first-usable.py" "$BINARIES_DIR/sdcard.img"
+/usr/bin/python3 -I "$BOARD_DIR/../../common/gpt-first-usable.py" "$BINARIES_DIR/sdcard.img"
