@@ -50,6 +50,19 @@ esac
 for f in $FRAGMENTS; do
 	[ -f "$f" ] || die "$f is missing"
 done
+if [ -n "${XYLEM_LEAF_ZIP:-}" ]; then
+	case $XYLEM_LEAF_ZIP in
+	/*) zip=$XYLEM_LEAF_ZIP ;;
+	*) zip=/src/$XYLEM_LEAF_ZIP ;;
+	esac
+	[ -f "$zip" ] || die "no LEAF_ZIP at $XYLEM_LEAF_ZIP (must be inside the checkout)"
+	case ${zip##*/} in
+	[Ll]eaf*-xylem-"$BOARD".zip | [Ll]eaf*-xylem-"$BOARD"[!a-z0-9]*.zip) ;;
+	*) die "LEAF_ZIP isn't a Leaf zip for this board ($BOARD): $XYLEM_LEAF_ZIP" ;;
+	esac
+	for_board=$(unzip -p "$zip" ".system/leaf/platforms/$BOARD/launcher/xylem-release" 2> /dev/null | sed -n 's/^platform=//p' | head -n 1)
+	[ "$for_board" = "$BOARD" ] || die "LEAF_ZIP holds no Leaf for this board ($BOARD): $XYLEM_LEAF_ZIP"
+fi
 
 mkdir -p /work
 if [ -d /cache ] && [ -w /cache ]; then
