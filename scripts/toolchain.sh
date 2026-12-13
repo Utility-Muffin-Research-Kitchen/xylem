@@ -16,6 +16,9 @@ fi
 
 BUILDROOT_VERSION=$(sed -n 's/^BUILDROOT_VERSION=//p' /src/scripts/build.sh)
 BUILDROOT=/work/buildroot-$BUILDROOT_VERSION
+COMMON_CONFIG=/src/buildroot/common/common.config
+PATCH_DIR=/src/buildroot/common/patches
+DOCKERFILE=/src/docker/Dockerfile
 HOST_ARCH=$(uname -m)
 JOBS=${XYLEM_JOBS:-$(nproc)}
 LOAD=${XYLEM_LOAD:-$JOBS}
@@ -45,15 +48,14 @@ ensure_buildroot() {
 }
 
 recipe() {
-	cat <<'EOF'
-BR2_aarch64=y
-BR2_cortex_a55=y
-BR2_ARM_FPU_FP_ARMV8=y
-BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
-BR2_TOOLCHAIN_BUILDROOT_CXX=y
-BR2_GCC_VERSION_15_X=y
-BR2_KERNEL_HEADERS_6_19=y
-BR2_PER_PACKAGE_DIRECTORIES=y
+	base_cfg=$(grep -E '^(BR2_aarch64|BR2_cortex_[^=]+|BR2_ARM_FPU_[^=]+|BR2_TOOLCHAIN_BUILDROOT_GLIBC|BR2_TOOLCHAIN_BUILDROOT_CXX|BR2_GCC_VERSION_[0-9]+_X|BR2_KERNEL_HEADERS_[0-9]+_[0-9]+|BR2_PER_PACKAGE_DIRECTORIES)=y$' "$COMMON_CONFIG")
+	printf '%s\n' "$base_cfg" | grep -q '^BR2_GCC_VERSION_' || { echo "toolchain: missing BR2_GCC_VERSION_<N>_X=y in $COMMON_CONFIG" >&2; exit 1; }
+	printf '%s\n' "$base_cfg" | grep -q '^BR2_KERNEL_HEADERS_' || { echo "toolchain: missing BR2_KERNEL_HEADERS_<M_N>=y in $COMMON_CONFIG" >&2; exit 1; }
+	printf '%s\n' "$base_cfg"
+	cat <<EOF
+BR2_GCC_ENABLE_OPENMP=y
+BR2_PACKAGE_GLIBC_UTILS=y
+BR2_GLOBAL_PATCH_DIR="$PATCH_DIR"
 BR2_INIT_NONE=y
 BR2_SYSTEM_BIN_SH_NONE=y
 # BR2_PACKAGE_BUSYBOX is not set
@@ -61,7 +63,30 @@ BR2_SYSTEM_BIN_SH_NONE=y
 EOF
 }
 
-hash=$({ echo "BUILDROOT_VERSION=$BUILDROOT_VERSION"; recipe; } | sha256sum | cut -c1-12)
+toolchain_patches() {
+	[ -d "$PATCH_DIR" ] || return 0
+	(
+		cd "$PATCH_DIR"
+		for d in binutils* gcc* glibc* linux-headers* gmp* mpfr* mpc* isl* zlib* zstd* m4* bison* flex* pkgconf* patchelf* ccache*; do
+			[ -e "$d" ] || continue
+			find "$d" -type f
+		done | LC_ALL=C sort | while IFS= read -r f; do
+			printf 'PATCH=%s %s\n' "$f" "$(sha256sum "$f" | cut -d' ' -f1)"
+		done
+	)
+}
+
+builder_identity() {
+	[ -z "${XYLEM_BUILDER_ID:-}" ] || printf 'BUILDER_ID=%s\n' "$XYLEM_BUILDER_ID"
+	[ ! -f "$DOCKERFILE" ] || printf 'DOCKERFILE=%s\n' "$(sha256sum "$DOCKERFILE" | cut -d' ' -f1)"
+}
+
+hash=$({
+	echo "BUILDROOT_VERSION=$BUILDROOT_VERSION"
+	builder_identity
+	recipe
+	toolchain_patches
+} | sha256sum | cut -c1-12)
 key="$HOST_ARCH-aarch64-$hash"
 dest="$TC_ROOT/$key"
 
@@ -81,8 +106,15 @@ if [ ! -f "$dest/.ready" ]; then
 			BR2_DEFCONFIG="$out/sdk.defconfig" defconfig >&2
 		make -C "$out" -Otarget -j"$JOBS" -l"$LOAD" \
 			BR2_JLEVEL="$JOBS" NINJA_OPTS="-j$JOBS -l$LOAD" prepare-sdk >&2
+		for f in usr/bin/getconf usr/bin/ldd sbin/ldconfig; do
+			[ -e "$out/target/$f" ] || { echo "toolchain: missing $out/target/$f" >&2; exit 1; }
+		done
 		tmp="$TC_ROOT/.tmp-$key-$$"
 		cp -a "$out/host" "$tmp"
+		mkdir -p "$tmp/share"
+		tar -C "$out/target" --owner=0 --group=0 --numeric-owner \
+			-cf "$tmp/share/xylem-glibc-utils.tar" \
+			usr/bin/getconf usr/bin/ldd sbin/ldconfig
 		mv "$tmp" "$dest"
 		(cd "$dest" && ./relocate-sdk.sh) >&2
 		touch "$dest/.ready"

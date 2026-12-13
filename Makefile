@@ -118,6 +118,7 @@ board:
 DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION) \
 	-e XYLEM_NAME='$(or $(NAME),$(VERSION))' -e XYLEM_COMMIT=$(COMMIT) \
 	-e XYLEM_JOBS=$(JOBS) -e XYLEM_LOAD=$(LOAD) -e XYLEM_INTERNAL_TOOLCHAIN=$(INTERNAL_TOOLCHAIN) \
+	-e XYLEM_BUILDER_ID="$$(docker image inspect -f '{{.Id}}' $(IMAGE) 2>/dev/null || true)" \
 	-e BR2_DL_DIR=/cache/dl \
 	-e BR2_CCACHE_DIR=/cache/ccache -e BR_CACHE_DIR=/cache/ccache -e CCACHE_DIR=/cache/ccache \
 	-e "CCACHE_COMPILERCHECK=%compiler% -v" -e CCACHE_NOHASHDIR=1 \

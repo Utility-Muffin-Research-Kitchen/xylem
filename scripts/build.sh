@@ -75,9 +75,24 @@ make -C "$BUILDROOT" O="$OUTPUT" BR2_EXTERNAL="$X" BR2_DL_DIR="$DL_DIR" \
 CONFIG_=BR2_ "$BUILDROOT/support/kconfig/merge_config.sh" -m -O "$OUTPUT" \
 	"$OUTPUT/.config" "$X/board/$BOARD/$BOARD.config"
 if [ -z "${XYLEM_INTERNAL_TOOLCHAIN:-}" ]; then
+	gcc_ver=$(sed -n 's/^BR2_GCC_VERSION_\([0-9][0-9]*\)_X=y$/\1/p' "$X/common/common.config")
+	hdr_ver=$(sed -n 's/^BR2_KERNEL_HEADERS_\([0-9][0-9]*_[0-9][0-9]*\)=y$/\1/p' "$X/common/common.config")
+	[ -n "$gcc_ver" ] && [ "$(printf '%s\n' "$gcc_ver" | wc -l)" -eq 1 ] ||
+		die "common.config must set a single BR2_GCC_VERSION_<N>_X=y"
+	[ -n "$hdr_ver" ] && [ "$(printf '%s\n' "$hdr_ver" | wc -l)" -eq 1 ] ||
+		die "common.config must set a single BR2_KERNEL_HEADERS_<M_N>=y"
 	SDK_PATH=$(sh /src/scripts/toolchain.sh --ensure)
 	cp "$X/common/toolchain-external.config" "$OUTPUT/.xylem-toolchain.config"
-	printf 'BR2_TOOLCHAIN_EXTERNAL_PATH="%s"\n' "$SDK_PATH" >> "$OUTPUT/.xylem-toolchain.config"
+	cat >> "$OUTPUT/.xylem-toolchain.config" <<EOF
+# BR2_GCC_VERSION_${gcc_ver}_X is not set
+# BR2_KERNEL_HEADERS_${hdr_ver} is not set
+BR2_TOOLCHAIN_EXTERNAL_GCC_${gcc_ver}=y
+BR2_TOOLCHAIN_EXTERNAL_HEADERS_${hdr_ver}=y
+BR2_TOOLCHAIN_EXTERNAL_PATH="${SDK_PATH}"
+EOF
+	if grep -qx 'BR2_PACKAGE_GLIBC_UTILS=y' "$OUTPUT/.config"; then
+		printf 'BR2_XYLEM_GLIBC_UTILS=y\n' >> "$OUTPUT/.xylem-toolchain.config"
+	fi
 	CONFIG_=BR2_ "$BUILDROOT/support/kconfig/merge_config.sh" -m -O "$OUTPUT" \
 		"$OUTPUT/.config" "$OUTPUT/.xylem-toolchain.config"
 	FRAGMENTS="$FRAGMENTS $OUTPUT/.xylem-toolchain.config"
@@ -171,6 +186,24 @@ fi
 if changed busybox-fragment "$(hash_of $(setting BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES))" && built busybox; then
 	echo "build: busybox's fragment changed; building it again"
 	make -C "$OUTPUT" busybox-dirclean
+fi
+
+# External toolchain glibc utilities (BR2_XYLEM_GLIBC_UTILS): keep
+# per-package/toolchain-external-custom/target in sync if toggled in one
+# build folder.
+tc_target=$OUTPUT/per-package/toolchain-external-custom/target
+[ -d "$tc_target" ] || tc_target=$OUTPUT/target
+if built toolchain-external-custom; then
+	if grep -qx 'BR2_XYLEM_GLIBC_UTILS=y' "$OUTPUT/.config"; then
+		if [ ! -e "$tc_target/usr/bin/getconf" ] || [ ! -e "$tc_target/usr/bin/ldd" ] || [ ! -e "$tc_target/sbin/ldconfig" ]; then
+			echo "build: glibc utils enabled; reinstalling external toolchain"
+			make -C "$OUTPUT" toolchain-external-custom-reinstall
+		fi
+	elif [ -e "$tc_target/usr/bin/getconf" ] || [ -e "$tc_target/usr/bin/ldd" ] || [ -e "$tc_target/sbin/ldconfig" ]; then
+		echo "build: glibc utils disabled; reinstalling external toolchain"
+		rm -f "$tc_target/usr/bin/getconf" "$tc_target/usr/bin/ldd" "$tc_target/sbin/ldconfig"
+		make -C "$OUTPUT" toolchain-external-custom-reinstall
+	fi
 fi
 
 # The boot script, which host-uboot-tools makes from the board's boot.cmd.

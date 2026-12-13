@@ -54,3 +54,15 @@ define XYLEM_BLUEZ_STATE_LINK
 	if [ -L $(TARGET_DIR)/var/lib/bluetooth ]; then rm -f $(TARGET_DIR)/var/lib/bluetooth; fi
 endef
 BLUEZ5_UTILS_PRE_INSTALL_TARGET_HOOKS += XYLEM_BLUEZ_STATE_LINK
+
+# With the prebuilt external toolchain, Buildroot hides BR2_PACKAGE_GLIBC_UTILS;
+# unpack getconf, ldd, and ldconfig captured from the SDK build only when
+# requested (for example by the PortMaster floor), keeping base roots clean.
+ifeq ($(BR2_TOOLCHAIN_EXTERNAL):$(BR2_XYLEM_GLIBC_UTILS),y:y)
+define XYLEM_EXTERNAL_GLIBC_UTILS
+	utils_tar="$(call qstrip,$(BR2_TOOLCHAIN_EXTERNAL_PATH))/share/xylem-glibc-utils.tar"; \
+	[ -f "$$utils_tar" ] || { echo "external.mk: missing $$utils_tar (rebuild toolchain cache)" >&2; exit 1; }; \
+	$(TAR) -C $(TARGET_DIR) -xf "$$utils_tar"
+endef
+TOOLCHAIN_EXTERNAL_CUSTOM_POST_INSTALL_TARGET_HOOKS += XYLEM_EXTERNAL_GLIBC_UTILS
+endif
