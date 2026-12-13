@@ -4,15 +4,23 @@
 # glibc 2.42.
 #
 #   toolchain.sh
-#   toolchain.sh --ensure   (prints SDK path on stdout)
+#   toolchain.sh --ensure     (prints SDK path on stdout)
+#   toolchain.sh --print-key  (prints SDK cache key on stdout)
 set -eu
 
 ENSURE=0
-if [ "${1:-}" = "--ensure" ]; then
+PRINT_KEY=0
+case "${1:-}" in
+--ensure)
 	ENSURE=1
 	shift
-fi
-[ $# -eq 0 ] || { echo "usage: toolchain.sh [--ensure]" >&2; exit 2; }
+	;;
+--print-key)
+	PRINT_KEY=1
+	shift
+	;;
+esac
+[ $# -eq 0 ] || { echo "usage: toolchain.sh [--ensure|--print-key]" >&2; exit 2; }
 
 BUILDROOT_VERSION=$(sed -n 's/^BUILDROOT_VERSION=//p' /src/scripts/build.sh)
 BUILDROOT=/work/buildroot-$BUILDROOT_VERSION
@@ -20,8 +28,7 @@ COMMON_CONFIG=/src/buildroot/common/common.config
 PATCH_DIR=/src/buildroot/common/patches
 DOCKERFILE=/src/docker/Dockerfile
 HOST_ARCH=$(uname -m)
-JOBS=${XYLEM_JOBS:-$(nproc)}
-LOAD=${XYLEM_LOAD:-$JOBS}
+. "$(dirname -- "$0")/jobs.sh"
 
 if [ -d /cache ] && [ -w /cache ]; then
 	DL_DIR=/cache/dl
@@ -89,6 +96,10 @@ hash=$({
 } | sha256sum | cut -c1-12)
 key="$HOST_ARCH-aarch64-$hash"
 dest="$TC_ROOT/$key"
+if [ "$PRINT_KEY" -eq 1 ]; then
+	echo "$key"
+	exit 0
+fi
 
 if [ ! -f "$dest/.ready" ]; then
 	(
@@ -104,7 +115,7 @@ if [ ! -f "$dest/.ready" ]; then
 		recipe > "$out/sdk.defconfig"
 		make -C "$BUILDROOT" O="$out" BR2_DL_DIR="$DL_DIR" \
 			BR2_DEFCONFIG="$out/sdk.defconfig" defconfig >&2
-		make -C "$out" -Otarget -j"$JOBS" -l"$LOAD" \
+		make -C "$out" -Otarget -j"$PKG_JOBS" -l"$LOAD" \
 			BR2_JLEVEL="$JOBS" NINJA_OPTS="-j$JOBS -l$LOAD" prepare-sdk >&2
 		for f in usr/bin/getconf usr/bin/ldd sbin/ldconfig; do
 			[ -e "$out/target/$f" ] || { echo "toolchain: missing $out/target/$f" >&2; exit 1; }

@@ -165,8 +165,7 @@ if changed linux-patches "$(hash_of $kpatches)" && built linux; then
 	rm -f "$OUTPUT/.xylem-linux-config" "$OUTPUT/.xylem-linux-dts"
 fi
 # its config, and a board's fragments over it
-JOBS=${XYLEM_JOBS:-$(nproc)}
-LOAD=${XYLEM_LOAD:-$JOBS}
+. "$(dirname -- "$0")/jobs.sh"
 kconf=$(setting BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE)
 kfrags=$(setting BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES)
 # shellcheck disable=SC2086
@@ -232,7 +231,7 @@ fi
 if [ "$full_build" -eq 1 ] && [ -d "$OUTPUT/per-package" ] && [ -d "$OUTPUT/target" ]; then
 	rm -rf "$OUTPUT/target"
 fi
-make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" \
+make -C "$OUTPUT" -Otarget -j"$PKG_JOBS" -l"$LOAD" \
 	BR2_JLEVEL="$JOBS" NINJA_OPTS="-j$JOBS -l$LOAD" "$@"
 # A board's kernel fragments, checked as the Buildroot ones are
 if [ -n "$kfrags" ] && built linux; then
