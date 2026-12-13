@@ -27,9 +27,18 @@
 # checks them. Hook and wrappers find the blob through a RUNPATH of
 # /usr/lib/mali. From Green Genes' libmali-gg, as its release built it.
 LIBMALI_XYLEM_VERSION = 4233031d818e97a19e8a9cdbbd5c15795ededd93
+ifeq ($(BR2_arm),y)
+LIBMALI_XYLEM_SITE = https://raw.githubusercontent.com/JeffyCN/mirrors/$(LIBMALI_XYLEM_VERSION)/lib/arm-linux-gnueabihf
+LIBMALI_XYLEM_SOURCE = libmali-bifrost-g52-g29p1-gles.so
+LIBMALI_XYLEM_LIBDIR = /usr/lib32/mali
+LIBMALI_XYLEM_HOOK_EXTRA = $(BR2_EXTERNAL_XYLEM_PATH)/package/libmali-xylem/armhf-shader-cache.c
+LIBMALI_XYLEM_WRAPPER_DIR = $(LIBMALI_XYLEM_LIBDIR)
+else
 LIBMALI_XYLEM_SITE = https://raw.githubusercontent.com/JeffyCN/mirrors/$(LIBMALI_XYLEM_VERSION)/lib/aarch64-linux-gnu
 LIBMALI_XYLEM_SOURCE = libmali-bifrost-g52-g29p1.so
 LIBMALI_XYLEM_LIBDIR = /usr/lib/mali
+LIBMALI_XYLEM_WRAPPER_DIR = /usr/lib
+endif
 LIBMALI_XYLEM_EXTRA_DOWNLOADS = \
 	https://raw.githubusercontent.com/JeffyCN/mirrors/$(LIBMALI_XYLEM_VERSION)/END_USER_LICENCE_AGREEMENT.txt \
 	https://raw.githubusercontent.com/JeffyCN/mirrors/$(LIBMALI_XYLEM_VERSION)/hook/hook.c
@@ -67,7 +76,7 @@ define LIBMALI_XYLEM_BUILD_CMDS
 		fi; \
 	done; \
 	echo "libmali-xylem: hook flags:$$flags"; \
-	$(TARGET_CC) $(TARGET_CFLAGS) -fPIC -shared -o $(@D)/libmali-hook.so.1 $(@D)/hook.c \
+	$(TARGET_CC) $(TARGET_CFLAGS) -fPIC -shared -o $(@D)/libmali-hook.so.1 $(@D)/hook.c $(LIBMALI_XYLEM_HOOK_EXTRA) \
 		-DLIBMALI_SO='"libmali.so.1"' -DHAS_GBM -DHAS_EGL $$flags \
 		-I$(STAGING_DIR)/usr/include/libdrm \
 		$(LIBMALI_XYLEM_LINK) -Wl,-soname,libmali-hook.so.1 -lmali -ldrm -ldl -lpthread
@@ -79,23 +88,14 @@ define LIBMALI_XYLEM_BUILD_CMDS
 	done
 endef
 
-# The blob is a Vulkan driver too: a loader manifest names it, the blob
-# itself and not the wrappers (the hook is EGL's)
+# The blob is a Vulkan driver too (64-bit): a loader manifest names it, the
+# blob itself and not the wrappers (the hook is EGL's). Under 32-bit armhf
+# (common/lib32.config) it is GLES-only, with wrappers beside it under
+# /usr/lib32/mali for build-lib32.sh to link into /usr/lib32.
 LIBMALI_XYLEM_VULKAN_API = 1.3.0
 
-# Mesa's libraries are never in the root (mesa3d-xylem). A wrapper's name is
-# taken out first all the same, so nothing is ever written through a link.
-define LIBMALI_XYLEM_INSTALL_TARGET_CMDS
-	$(INSTALL) -D -m 0755 $(@D)/$(LIBMALI_XYLEM_SOURCE) $(TARGET_DIR)$(LIBMALI_XYLEM_LIBDIR)/libmali.so.1
-	$(INSTALL) -D -m 0755 $(@D)/libmali-hook.so.1 $(TARGET_DIR)$(LIBMALI_XYLEM_LIBDIR)/libmali-hook.so.1
-	ln -sf mali/libmali.so.1 $(TARGET_DIR)/usr/lib/libmali.so.1
-	for n in $(LIBMALI_XYLEM_WRAPPERS); do \
-		rm -f $(TARGET_DIR)/usr/lib/$$n; \
-		$(INSTALL) -m 0755 $(@D)/$$n $(TARGET_DIR)/usr/lib/$$n || exit 1; \
-		ln -sf $$n $(TARGET_DIR)/usr/lib/$${n%.so.*}.so || exit 1; \
-	done
-	$(INSTALL) -D -m 0644 $(@D)/END_USER_LICENCE_AGREEMENT.txt \
-		$(TARGET_DIR)/usr/share/licenses/libmali/END_USER_LICENCE_AGREEMENT.txt
+ifneq ($(BR2_arm),y)
+define LIBMALI_XYLEM_INSTALL_ICD
 	mkdir -p $(TARGET_DIR)/usr/share/vulkan/icd.d
 	printf '%s\n' '{' \
 		'    "file_format_version": "1.0.0",' \
@@ -104,6 +104,29 @@ define LIBMALI_XYLEM_INSTALL_TARGET_CMDS
 		'        "api_version": "$(LIBMALI_XYLEM_VULKAN_API)"' \
 		'    }' \
 		'}' > $(TARGET_DIR)/usr/share/vulkan/icd.d/mali.json
+endef
+
+define LIBMALI_XYLEM_INSTALL_SYSTEM_NAMES
+	ln -sf mali/libmali.so.1 $(TARGET_DIR)/usr/lib/libmali.so.1
+	for n in $(LIBMALI_XYLEM_WRAPPERS); do \
+		ln -sf $$n $(TARGET_DIR)/usr/lib/$${n%.so.*}.so || exit 1; \
+	done
+endef
+endif
+
+# Mesa's libraries are never in the root (mesa3d-xylem). A wrapper's name is
+# taken out first all the same, so nothing is ever written through a link.
+define LIBMALI_XYLEM_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0755 $(@D)/$(LIBMALI_XYLEM_SOURCE) $(TARGET_DIR)$(LIBMALI_XYLEM_LIBDIR)/libmali.so.1
+	$(INSTALL) -D -m 0755 $(@D)/libmali-hook.so.1 $(TARGET_DIR)$(LIBMALI_XYLEM_LIBDIR)/libmali-hook.so.1
+	for n in $(LIBMALI_XYLEM_WRAPPERS); do \
+		rm -f $(TARGET_DIR)$(LIBMALI_XYLEM_WRAPPER_DIR)/$$n; \
+		$(INSTALL) -D -m 0755 $(@D)/$$n $(TARGET_DIR)$(LIBMALI_XYLEM_WRAPPER_DIR)/$$n || exit 1; \
+	done
+	$(INSTALL) -D -m 0644 $(@D)/END_USER_LICENCE_AGREEMENT.txt \
+		$(TARGET_DIR)/usr/share/licenses/libmali/END_USER_LICENCE_AGREEMENT.txt
+	$(LIBMALI_XYLEM_INSTALL_ICD)
+	$(LIBMALI_XYLEM_INSTALL_SYSTEM_NAMES)
 endef
 
 $(eval $(generic-package))

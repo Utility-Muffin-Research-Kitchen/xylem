@@ -66,3 +66,40 @@ define XYLEM_EXTERNAL_GLIBC_UTILS
 endef
 TOOLCHAIN_EXTERNAL_CUSTOM_POST_INSTALL_TARGET_HOOKS += XYLEM_EXTERNAL_GLIBC_UTILS
 endif
+
+# The 32-bit library root (scripts/build-lib32.sh, common/lib32.config): its
+# libraries go to /usr/lib32 on the device, the folder PortMaster's ports
+# name, so its loader searches there too, after the folders it knows. (Those
+# hold 64-bit libraries on the device, which a 32-bit loader passes over.)
+ifeq ($(BR2_arm),y)
+define XYLEM_GLIBC_LIB32
+	mkdir -p $(@D)/build
+	echo 'user-defined-trusted-dirs = /usr/lib32' > $(@D)/build/configparms
+endef
+GLIBC_PRE_CONFIGURE_HOOKS += XYLEM_GLIBC_LIB32
+
+# ALSA loads its plugins (the PulseAudio one, the default) by path
+ALSA_LIB_CONF_OPTS += --with-plugindir=/usr/lib32/alsa-lib
+ALSA_PLUGINS_CONF_OPTS += --with-plugindir=/usr/lib32/alsa-lib
+# as the 64-bit side with the PortMaster floor, below
+SDL2_MIXER_CONF_OPTS += --enable-music-mp3 --enable-music-mp3-drmp3
+endif
+
+# The PortMaster floor (common/portmaster.config): GNU's tools in a folder
+# of their own, which only the ports (and login shells) have on PATH
+# (package/portmaster-floor-xylem). Buildroot would put them over BusyBox's,
+# and the boot scripts would run them: bigger, and read from the card.
+ifeq ($(BR2_PACKAGE_PORTMASTER_FLOOR_XYLEM),y)
+XYLEM_GNU_BIN = /usr/gnu/bin
+COREUTILS_CONF_OPTS += --bindir=$(XYLEM_GNU_BIN)
+SED_CONF_OPTS += --bindir=$(XYLEM_GNU_BIN)
+GREP_CONF_OPTS += --bindir=$(XYLEM_GNU_BIN)
+FINDUTILS_CONF_OPTS += --bindir=$(XYLEM_GNU_BIN)
+TAR_CONF_OPTS += --bindir=$(XYLEM_GNU_BIN)
+# Their own hooks move or mend the files where Buildroot puts them
+COREUTILS_POST_INSTALL_TARGET_HOOKS =
+GREP_POST_INSTALL_TARGET_HOOKS =
+
+# SDL2_mixer with MP3 (its own decoder), which Buildroot turns off
+SDL2_MIXER_CONF_OPTS += --enable-music-mp3 --enable-music-mp3-drmp3
+endif

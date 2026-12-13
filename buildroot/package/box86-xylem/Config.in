@@ -1,0 +1,8 @@
+config BR2_PACKAGE_BOX86_XYLEM
+	bool "box86-xylem"
+	depends on BR2_arm && BR2_ARM_EABIHF
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	help
+	  Run 32-bit x86 Linux programs on ARM with dynamic recompilation.
+
+	  https://github.com/ptitSeb/box86

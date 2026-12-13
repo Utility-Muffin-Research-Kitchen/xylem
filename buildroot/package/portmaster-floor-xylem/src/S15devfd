@@ -1,0 +1,17 @@
+#!/bin/sh
+# What PortMaster's ports take for granted in /dev and xylem's inittab doesn't
+# make: /dev/fd and the std streams (bash's process substitution, as in every
+# port's "exec > >(tee log.txt)"). In the background, so neither SSH nor the
+# end of rcS waits on them.
+devlinks() {
+	[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+	[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin
+	[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout
+	[ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr
+}
+case "$1" in
+start)
+	{ devlinks; } < /dev/null > /dev/null 2>&1 &
+	;;
+esac
+exit 0

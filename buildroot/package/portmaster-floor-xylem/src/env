@@ -1,0 +1,17 @@
+# The environment PortMaster and its ports start with: Leaf's port launcher
+# sources this; a login shell gets it too.
+#
+# GNU's sed, grep, find, tar and coreutils first. BusyBox's stay in /bin for
+# everything else, boot scripts included.
+case ":$PATH:" in
+*:/usr/gnu/bin:*) ;;
+*) export PATH="/usr/gnu/bin:$PATH" ;;
+esac
+# A HOME with symlinks, permissions and case, on the data partition: ports
+# keep settings there and mount their runtimes under it. XDG's folders default
+# to it. PortMaster's control folder isn't in it.
+if grep -q ' /data ' /proc/mounts 2> /dev/null; then
+	export HOME=/data/portmaster/home
+fi
+# A UTF-8 locale: file names, Java and Python go by it
+export LANG="${LANG:-C.UTF-8}"

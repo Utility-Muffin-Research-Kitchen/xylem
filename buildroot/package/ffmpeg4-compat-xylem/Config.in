@@ -1,0 +1,11 @@
+config BR2_PACKAGE_FFMPEG4_COMPAT_XYLEM
+	bool "ffmpeg4-compat-xylem"
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	help
+	  FFmpeg 4.4's libraries only, for the PortMaster ports that were
+	  built against Debian 11's (libavcodec.so.58, libavformat.so.58,
+	  libavutil.so.56, libswresample.so.3, libswscale.so.5; 10 ports),
+	  beside whatever FFmpeg the system has. LGPL, every decoder and
+	  demuxer of its own, none of Debian's external codecs.
+
+	  http://ffmpeg.org/

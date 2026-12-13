@@ -38,10 +38,21 @@ case "${XYLEM_LEAF:-1}" in
 0 | 1) LEAF=${XYLEM_LEAF:-1} ;;
 *) echo "build: bad XYLEM_LEAF='$XYLEM_LEAF' (use 0 or 1)" >&2; exit 1 ;;
 esac
+case "${XYLEM_PORTMASTER:-1}" in
+0 | 1) PORTMASTER=${XYLEM_PORTMASTER:-1} ;;
+*) echo "build: bad XYLEM_PORTMASTER='$XYLEM_PORTMASTER' (use 0 or 1)" >&2; exit 1 ;;
+esac
+case "${XYLEM_LIB32:-$PORTMASTER}" in
+0 | 1) LIB32=${XYLEM_LIB32:-$PORTMASTER} ;;
+*) echo "build: bad XYLEM_LIB32='$XYLEM_LIB32' (use 0 or 1)" >&2; exit 1 ;;
+esac
 FRAGMENTS="$X/common/common.config $X/board/$BOARD/$BOARD.config"
 [ "$LEAF" != 1 ] || FRAGMENTS="$FRAGMENTS $X/common/leaf.config"
+[ "$PORTMASTER" != 1 ] || FRAGMENTS="$FRAGMENTS $X/common/portmaster.config"
 
 die() { echo "build: $*" >&2; exit 1; }
+
+[ "$PORTMASTER:$LIB32" != 0:1 ] || die "XYLEM_LIB32=1 requires XYLEM_PORTMASTER=1"
 
 case $BOARD in
 ""|*[!a-z0-9]*) die "no board '$BOARD'" ;;
@@ -95,13 +106,36 @@ make -C "$BUILDROOT" O="$OUTPUT" BR2_EXTERNAL="$X" BR2_DL_DIR="$DL_DIR" \
 	defconfig BR2_DEFCONFIG="$X/common/common.config"
 extra_frags="$X/board/$BOARD/$BOARD.config"
 [ "$LEAF" != 1 ] || extra_frags="$extra_frags $X/common/leaf.config"
+[ "$PORTMASTER" != 1 ] || extra_frags="$extra_frags $X/common/portmaster.config"
 # shellcheck disable=SC2086
 CONFIG_=BR2_ "$BUILDROOT/support/kconfig/merge_config.sh" -m -O "$OUTPUT" \
 	"$OUTPUT/.config" $extra_frags
+append_config_var() {
+	var=$1 add=$2 file=$3
+	if grep -q "^# $var is not set$" "$file"; then
+		sed -i "s|^# $var is not set\$|$var=\"$add\"|" "$file"
+	elif grep -q "^$var=\"\"$" "$file"; then
+		sed -i "s|^$var=\"\"\$|$var=\"$add\"|" "$file"
+	elif grep -q "^$var=\"[^\"]*\"$" "$file"; then
+		cur=$(sed -n "s/^$var=\"\\(.*\\)\"\$/\\1/p" "$file")
+		case " $cur " in
+		*" $add "*) ;;
+		*) sed -i "s|^\\($var=\"[^\"]*\\)\"\$|\\1 $add\"|" "$file" ;;
+		esac
+	else
+		echo "$var=\"$add\"" >> "$file"
+	fi
+}
 if [ "$LEAF" = 1 ]; then
-	sed -i 's#^\(BR2_ROOTFS_OVERLAY="[^"]*\)"$#\1 $(BR2_EXTERNAL_XYLEM_PATH)/common/leaf-overlay"#' "$OUTPUT/.config"
+	append_config_var BR2_ROOTFS_OVERLAY '$(BR2_EXTERNAL_XYLEM_PATH)/common/leaf-overlay' "$OUTPUT/.config"
 	grep -q 'BR2_ROOTFS_OVERLAY=.*$(BR2_EXTERNAL_XYLEM_PATH)/common/leaf-overlay' "$OUTPUT/.config" ||
 		die "failed to append common/leaf-overlay to BR2_ROOTFS_OVERLAY"
+fi
+if [ "$PORTMASTER" = 1 ]; then
+	append_config_var BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES '$(BR2_EXTERNAL_XYLEM_PATH)/common/linux/linux-portmaster.config' "$OUTPUT/.config"
+	append_config_var BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES '$(BR2_EXTERNAL_XYLEM_PATH)/common/busybox-portmaster.fragment' "$OUTPUT/.config"
+	append_config_var BR2_GLOBAL_PATCH_DIR '$(BR2_EXTERNAL_XYLEM_PATH)/common/patches-portmaster' "$OUTPUT/.config"
+	append_config_var BR2_STRIP_EXCLUDE_DIRS 'usr/lib32/mali' "$OUTPUT/.config"
 fi
 if [ -z "${XYLEM_INTERNAL_TOOLCHAIN:-}" ]; then
 	gcc_ver=$(sed -n 's/^BR2_GCC_VERSION_\([0-9][0-9]*\)_X=y$/\1/p' "$X/common/common.config")
@@ -149,11 +183,29 @@ for f in $FRAGMENTS; do
 		case "$LEAF:$line" in
 		1:BR2_ROOTFS_OVERLAY=*) continue ;;
 		esac
+		case "$PORTMASTER:$line" in
+		1:BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES=* | 1:BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=* | 1:BR2_GLOBAL_PATCH_DIR=* | 1:BR2_STRIP_EXCLUDE_DIRS=*) continue ;;
+		esac
 		has_line "$OUTPUT/.config" "$line" || { echo "build: not in the final config: $line (${f#/src/})" >&2; echo x; }
 	done
 done > "$OUTPUT/.xylem-missing"
 if [ -s "$OUTPUT/.xylem-missing" ]; then
 	die "$(wc -l < "$OUTPUT/.xylem-missing") fragment line(s) dropped; stopping"
+fi
+if [ "$PORTMASTER" = 1 ]; then
+	for check_pair in \
+		'BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES:$(BR2_EXTERNAL_XYLEM_PATH)/common/linux/linux-portmaster.config' \
+		'BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES:$(BR2_EXTERNAL_XYLEM_PATH)/common/busybox-portmaster.fragment' \
+		'BR2_GLOBAL_PATCH_DIR:$(BR2_EXTERNAL_XYLEM_PATH)/common/patches-portmaster' \
+		'BR2_STRIP_EXCLUDE_DIRS:usr/lib/mali' \
+		'BR2_STRIP_EXCLUDE_DIRS:usr/lib32/mali'; do
+		var=${check_pair%%:*} val=${check_pair#*:}
+		cur=$(sed -n "s/^$var=\"\\(.*\\)\"\$/\\1/p" "$OUTPUT/.config")
+		case " $cur " in
+		*" $val "*) ;;
+		*) die "$var dropped '$val' from final .config (got '$cur')" ;;
+		esac
+	done
 fi
 grep -qxF "BR2_XYLEM_BOARD=\"$BOARD\"" "$OUTPUT/.config" ||
 	die "buildroot/board/$BOARD/$BOARD.config doesn't say BR2_XYLEM_BOARD=\"$BOARD\""
@@ -235,6 +287,42 @@ if built toolchain-external-custom; then
 		rm -f "$tc_target/usr/bin/getconf" "$tc_target/usr/bin/ldd" "$tc_target/sbin/ldconfig"
 		make -C "$OUTPUT" toolchain-external-custom-reinstall
 	fi
+fi
+
+# Patches on Buildroot's own packages (common/patches and patches-portmaster)
+patch_dirs=$(setting BR2_GLOBAL_PATCH_DIR)
+patch_pkgs=$(
+	for d in "$X/common/patches" "$X/common/patches-portmaster"; do
+		[ -d "$d" ] || continue
+		for p in "$d"/*/; do
+			[ -d "$p" ] && basename "$p"
+		done
+	done | LC_ALL=C sort -u
+)
+for n in $patch_pkgs; do
+	dirs=
+	for d in $patch_dirs; do
+		[ -d "$d/$n" ] && dirs="$dirs $d/$n"
+	done
+	# shellcheck disable=SC2086
+	if changed "patches-$n" "$(hash_of $dirs)" && built "$n"; then
+		echo "build: $n's patches changed; building it again"
+		make -s -C "$OUTPUT" "$n-dirclean"
+	fi
+done
+
+if grep -qx 'BR2_GCC_ENABLE_OPENMP=y' "$OUTPUT/.config" && built host-gcc-final &&
+	[ ! -e "$OUTPUT/target/usr/lib/libgomp.so.1" ] && [ ! -e "$OUTPUT/target/lib/libgomp.so.1" ]; then
+	echo "build: OpenMP enabled; rebuilding host-gcc-final for libgomp"
+	make -C "$OUTPUT" host-gcc-final-dirclean
+fi
+
+LIB32_TAR=${XYLEM_LIB32_TAR:-/work/output-lib32/images/lib32.tar}
+export XYLEM_LIB32="$LIB32"
+export XYLEM_LIB32_TAR="$LIB32_TAR"
+if [ "$LIB32" = 1 ] && [ "${1:-all}" != toolchain ] && [ ! -f "$LIB32_TAR" ]; then
+	echo "build: $LIB32_TAR not built yet; building the 32-bit library root"
+	sh /src/scripts/build-lib32.sh
 fi
 
 # The boot script, which host-uboot-tools makes from the board's boot.cmd.

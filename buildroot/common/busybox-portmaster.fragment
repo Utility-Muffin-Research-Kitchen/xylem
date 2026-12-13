@@ -1,0 +1,6 @@
+# BusyBox applets the PortMaster floor needs on top of common/busybox.fragment:
+# unshare -m for private mount namespaces (pm-floor), and stat -c for checking
+# bind mount sources when /usr/gnu/bin isn't on PATH.
+CONFIG_UNSHARE=y
+CONFIG_STAT=y
+CONFIG_FEATURE_STAT_FORMAT=y

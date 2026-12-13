@@ -1,0 +1,10 @@
+#!/bin/sh
+# There's no systemd. 433 of PortMaster's 1,526 ports restart ArkOS's
+# oga_events on their way out; PortMaster asks first whether it's there.
+# Questions get systemd's own answer for a unit that doesn't exist, quietly.
+for a; do
+	case "$a" in
+	cat | status | is-active | is-enabled | is-failed | show) exit 4 ;;
+	esac
+done
+exit 0

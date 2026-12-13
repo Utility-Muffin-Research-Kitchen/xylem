@@ -252,6 +252,29 @@ if [ -d "$TARGET_DIR/usr/lib/mali" ]; then
 		{ echo "post-build: a Mesa driver in the root (usr/lib/dri or usr/lib/gbm)" >&2; exit 1; }
 fi
 
+# The 32-bit library root (scripts/build-lib32.sh, LIB32=1): remove any stale
+# 32-bit files first so toggling LIB32=0 / LIB32=1 in one output folder stays clean.
+rm -rf "$TARGET_DIR/usr/lib32" "$TARGET_DIR/lib/ld-linux-armhf.so.3" \
+	"$TARGET_DIR/usr/bin/box86" "$TARGET_DIR/usr/share/licenses/box86"
+if [ "${XYLEM_LIB32:-}" = 1 ]; then
+	lib32_tar=${XYLEM_LIB32_TAR:-/work/output-lib32/images/lib32.tar}
+	[ -f "$lib32_tar" ] || { echo "post-build: missing 32-bit library root at $lib32_tar" >&2; exit 1; }
+	tar -C "$TARGET_DIR" -xf "$lib32_tar"
+	[ -f "$TARGET_DIR/usr/lib32/mali/libmali.so.1" ] && [ ! -L "$TARGET_DIR/usr/lib32/mali/libmali.so.1" ] ||
+		{ echo "post-build: usr/lib32/mali/libmali.so.1 missing or a symlink" >&2; exit 1; }
+	[ -f "$TARGET_DIR/usr/lib32/mali/libmali-hook.so.1" ] ||
+		{ echo "post-build: usr/lib32/mali/libmali-hook.so.1 missing" >&2; exit 1; }
+	for f in libEGL.so.1 libGLESv2.so.2 libGLESv1_CM.so.1 libgbm.so.1; do
+		[ -f "$TARGET_DIR/usr/lib32/mali/$f" ] && [ -e "$TARGET_DIR/usr/lib32/$f" ] ||
+			{ echo "post-build: usr/lib32/$f isn't the 32-bit Mali blob's wrapper" >&2; exit 1; }
+	done
+	[ -e "$TARGET_DIR/lib/ld-linux-armhf.so.3" ] && [ -x "$TARGET_DIR/usr/bin/box86" ] ||
+		{ echo "post-build: 32-bit loader or box86 missing after unpacking $lib32_tar" >&2; exit 1; }
+	[ ! -e "$TARGET_DIR/usr/lib32/dri" ] && [ ! -e "$TARGET_DIR/usr/lib32/gbm" ] &&
+		! ls "$TARGET_DIR"/usr/lib32/libgallium-* > /dev/null 2>&1 ||
+		{ echo "post-build: a 32-bit Mesa driver in the root (usr/lib32)" >&2; exit 1; }
+fi
+
 # What in the image isn't xylem's, and where it comes from
 install -D -m 0644 "$BR2_EXTERNAL_XYLEM_PATH/../THIRD-PARTY.md" \
 	"$TARGET_DIR/usr/share/licenses/xylem/THIRD-PARTY.md"

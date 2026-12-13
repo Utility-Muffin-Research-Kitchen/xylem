@@ -1,0 +1,8 @@
+config BR2_PACKAGE_FLAC8_COMPAT_XYLEM
+	bool "flac8-compat-xylem"
+	depends on BR2_aarch64
+	select BR2_PACKAGE_LIBOGG
+	help
+	  libFLAC.so.8 from Debian 11, which 13 PortMaster ports expect
+	  (118 bring their own). The same package PortMaster-mlp1 ships on
+	  stock LoongOS. FLAC 1.4 and later are libFLAC.so.12 and up.
