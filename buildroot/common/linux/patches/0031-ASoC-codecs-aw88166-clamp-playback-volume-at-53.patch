@@ -1,0 +1,65 @@
+From: xylem
+Subject: [PATCH] ASoC: codecs: aw88166: clamp playback volume at 53
+
+The AW88166's "PCM Playback Volume" control is an attenuation in 64 steps
+per 6 dB (0 is the profile's own level, 1023 is mute). On the RG DS Plus
+the speakers distort below 53 (~5 dB down).
+
+Clamp the attenuation floor at 53 in the driver itself: start
+ctl_volume at 53 on init and profile switch, clamp any write below 53 in
+aw88166_volume_set(), and enforce the same floor in aw_dev_set_volume().
+That holds whatever touches the mixer and saves the boot path an amixer
+call per amplifier.
+---
+ sound/soc/codecs/aw88166.c | 11 ++++++++---
+ sound/soc/codecs/aw88166.h |  3 ++-
+ 2 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/codecs/aw88166.c b/sound/soc/codecs/aw88166.c
+--- a/sound/soc/codecs/aw88166.c
++++ b/sound/soc/codecs/aw88166.c
+@@ -639,6 +639,9 @@
+ 	u16 real_value;
+ 	int ret;
+ 
++	if (value < AW88166_VOL_MIN)
++		value = AW88166_VOL_MIN;
++
+ 	real_value = min((value + vol_desc->init_volume), (unsigned int)AW88166_MUTE_VOL);
+ 
+ 	ret = regmap_read(aw_dev->regmap, AW88166_SYSCTRL2_REG, &reg_value);
+@@ -1014,9 +1017,9 @@
+ 	usleep_range(AW88166_1000_US, AW88166_1000_US + 10);
+ 
+ 	if (aw_dev->prof_cur != aw_dev->prof_index)
+-		vol_desc->ctl_volume = 0;
+-	else
+-		aw_dev_set_volume(aw_dev, vol_desc->ctl_volume);
++		vol_desc->ctl_volume = AW88166_VOL_DEFAULT_VALUE;
++
++	aw_dev_set_volume(aw_dev, vol_desc->ctl_volume);
+ 
+ 	return 0;
+ }
+@@ -1449,6 +1452,8 @@
+ 	value = ucontrol->value.integer.value[0];
+ 	if (value < mc->min || value > mc->max)
+ 		return -EINVAL;
++	if (value < AW88166_VOL_MIN)
++		value = AW88166_VOL_MIN;
+ 
+ 	if (vol_desc->ctl_volume != value) {
+ 		vol_desc->ctl_volume = value;
+diff --git a/sound/soc/codecs/aw88166.h b/sound/soc/codecs/aw88166.h
+--- a/sound/soc/codecs/aw88166.h
++++ b/sound/soc/codecs/aw88166.h
+@@ -436,7 +436,8 @@
+ #define AW88166_CALI_RE_MAX			(15000)
+ #define AW88166_CALI_RE_MIN			(4000)
+ #define AW88166_VOLUME_STEP_DB			(64)
+-#define AW88166_VOL_DEFAULT_VALUE		(0)
++#define AW88166_VOL_MIN				(53)
++#define AW88166_VOL_DEFAULT_VALUE		AW88166_VOL_MIN
+ #define AW88166_DSP_RE_TO_SHOW_RE(re, shift)	(((re) * (1000)) >> (shift))
+ #define AW88166_SHOW_RE_TO_DSP_RE(re, shift)	(((re) << shift) / (1000))
+ 

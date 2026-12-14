@@ -3,8 +3,9 @@
 # PulseAudio in system mode (this image has no pulse user for it) with udev
 # detection (no udevd at boot).
 #
-# 1. The board's mixer, by /etc/xylem/mixer (a script, run once its cards are
-#    there: XYLEM_PA_CARDS in /etc/xylem/board, up to 3 s each).
+# 1. Any kernel modules named in /etc/xylem/sound-modules, then the board's
+#    mixer by /etc/xylem/mixer (a script, run once its cards are there:
+#    XYLEM_PA_CARDS in /etc/xylem/board, up to 3 s each).
 # 2. PulseAudio as root in its per-user mode with the board's
 #    /etc/pulse/xylem.pa (the cards named, a socket at /run/pulse/native),
 #    started in the background so it doesn't hold up rcS. Clients find it by
@@ -18,6 +19,14 @@ XYLEM_PA_CARDS=
 [ ! -r /etc/xylem/board ] || . /etc/xylem/board
 
 start() {
+	if [ -r /etc/xylem/sound-modules ]; then
+		while IFS= read -r m || [ -n "$m" ]; do
+			m=${m%%#*}
+			for w in $m; do
+				modprobe "$w" 2>/dev/null || true
+			done
+		done < /etc/xylem/sound-modules
+	fi
 	for c in $XYLEM_PA_CARDS; do
 		n=0
 		while [ ! -e "/proc/asound/$c" ] && [ "$n" -lt 30 ]; do
@@ -39,12 +48,12 @@ start)
 	start < /dev/null > /dev/null 2>&1 &
 	;;
 stop)
-	# Waits up to 2 s for it to go, so nothing holds the sound card or files
+	# Waits up to 5 s for it to go, so nothing holds the sound card or files
 	# when init unmounts the cards and remounts the root read-only next at
 	# shutdown
 	kill $(pidof pulseaudio) 2> /dev/null
 	n=0
-	while pidof pulseaudio > /dev/null && [ "$n" -lt 20 ]; do
+	while pidof pulseaudio > /dev/null && [ "$n" -lt 50 ]; do
 		usleep 100000
 		n=$((n + 1))
 	done

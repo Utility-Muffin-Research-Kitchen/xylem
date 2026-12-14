@@ -1,0 +1,12 @@
+config BR2_PACKAGE_AW88166_FIRMWARE_XYLEM
+	bool "aw88166-firmware-xylem"
+	help
+	  The RG DS Plus speakers' amplifier file: Awinic's
+	  aw88166_acf.bin, the tuning and DSP code for these speakers,
+	  as ROCKNIX ships it (RK3566/aw88166_acf.bin in
+	  ROCKNIX/extra-firmware, at the commit ROCKNIX's own package
+	  pins), checked by sha256, as /lib/firmware/aw88166_acf.bin.
+	  It is the stock card's aw883xx_acf.bin byte for byte. No
+	  licence stated (THIRD-PARTY.md).
+
+	  https://github.com/ROCKNIX/extra-firmware
