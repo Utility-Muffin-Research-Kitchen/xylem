@@ -30,6 +30,50 @@ ifneq ($(filter-out 0 1,$(DEV)),)
 $(error DEV=$(DEV): DEV=1 for a development image; leave it out, or DEV=0, for a release)
 endif
 override DEV := $(filter 1,$(DEV))
+# LEAF=1 (the default) includes the Leaf frontend layer; LEAF=0 omits it.
+# LEAF_ZIP=path embeds a Leaf zip in a release image (out/xylem-BOARD-leaf.img).
+LEAF := 1
+ifneq ($(filter-out 0 1,$(LEAF)),)
+$(error LEAF=$(LEAF): LEAF=1 includes the Leaf layer (default); LEAF=0 omits it)
+endif
+ifeq ($(strip $(LEAF)),)
+override LEAF := 1
+endif
+define _xylem_nl
+
+
+endef
+_xylem_dq := "
+_xylem_sq := '
+_xylem_bs := $(strip \ )
+_xylem_bt := `
+LEAF_ZIP :=
+_xylem_leaf_zip_rel :=
+ifneq ($(strip $(LEAF_ZIP)),)
+ifneq ($(DEV),)
+$(error LEAF_ZIP=$(LEAF_ZIP): cannot set LEAF_ZIP with DEV=1 (only a release image carries Leaf))
+endif
+ifeq ($(LEAF),0)
+$(error LEAF_ZIP=$(LEAF_ZIP): cannot set LEAF_ZIP with LEAF=0 (the Leaf layer is omitted))
+endif
+ifneq ($(filter update,$(MAKECMDGOALS)),)
+$(error LEAF_ZIP=$(LEAF_ZIP): an image carrying a Leaf zip cannot be packed as an update; run make update before building with LEAF_ZIP)
+endif
+ifneq ($(findstring $(_xylem_dq),$(LEAF_ZIP))$(findstring $(_xylem_sq),$(LEAF_ZIP))$(findstring $(_xylem_bs),$(LEAF_ZIP))$(findstring $(_xylem_bt),$(LEAF_ZIP))$(findstring $$,$(LEAF_ZIP))$(findstring $(_xylem_nl),$(LEAF_ZIP)),)
+$(error LEAF_ZIP=$(LEAF_ZIP): path must not contain quotes or shell characters)
+endif
+_xylem_leaf_zip_check := $(shell python3 -c 'import os, sys; r = os.path.realpath(sys.argv[1]); p = os.path.realpath(os.path.join(r, sys.argv[2])); print("missing" if not os.path.isfile(p) else ("ok:" + os.path.relpath(p, r) if p.startswith(r + os.sep) else "outside"))' '$(CURDIR)' '$(LEAF_ZIP)')
+ifeq ($(_xylem_leaf_zip_check),missing)
+$(error LEAF_ZIP=$(LEAF_ZIP): file does not exist)
+endif
+ifeq ($(_xylem_leaf_zip_check),outside)
+$(error LEAF_ZIP=$(LEAF_ZIP): must be inside this checkout ($(CURDIR)))
+endif
+ifneq ($(patsubst ok:%,ok,$(_xylem_leaf_zip_check)),ok)
+$(error LEAF_ZIP=$(LEAF_ZIP): could not resolve path inside $(CURDIR))
+endif
+_xylem_leaf_zip_rel := $(patsubst ok:%,%,$(_xylem_leaf_zip_check))
+endif
 # What /etc/os-release and /etc/xylem/version say: VERSION_ID (VERSION), the
 # release name in VERSION / PRETTY_NAME (NAME, defaulting to VERSION), and the
 # commit it was built from ("-dirty" with changes that aren't committed).
@@ -64,14 +108,6 @@ $(error VERSION=$(VERSION): release VERSION must be numbers joined by dots (e.g.
 endif
 endif
 ifneq ($(_xylem_name_raw),)
-define _xylem_nl
-
-
-endef
-_xylem_dq := "
-_xylem_sq := '
-_xylem_bs := $(strip \ )
-_xylem_bt := `
 # '$' is already checked above via $(value NAME) before expansion.
 ifneq ($(findstring $(_xylem_dq),$(NAME))$(findstring $(_xylem_sq),$(NAME))$(findstring $(_xylem_bs),$(NAME))$(findstring $(_xylem_bt),$(NAME))$(findstring $(_xylem_nl),$(NAME)),)
 $(error NAME=$(NAME): NAME must be a single line without quotes or shell characters)
@@ -94,7 +130,7 @@ endif
 endif
 
 OUTPUT := /work/output-$(BOARD)
-CARD := out/xylem-$(BOARD)$(if $(DEV),-dev).img
+CARD := out/xylem-$(BOARD)$(if $(DEV),-dev,$(if $(strip $(LEAF_ZIP)),-leaf)).img
 
 .PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader shell clean copy-out update
 
@@ -118,6 +154,7 @@ board:
 
 DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION) \
 	-e XYLEM_NAME='$(or $(NAME),$(VERSION))' -e XYLEM_COMMIT=$(COMMIT) \
+	-e XYLEM_LEAF=$(LEAF) -e XYLEM_LEAF_ZIP='$(_xylem_leaf_zip_rel)' \
 	-e XYLEM_JOBS=$(JOBS) -e XYLEM_LOAD=$(LOAD) -e XYLEM_INTERNAL_TOOLCHAIN=$(INTERNAL_TOOLCHAIN) \
 	-e XYLEM_BUILDER_ID="$$(docker image inspect -f '{{join .RootFS.Layers ","}}' $(IMAGE) 2>/dev/null || true)" \
 	-e BR2_DL_DIR=/cache/dl \
@@ -183,6 +220,7 @@ copy-out:
 		set -e; \
 		case $$(cat $(OUTPUT)/images/xylem-variant 2>/dev/null) in \
 		dev) card=out/xylem-$(BOARD)-dev.img ;; \
+		release-leaf) card=out/xylem-$(BOARD)-leaf.img ;; \
 		release) card=out/xylem-$(BOARD).img ;; \
 		*) echo "copy-out: $(OUTPUT)/images has no xylem-variant stamp: the last build did not make the card image; build it again (make DEV=1 or make VERSION=X.Y)" >&2; exit 1 ;; \
 		esac; \
@@ -208,7 +246,8 @@ rebuild: board builder volume
 # The update file beside the release card (scripts/update-pack.sh), from the
 # last release build: out/xylem-BOARD-CHAIN-VERSION.xup, checked against the
 # volume's copy as copy-out checks the card. Removes earlier .xup files for the
-# same BOARD and CHAIN from out/ and the volume. Refuses DEV=1 / version=dev builds.
+# same BOARD and CHAIN from out/ and the volume. Refuses DEV=1 / version=dev builds
+# and images carrying a Leaf zip (run make update before building with LEAF_ZIP).
 update: board builder volume
 	@if [ -n "$(DEV)" ]; then \
 		echo "update: DEV=1 builds aren't updates" >&2; exit 1; \

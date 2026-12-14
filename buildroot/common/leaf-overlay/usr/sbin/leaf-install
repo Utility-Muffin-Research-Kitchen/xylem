@@ -1,0 +1,392 @@
+#!/bin/sh
+# leaf-install: Leaf from a zip on the LEAF drive. /etc/init.d/leaf runs it
+# before each start of Leaf, so a zip copied to the card installs at the next
+# start, with no SSH.
+#
+#   leaf-install          finish or undo an interrupted install, then install
+#                         the newest Leaf zip on the card if it's newer than
+#                         the Leaf installed. Exit 0: installed; 1: nothing to
+#                         do; 2: a zip was there and wasn't installed (the
+#                         screen and xylem.log say why); 3: busy or no card
+#   leaf-install recover  only finish or undo an interrupted install
+#
+# The zip is Leaf's `make xylem-zip`, at the root of the LEAF drive, named
+# Leaf-VERSION-xylem-BOARD.zip (anything after BOARD, such as a browser's
+# " (1)", is fine). Its first entry,
+# .system/leaf/platforms/BOARD/launcher/xylem-release, gives its version, its
+# build (a time) and its board. A zip installs when its build is newer than
+# the installed Leaf's, or when the card has no Leaf from a zip (none, or one
+# staged over SSH). With several, the newest.
+#
+# The release-managed tree is replaced, nothing else:
+#
+#   .system/leaf/platforms/BOARD/   the whole folder, swapped for the zip's
+#   Apps/BOARD/NAME.pak/            each pak the zip has, swapped for its copy
+#   everything else in the zip      copied over (the bundled themes, the empty
+#                                   game folders); nothing of the card's is
+#                                   removed
+#
+# so .userdata, .umrk, games, saves, BIOS files, themes and paks from
+# elsewhere stay as they are, but for one file: .umrk/BOARD/release.json, the
+# release identity the launcher, Pak Rat and content paks read, written as
+# stock's installer writes it.
+#
+# Safe against a power cut at any point: the zip unpacks into
+# .system/leaf/install/tree on the card, beside the installed Leaf, which
+# keeps working; only once all of it is there and on the card (sync) does
+# .system/leaf/install/complete mark it ready. Then each part is swapped by
+# two renames (the old one to NAME.leaf-old, the new one into place), the
+# leftovers go, the zip is deleted, and the install folder last. At the next
+# run, an install folder without `complete` is removed (the zip is still
+# there and installs again), and one with it is finished from where it
+# stopped. A folder that has gone missing between the two renames comes back
+# from either side.
+#
+# The zip:
+#   installed        deleted, with the ._ file macOS leaves beside it. A zip
+#                    of the build already installed (a copy, or one left by a
+#                    cut before its delete) is deleted too.
+#   older            left as it is, and said in xylem.log (once a boot)
+#   damaged          (unzip fails: a CRC error, cut short), or not Leaf for
+#                    this board: renamed to NAME.zip.failed, so it isn't
+#                    tried again; the Leaf installed, if any, stays
+#   no room          left as it is and not tried again until the next boot:
+#                    the screen says how much room it needs
+#   being copied     (its size changes within a second) skipped this time
+#
+# While it runs the screen says so (xylem-screen), with a bar; a failure stays
+# on the screen for 10 s. Each install goes to the kernel log ("leaf-install:")
+# and to xylem.log at the card's root, for someone without SSH.
+#
+# LEAF_CARD, LEAF_PLATFORM, LEAF_NOTICE (the screen's command; empty for
+# none), LEAF_HOLD (how long a failure stays on the screen), LEAF_POLL_US
+# (how often the bar moves) and LEAF_CUT (a point at which to die, as a power
+# cut would: scripts/test-leaf-install.sh) are for tests; /run/xylem/leaf
+# holds this boot's state.
+
+CARD=${LEAF_CARD:-/mnt/sdcard}
+PLATFORM=${LEAF_PLATFORM:-}
+if [ -z "$PLATFORM" ]; then
+	PLATFORM=mlp1
+	[ -f /etc/xylem/board ] && . /etc/xylem/board && PLATFORM=${XYLEM_BOARD:-mlp1}
+fi
+NOTICE=${LEAF_NOTICE-xylem-screen}
+RUN=${LEAF_RUN:-/run/xylem/leaf}
+LEAF=$CARD/.system/leaf
+ACTIVE=$LEAF/platforms/$PLATFORM
+RELEASE=.system/leaf/platforms/$PLATFORM/launcher/xylem-release
+INSTALL=$LEAF/install
+TREE=$INSTALL/tree
+CLUSTER=32768
+HOLD=${LEAF_HOLD:-10}
+POLL_US=${LEAF_POLL_US:-500000}
+
+# A test's power cut
+power_cut() { [ "${LEAF_CUT:-}" != "$1" ] || kill -9 $$; }
+
+log() {
+	echo "leaf-install: $*" > /dev/kmsg 2> /dev/null || echo "leaf-install: $*" >&2
+}
+
+# For someone without SSH: one entry in the card's xylem.log
+card_log() {
+	{
+		echo "== $(date '+%Y-%m-%d %H:%M:%S'), boot $(cut -c1-8 /proc/sys/kernel/random/boot_id 2> /dev/null)"
+		echo "$*"
+	} >> "$CARD/xylem.log" 2> /dev/null
+}
+
+# The screen (xylem-screen), at once: xylem-screen ends xylem-splash's
+# background half, which redraws its whole frame for up to 15 s (all 15 on a
+# release card). Waiting it out put the screen up 15 s into the boot.
+notice() {
+	[ -n "$NOTICE" ] || return 0
+	$NOTICE "$@" > /dev/null 2>&1
+}
+
+# A zip gone, with the ._ file macOS writes beside it on exFAT
+remove_zip() { rm -f "$CARD/$1" "$CARD/._$1"; }
+
+# KEY=value from a release file's text on stdin
+field() { sed -n "s/^$1=\\([A-Za-z0-9._+-]*\\)\$/\\1/p" | head -n 1; }
+
+# Byte size without stat (BusyBox on xylem doesn't enable CONFIG_STAT)
+size_of() {
+	[ -f "$1" ] && ls -dnL "$1" 2> /dev/null |
+		awk 'NR == 1 && $5 ~ /^[0-9]+$/ { print $5; found = 1 } END { if (!found) print -1 }' ||
+		echo -1
+}
+
+# ── Finishing or undoing an install a cut stopped ───────────────────────────
+
+# DEST from NEW, keeping DEST.leaf-old until the end: resumes where a cut
+# stopped (DEST missing, NEW there: the second rename is still to do)
+swap() {
+	new=$1 dest=$2
+	[ -d "$new" ] || return 0
+	mkdir -p "${dest%/*}"
+	if [ -e "$dest" ]; then
+		rm -rf "$dest.leaf-old"
+		mv "$dest" "$dest.leaf-old" || return 1
+		power_cut "old:${dest##*/}"
+	fi
+	mv "$new" "$dest" || return 1
+	power_cut "new:${dest##*/}"
+}
+
+# Leaf's release identity, where the launcher, Pak Rat and content paks read
+# it (Jawaka's jw_installed_release_read), in the form stock's installer and
+# update runner write it; release_id is the version, as stock's dev zips
+release_json() {
+	rel=$ACTIVE/launcher/xylem-release
+	version=$(field version 2> /dev/null < "$rel")
+	[ -n "$version" ] || return 0
+	state=$CARD/.umrk/$PLATFORM
+	mkdir -p "$state" || return 1
+	printf '{\n  "schema": 1,\n  "product": "leaf",\n  "platform": "%s",\n  "version": "%s",\n  "release_id": "%s",\n  "installed_at": "%s",\n  "source": "leaf-install"\n}\n' \
+		"$PLATFORM" "$version" "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$state/release.json.tmp" &&
+		mv -f "$state/release.json.tmp" "$state/release.json"
+}
+
+commit() {
+	swap "$TREE/.system/leaf/platforms/$PLATFORM" "$ACTIVE" || return 1
+	for p in "$TREE/Apps/$PLATFORM/"*.pak; do
+		[ -d "$p" ] || continue
+		mkdir -p "$CARD/Apps/$PLATFORM"
+		swap "$p" "$CARD/Apps/$PLATFORM/${p##*/}" || return 1
+	done
+	# The rest is copied over: the bundled themes and the empty folders
+	cp -R "$TREE/." "$CARD/" || return 1
+	release_json || return 1
+	sync
+	power_cut copied
+	rm -rf "$ACTIVE.leaf-old" "$CARD/Apps/$PLATFORM/"*.pak.leaf-old
+	zip=$(cat "$INSTALL/zip" 2> /dev/null)
+	[ -z "$zip" ] || remove_zip "$zip"
+	power_cut zip-deleted
+	# The mark first: a cut while the rest goes leaves an unmarked folder,
+	# which the next run removes
+	rm -f "$INSTALL/complete"
+	sync
+	rm -rf "$INSTALL"
+	sync
+}
+
+recover() {
+	if [ -d "$INSTALL" ]; then
+		if [ -f "$INSTALL/complete" ]; then
+			log "finishing the install a cut stopped ($(cat "$INSTALL/zip" 2> /dev/null))"
+			card_log "Finishing the Leaf install that was cut short"
+			commit || { log "couldn't finish it"; return 1; }
+		else
+			log "removing an unpack a cut stopped"
+			rm -rf "$INSTALL"
+			sync
+		fi
+	fi
+	# A folder gone between its two renames, from no install folder (not
+	# expected: the install folder goes last)
+	if [ ! -d "$ACTIVE" ] && [ -d "$ACTIVE.leaf-old" ]; then
+		mv "$ACTIVE.leaf-old" "$ACTIVE"
+	fi
+	for p in "$CARD/Apps/$PLATFORM/"*.pak.leaf-old; do
+		[ -d "$p" ] || continue
+		if [ -e "${p%.leaf-old}" ]; then
+			rm -rf "$p"
+		else
+			mv "$p" "${p%.leaf-old}"
+		fi
+	done
+	return 0
+}
+
+# ── Choosing a zip ──────────────────────────────────────────────────────────
+
+# This boot's own list of zips not to try again (by name and size)
+skipped() { grep -qxF "$1 $(size_of "$CARD/$1")" "$RUN/install-skip" 2> /dev/null; }
+skip() { mkdir -p "$RUN" && echo "$1 $(size_of "$CARD/$1")" >> "$RUN/install-skip"; }
+
+# A zip that can't be Leaf for this board: kept, renamed so it isn't tried
+# again, and said on the screen
+refuse() {
+	name=$1 title=$2 why=$3
+	mv -f "$CARD/$name" "$CARD/$name.failed" 2> /dev/null || skip "$name"
+	rm -f "$CARD/._$name"
+	sync
+	log "$name: $why; renamed to $name.failed"
+	card_log "$name wasn't installed: $why. It's renamed to $name.failed."
+	notice "$title" "$name: $why." "" "It's renamed to $name.failed. Copy the zip to the LEAF drive again."
+	: > "$RUN/install-said"
+	sleep "$HOLD"
+}
+
+installed_build() {
+	b=$(field build 2> /dev/null < "$ACTIVE/launcher/xylem-release")
+	case $b in ""|*[!0-9]*) b=0 ;; esac
+	echo "$b"
+}
+
+# The zips at the card's root, newest last: "BUILD NAME" lines
+candidates() {
+	for z in "$CARD/"[Ll]eaf*-xylem-"$PLATFORM"*.zip; do
+		[ -f "$z" ] || continue
+		name=${z##*/}
+		# Said already this boot: still on the screen
+		if skipped "$name"; then
+			: > "$RUN/install-said"
+			continue
+		fi
+		s1=$(size_of "$z")
+		sleep 1
+		if [ "$(size_of "$z")" != "$s1" ]; then
+			log "$name is still being copied"
+			continue
+		fi
+		rel=$(unzip -p "$z" "$RELEASE" 2> /dev/null)
+		build=$(echo "$rel" | field build)
+		zplatform=$(echo "$rel" | field platform)
+		case $build in *[!0-9]*) build= ;; esac
+		if [ -z "$build" ] || [ "$zplatform" != "$PLATFORM" ]; then
+			other=$(unzip -l "$z" 2> /dev/null | sed -n 's#.*\.system/leaf/platforms/\([a-z0-9]*\)/launcher/xylem-release$#\1#p' | head -n 1)
+			if [ -n "$other" ] && [ "$other" != "$PLATFORM" ]; then
+				refuse "$name" "This Leaf zip is for another device" "it's Leaf for $other"
+			else
+				refuse "$name" "This zip isn't Leaf for this device" "it has no Leaf for $PLATFORM, or it's damaged"
+			fi
+			continue
+		fi
+		echo "$build $name"
+	done | sort -n
+}
+
+# ── Installing ──────────────────────────────────────────────────────────────
+
+# The bar until unzip's status is in $1: how much of the unpacked tree ($2
+# KiB, clusters counted) is on the card, every POLL_US. Not from unzip's own
+# lines: piped, it writes them in 4 KiB blocks.
+progress() {
+	last=-1
+	while [ ! -s "$1" ]; do
+		usleep "$POLL_US"
+		have_k=$(du -sk "$TREE" 2> /dev/null | cut -f1)
+		p=$(( ${have_k:-0} * 100 / $2 ))
+		[ "$p" -le 99 ] || p=99
+		if [ "$p" -ge $((last + 2)) ]; then
+			notice -p "$p" -f "$label" "Installing Leaf..." "This takes a minute or two. Leave the device on."
+			last=$p
+		fi
+	done
+}
+
+install() {
+	build=$1 name=$2
+	zip=$CARD/$name
+	rel=$(unzip -p "$zip" "$RELEASE" 2> /dev/null)
+	version=$(echo "$rel" | field version)
+	label="Leaf ${version:-$build}"
+	mkdir -p "$RUN"
+	list=$RUN/install-list
+
+	# Room for the unpacked tree beside the installed one: every file takes
+	# whole clusters
+	unzip -l "$zip" > "$list" 2> /dev/null
+	total=$(tail -n 1 "$list" | awk '{ print $1 }')
+	entries=$(tail -n 1 "$list" | awk '{ print $2 }')
+	need=$(( (${total:-0} + ${entries:-0} * CLUSTER) / 1024 + 16384 ))
+	free=$(df -Pk "$CARD" | awk 'NR == 2 { print $4 }')
+	if [ "${free:-0}" -lt "$need" ]; then
+		more=$(( (need - free) / 1024 + 1 ))
+		skip "$name"
+		log "$name: needs $((need / 1024)) MiB free, the card has $((free / 1024)) MiB"
+		card_log "$name wasn't installed: the LEAF drive needs ${more} MB more free space. Free it up, then restart."
+		notice "Not enough space for Leaf" "$label needs ${more} MB more free space on the LEAF drive." "" "Free it up, then restart."
+		sleep "$HOLD"
+		return 2
+	fi
+
+	log "installing $name ($label, build $build, $entries entries, $((total / 1048576)) MiB)"
+	notice -p 0 -f "$label" "Installing Leaf..." "This takes a minute or two. Leave the device on."
+	t0=$(cut -d. -f1 /proc/uptime)
+	rm -rf "$INSTALL"
+	mkdir -p "$TREE" && echo "$name" > "$INSTALL/zip" || return 3
+	errors=$RUN/install-errors
+	rc=$RUN/install-rc
+	rm -f "$rc"
+	{ unzip -o -q "$zip" -d "$TREE" > "$errors" 2>&1; echo $? > "$rc"; } &
+	# What the tree takes once there: half a cluster a file on average
+	progress "$rc" $(( (${total:-0} + ${entries:-0} * CLUSTER / 2) / 1024 + 1 ))
+	wait
+	status=$(cat "$rc")
+	if [ "$status" != 0 ] || [ ! -f "$TREE/$RELEASE" ] ||
+		[ ! -f "$TREE/.system/leaf/platforms/$PLATFORM/launcher/leaf-xylem-session" ] ||
+		[ "$(field build < "$TREE/$RELEASE")" != "$build" ]; then
+		why=$(head -n 1 "$errors")
+		rm -rf "$INSTALL"
+		sync
+		case $why in
+		*"No space"*|*"write error"*|*"short write"*)
+			skip "$name"
+			log "$name: couldn't unpack ($why)"
+			card_log "$name wasn't installed: the card couldn't take it ($why)."
+			notice "Leaf wasn't installed" "$name couldn't be unpacked: $why." "" "Free up space on the LEAF drive, then restart."
+			sleep "$HOLD"
+			;;
+		*)
+			refuse "$name" "This Leaf zip is damaged" "it couldn't be unpacked${why:+ ($why)}"
+			;;
+		esac
+		return 2
+	fi
+	power_cut unpacked
+	sync
+	: > "$INSTALL/complete"
+	sync
+	power_cut complete
+	notice -p 100 -f "$label" "Installing Leaf..." "This takes a minute or two. Leave the device on."
+	commit || { log "couldn't swap in $name; the next start tries again"; return 3; }
+	log "installed $label from $name in $(( $(cut -d. -f1 /proc/uptime) - t0 )) s"
+	card_log "Installed $label from $name; the zip is deleted."
+	return 0
+}
+
+main() {
+	mountpoint -q "$CARD" 2> /dev/null || [ -n "${LEAF_CARD:-}" ] || return 3
+	mkdir -p "$RUN"
+	recover || return 3
+	[ "${1:-}" != recover ] || return 0
+	have=$(installed_build)
+	rm -f "$RUN/install-said"
+	list=$(candidates)
+	if [ -z "$list" ]; then
+		[ -e "$RUN/install-said" ] && return 2
+		return 1
+	fi
+	newest=$(echo "$list" | tail -n 1)
+	rc=1
+	if [ "${newest%% *}" -gt "$have" ]; then
+		install "${newest%% *}" "${newest#* }"
+		rc=$?
+		[ "$rc" = 0 ] || return "$rc"
+		have=$(installed_build)
+	fi
+	# The rest: copies of what's installed go, older ones stay
+	echo "$list" | while read -r build name; do
+		[ -f "$CARD/$name" ] || continue
+		if [ "$build" = "$have" ]; then
+			log "$name is installed already; deleting it"
+			remove_zip "$name"
+		elif ! skipped "$name"; then
+			log "$name is older than the Leaf installed; left as it is"
+			card_log "$name is older than the Leaf installed, so it wasn't installed."
+			skip "$name"
+		fi
+	done
+	sync
+	return "$rc"
+}
+
+# One at a time, and /etc/init.d/leaf stop waits on this
+mkdir -p "$RUN"
+exec 9> "$RUN/install.lock"
+flock -n 9 || exit 3
+main "$@"

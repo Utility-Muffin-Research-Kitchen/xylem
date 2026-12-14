@@ -1,0 +1,1064 @@
+#!/bin/sh
+# Leaf's SD card reboot repair runner on xylem. Ported from stock's
+# device/umrk-storage-repair (Helaas's), which Jawaka's stock backend runs;
+# Jawaka's xylem backend runs this one, with the same arguments, and reads
+# the same state files. What differs on xylem:
+#
+# - State on the boot card's ext4 data partition, /data/leaf/storage-repair,
+#   a filesystem of its own that stays writable whatever the games partition
+#   does. No rootfs hold flag: the root is read-only, and without /data the
+#   card holding it is the problem.
+# - No udev, so no /dev/disk/by-uuid: a card's UUID is read from its volume's
+#   boot sector, spelt as Jawaka spells it (internal/storage/boot_sector.h):
+#   exFAT's VolumeSerialNumber, FAT's volume ID, as XXXX-XXXX.
+# - exFAT as well as FAT: fsck.exfat (exfatprogs) for xylem's own games
+#   partition, fsck.fat for a card a computer formatted, when the image has
+#   it.
+# - It never mounts a card. /etc/init.d/S56storagerepair runs "boot" before
+#   /etc/init.d/storage mounts the games partition and the second card, and
+#   storage asks "gate-udev" whether to mount each read-only. A hold that
+#   stays keeps the card read-only.
+# - A plain lock directory in /run instead of usbmount's lockfile; the RK817's
+#   charger and battery as the power supplies.
+#
+# State lives on internal storage under $STATE_DIR, never on a card:
+#
+#   request                 the one pending request (strict key=value)
+#   holds/<UUID>            a card that must not be written (state=pending|failed)
+#   results/<id>.summary    key=value result read by Jawaka
+#   results/<id>.json       full result for people and ADB
+#   results/<id>.log        repair and verification output
+#   last-result             request id of the newest result
+#   acks/<id>               written by Jawaka once the result was shown
+#
+# Nothing in a state file is ever sourced or executed. A card is identified by
+# its filesystem UUID, re-probed at every step; mount paths swap between boots.
+#
+# Subcommands:
+#   request --uuid U --source S --fs-type exfat|vfat --device /dev/X --mode repair|check [--allow-battery] [--trigger T]
+#                   (--trigger: why the OS asked itself, e.g. unmountable, as
+#                   storage does for a held games partition that won't mount)
+#   boot            run a pending request (from /etc/init.d/storage, before
+#                   the games partition mounts)
+#   pending         exit 0 when a request is waiting
+#   has-failed-hold exit 0 when an inserted card is still held after boot, or
+#                   holds exist but internal storage can't be used
+#   gate-udev UUID  print "hold" when that card must not be mounted writable
+#   uuid DEVICE     print the device's volume UUID and filesystem, as above
+#   status          print state for diagnostics
+#   uninstall-cleanup  remove requests and holds (ends the protection)
+
+set -u
+
+STATE_DIR="${UMRK_STORAGE_REPAIR_DIR:-/data/leaf/storage-repair}"
+INTERNAL_MOUNT="${UMRK_STORAGE_INTERNAL_MOUNT:-/data}"
+# Empty: none on xylem (above)
+HOLD_FLAG="${UMRK_STORAGE_HOLD_FLAG:-}"
+FSCK_FAT="${UMRK_FSCK_FAT:-/usr/sbin/fsck.fat}"
+FSCK_EXFAT="${UMRK_FSCK_EXFAT:-/usr/sbin/fsck.exfat}"
+DEV_DIR="${UMRK_DEV_DIR:-/dev}"
+SYS_CLASS_BLOCK="${UMRK_SYS_CLASS_BLOCK:-/sys/class/block}"
+PROC_MOUNTS="${UMRK_PROC_MOUNTS:-/proc/mounts}"
+POWER_SUPPLY_DIR="${UMRK_POWER_SUPPLY_DIR:-/sys/class/power_supply}"
+LOCK_DIR="${UMRK_STORAGE_LOCK_DIR:-/run/leaf-storage-repair.lock}"
+MOUNT_POINTS="${UMRK_STORAGE_MOUNT_POINTS:-/mnt/sdcard /roms}"
+REPAIR_DEADLINE_S="${UMRK_STORAGE_REPAIR_DEADLINE_S:-600}"
+CHECK_DEADLINE_S="${UMRK_STORAGE_CHECK_DEADLINE_S:-120}"
+# /run is tmpfs: one automatic check per UUID per kernel boot, not per session.
+CHECKED_DIR="${UMRK_STORAGE_CHECKED_DIR:-/run/leaf-storage-checked}"
+RESULT_ORIGIN=user-request
+# Why a hold existed, carried into its automatic check (e.g. paused-shutdown).
+RESULT_TRIGGER=
+KILL_GRACE_S="${UMRK_STORAGE_REPAIR_KILL_GRACE_S:-10}"
+MIN_FREE_KB="${UMRK_STORAGE_MIN_FREE_KB:-16384}"
+LOG_KEEP_BYTES="${UMRK_STORAGE_LOG_KEEP_BYTES:-8388608}"
+MAX_REPORTED_CHANGES=200
+
+REQUEST="$STATE_DIR/request"
+HOLDS_DIR="$STATE_DIR/holds"
+RESULTS_DIR="$STATE_DIR/results"
+ACKS_DIR="$STATE_DIR/acks"
+
+say() {
+    printf 'leaf-storage-repair: %s\n' "$*"
+    # And the kernel log, for pstore and the boot report
+    printf 'leaf-storage-repair: %s\n' "$*" > /dev/kmsg 2>/dev/null || true
+}
+
+die() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+# ── Strict state files ────────────────────────────────────────────────────
+
+value_is_safe() {
+    case "$1" in
+        ''|*[!A-Za-z0-9._:/-]*) return 1 ;;
+    esac
+    return 0
+}
+
+uuid_is_valid() {
+    case "$1" in
+        ''|*[!A-Za-z0-9-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 63 ]
+}
+
+trigger_is_valid() {
+    case "$1" in
+        ''|*[!a-z-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 31 ]
+}
+
+id_is_valid() {
+    case "$1" in
+        ''|*[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 63 ]
+}
+
+# kv_get FILE KEY -> prints the value when present and safe
+kv_get() {
+    [ -f "$1" ] || return 1
+    value="$(awk -v key="$2" 'index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }' "$1" 2>/dev/null)"
+    value_is_safe "$value" || return 1
+    printf '%s\n' "$value"
+}
+
+sync_path() {
+    sync "$1" 2>/dev/null
+}
+
+# atomic_write DEST <<content : temp in the same directory, sync, rename, sync dir
+atomic_write() {
+    dest="$1"
+    dir="${dest%/*}"
+    tmp="$dest.tmp.$$"
+    mkdir -p "$dir" 2>/dev/null || return 1
+    cat >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    sync_path "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$dest" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    sync_path "$dir"
+}
+
+atomic_remove() {
+    dir="${1%/*}"
+    rm -f "$1" 2>/dev/null || return 1
+    sync_path "$dir"
+}
+
+internal_storage_ready() {
+    awk -v mp="$INTERNAL_MOUNT" '$2 == mp { found = 1 } END { exit found ? 0 : 1 }' "$PROC_MOUNTS" 2>/dev/null || return 1
+    mkdir -p "$STATE_DIR" "$HOLDS_DIR" "$RESULTS_DIR" "$ACKS_DIR" 2>/dev/null || return 1
+    probe="$STATE_DIR/.write-probe.$$"
+    # Subshell: a failed redirection on ":" exits a POSIX shell outright.
+    ( : >"$probe" ) 2>/dev/null || return 1
+    rm -f "$probe"
+    free_kb="$(df -k "$STATE_DIR" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+    case "$free_kb" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$free_kb" -ge "$MIN_FREE_KB" ]
+}
+
+set_hold() {
+    uuid="$1"
+    state="$2"
+    request_id="$3"
+    atomic_write "$HOLDS_DIR/$uuid" <<EOF
+state=$state
+request_id=$request_id
+EOF
+}
+
+# A rootfs flag records that some card is held, so a boot where internal
+# storage is missing still keeps every card away from an unchecked mount.
+hold_flag_set() {
+    [ -n "$HOLD_FLAG" ] || return 0
+    [ -e "$HOLD_FLAG" ] && return 0
+    mount -o remount,rw / 2>/dev/null || mount -o remount,rw /dev/root / 2>/dev/null || true
+    ( : >"$HOLD_FLAG" ) 2>/dev/null || return 1
+    sync_path "${HOLD_FLAG%/*}"
+}
+
+hold_flag_refresh() {
+    [ -n "$HOLD_FLAG" ] || return 0
+    if [ -f "$REQUEST" ] || [ -n "$(ls "$HOLDS_DIR" 2>/dev/null)" ]; then
+        return 0
+    fi
+    [ -e "$HOLD_FLAG" ] || return 0
+    mount -o remount,rw / 2>/dev/null || mount -o remount,rw /dev/root / 2>/dev/null || true
+    rm -f "$HOLD_FLAG" 2>/dev/null && sync_path "${HOLD_FLAG%/*}"
+}
+
+# ── Devices ───────────────────────────────────────────────────────────────
+
+# The volume's UUID and filesystem from its boot sector, as Jawaka reads them
+# (internal/storage/boot_sector.h): exFAT's VolumeSerialNumber at byte 100;
+# FAT's volume ID at 67 (FAT32) or 39 (FAT12/16), after its 0x29 or 0x28
+# signature. Prints "XXXX-XXXX exfat" or "XXXX-XXXX vfat"; fails for anything
+# else. awk's array b holds the sector's bytes from 0.
+volume_id() {
+    dd if="$1" bs=512 count=1 2>/dev/null | od -v -An -tu1 | awk '
+    { for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
+    END {
+        if (n != 512 || b[510] != 85 || b[511] != 170) exit 1
+        if (b[3] == 69 && b[4] == 88 && b[5] == 70 && b[6] == 65 && b[7] == 84 &&
+            b[8] == 32 && b[9] == 32 && b[10] == 32) {
+            for (i = 11; i < 64; i++) if (b[i] != 0) exit 1
+            o = 100; fs = "exfat"
+        } else {
+            bps = b[11] + 256 * b[12]; spc = b[13]; res = b[14] + 256 * b[15]
+            if (bps != 512 && bps != 1024 && bps != 2048 && bps != 4096) exit 1
+            if (spc == 0) exit 1
+            for (x = spc; x % 2 == 0; x /= 2) ;
+            if (x != 1 || res == 0 || b[16] == 0) exit 1
+            o = (b[17] == 0 && b[18] == 0 && b[22] == 0 && b[23] == 0) ? 67 : 39
+            if (b[o - 1] != 41 && b[o - 1] != 40) exit 1
+            fs = "vfat"
+        }
+        printf "%02X%02X-%02X%02X %s\n", b[o + 3], b[o + 2], b[o + 1], b[o], fs
+    }'
+}
+
+# Print the device node for UUID. Fails unless exactly one external SD device
+# carries it, read from the boot sectors (no by-uuid links on xylem). The
+# eMMC (mmcblk0*) is never a candidate. Read anew each time, so a card swapped
+# in its place is never taken for it.
+resolve_uuid() {
+    uuid="$1"
+    matches=0
+    found=""
+    for entry in "$SYS_CLASS_BLOCK"/mmcblk*; do
+        name="${entry##*/}"
+        case "$name" in
+            mmcblk0|mmcblk0p*) continue ;;
+            mmcblk[1-9]|mmcblk[1-9]p[0-9]*) ;;
+            *) continue ;;
+        esac
+        disk="${name%%p*}"
+        [ "$(cat "$SYS_CLASS_BLOCK/$disk/device/type" 2>/dev/null)" = "SD" ] || continue
+        id="$(volume_id "$DEV_DIR/$name")" || continue
+        [ "${id%% *}" = "$uuid" ] || continue
+        matches=$((matches + 1))
+        found="$DEV_DIR/$name"
+    done
+    if [ "$matches" -gt 1 ]; then
+        echo ambiguous
+        return 1
+    fi
+    if [ "$matches" -eq 0 ] || [ -z "$found" ]; then
+        echo not-found
+        return 1
+    fi
+    echo "$found"
+}
+
+device_fs_type() {
+    id="$(volume_id "$1")" || return 1
+    echo "${id#* }"
+}
+
+# The checker for a filesystem type, or nothing
+fsck_tool() {
+    case "$1" in
+        exfat) echo "$FSCK_EXFAT" ;;
+        vfat|msdos) echo "$FSCK_FAT" ;;
+    esac
+}
+
+device_label() {
+    [ -n "$1" ] && command -v blkid >/dev/null 2>&1 || return 0
+    blkid "$1" 2>/dev/null | sed -n 's/.*[[:space:]]LABEL="\([^"]*\)".*/\1/p' | head -n 1
+}
+
+block_write_protected() {
+    name="${1##*/}"
+    [ "$(cat "$SYS_CLASS_BLOCK/$name/ro" 2>/dev/null)" = "1" ]
+}
+
+device_mount_points() {
+    awk -v dev="$1" '$1 == dev { print $2 }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+device_mounted() {
+    [ -n "$(device_mount_points "$1")" ]
+}
+
+device_mounted_rw() {
+    awk -v dev="$1" '$1 == dev { split($4, o, ","); if (o[1] == "rw") found = 1 } END { exit found ? 0 : 1 }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+# External power: any supply but the battery online (the RK817's charger)
+external_power_online() {
+    for supply in "$POWER_SUPPLY_DIR"/*; do
+        [ "$(cat "$supply/type" 2>/dev/null)" = Battery ] && continue
+        [ "$(cat "$supply/online" 2>/dev/null)" = 1 ] && return 0
+    done
+    return 1
+}
+
+repair_power_ok() {
+    external_power_online && return 0
+    [ "$1" = 1 ] || return 1
+    capacity=""
+    for supply in "$POWER_SUPPLY_DIR"/*; do
+        [ "$(cat "$supply/type" 2>/dev/null)" = Battery ] || continue
+        capacity="$(cat "$supply/capacity" 2>/dev/null)"
+        break
+    done
+    case "$capacity" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$capacity" -ge 30 ] && [ "$capacity" -le 100 ]
+}
+
+# ── Requests ──────────────────────────────────────────────────────────────
+
+new_request_id() {
+    stamp="$(date '+%Y%m%d%H%M%S' 2>/dev/null || echo 0)"
+    rand="$( { tr -dc 'a-f0-9' </proc/sys/kernel/random/uuid; } 2>/dev/null | cut -c1-8)"
+    [ -n "$rand" ] || rand="$$"
+    candidate="r$stamp-$rand"
+    sequence=0
+    while [ -e "$RESULTS_DIR/$candidate.summary" ] || [ -e "$RESULTS_DIR/$candidate.log" ]; do
+        sequence=$((sequence + 1))
+        candidate="r$stamp-$rand-$sequence"
+    done
+    echo "$candidate"
+}
+
+cmd_request() (
+    lock_acquire || die "busy"
+    trap 'lock_release' EXIT
+    trap 'exit 1' HUP INT TERM
+    uuid=""
+    source=""
+    fs_type=""
+    device=""
+    mode="repair"
+    allow_battery=0
+    trigger=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --uuid) uuid="${2:-}"; shift 2 ;;
+            --source) source="${2:-}"; shift 2 ;;
+            --fs-type) fs_type="${2:-}"; shift 2 ;;
+            --device) device="${2:-}"; shift 2 ;;
+            --mode) mode="${2:-}"; shift 2 ;;
+            --allow-battery) allow_battery=1; shift ;;
+            --trigger) trigger="${2:-}"; shift 2 ;;
+            *) die "invalid argument" ;;
+        esac
+    done
+    uuid_is_valid "$uuid" || die "unknown-identity"
+    case "$source" in launcher_sd|secondary_sd) ;; *) die "invalid source" ;; esac
+    case "$mode" in repair|check) ;; *) die "invalid mode" ;; esac
+    [ "$mode" = repair ] || [ "$allow_battery" = 0 ] || die "invalid argument"
+    [ -z "$trigger" ] || trigger_is_valid "$trigger" || die "invalid argument"
+    case "$fs_type" in vfat|msdos|exfat) ;; *) die "unsupported-filesystem" ;; esac
+    value_is_safe "$device" || die "not-found"
+    [ -x "$(fsck_tool "$fs_type")" ] || die "tool-missing"
+    internal_storage_ready || die "internal-storage-unavailable"
+    [ -f "$REQUEST" ] && die "busy"
+    [ "$mode" != repair ] || repair_power_ok "$allow_battery" || die "power-required"
+
+    resolved="$(resolve_uuid "$uuid")" || die "$resolved"
+    [ "${resolved##*/}" = "${device##*/}" ] || die "not-found"
+    block_write_protected "$resolved" && die "write-protected"
+
+    request_id="$(new_request_id)"
+    hold_flag_set || die "internal-storage-unavailable"
+    # Keep an existing hold intact if publishing the new request fails.
+    if [ ! -f "$HOLDS_DIR/$uuid" ]; then
+        set_hold "$uuid" pending "$request_id" || die "internal-storage-unavailable"
+    fi
+    if ! atomic_write "$REQUEST" <<EOF
+request_id=$request_id
+uuid=$uuid
+source=$source
+fs_type=$fs_type
+device=$resolved
+mode=$mode
+allow_battery=$allow_battery
+trigger=$trigger
+attempts=0
+EOF
+    then
+        # A failed publication must never release an older protection.
+        die "internal-storage-unavailable"
+    fi
+    echo "$request_id"
+)
+
+# ── Results ───────────────────────────────────────────────────────────────
+
+json_escape() {
+    printf '%s' "$1" | awk 'BEGIN { ORS = "" } {
+        gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t");
+        gsub(/[\001-\037]/, "?");
+        if (NR > 1) print "\\n";
+        print
+    }'
+}
+
+# Parse applied changes from the repair pass only. The verification pass of a
+# check-only run prints "Truncating" and "Renamed" too without writing; those
+# must never be reported as applied. Paths are the unindented line that starts
+# each diagnostic block (dosfstools 4.2 indents the detail by one or two
+# spaces). Emits "kind<US>new_size<US>path" lines, US being the 0x1f unit
+# separator: a tab would collapse empty fields when read back. Best effort:
+# anything not understood stays only in the log.
+parse_reported_changes() {
+    LC_ALL=C awk -v max="$MAX_REPORTED_CHANGES" '
+        function emit(kind, size, path, extra) {
+            if (count < max) {
+                printf "%s\037%s\037%s\037%s\n", kind, size, path, extra
+                count++
+            }
+        }
+        # One diagnostic block per path; a later truncation of the same file
+        # supersedes the "Assuming EOF" shortening that dosfstools prints first.
+        function flush() {
+            if (block_path == "") return
+            if (block_kind != "") emit(block_kind, block_size, block_path, "")
+            block_path = ""; block_kind = ""; block_size = ""
+        }
+        /Cannot initialize conversion|Using internal CP850/ { next }
+        /^\// {
+            if ($0 != block_path) flush()
+            block_path = $0; next
+        }
+        /^Reclaimed [0-9]+ unused clusters? .* in [0-9]+ chains?/ {
+            flush()
+            chains = $0; sub(/.* in /, "", chains); sub(/ chain.*/, "", chains)
+            for (i = 0; i < chains + 0; i++) emit("salvaged", "", "/FSCK" sprintf("%04d", i) ".REC", "")
+            next
+        }
+        /^[^ ]/ { flush(); next }
+        /^ +/ {
+            if (block_path == "") next
+            if ($0 ~ /Truncating file to [0-9]+ bytes/) {
+                size = $0; sub(/.*Truncating file to /, "", size); sub(/ bytes.*/, "", size)
+                block_kind = (size == "0") ? "truncated" : "shortened"; block_size = size
+            } else if ($0 ~ /Contains a free cluster|Assuming EOF/) {
+                if (block_kind == "") block_kind = "shortened"
+            } else if ($0 ~ /Renamed to /) {
+                to = $0; sub(/.*Renamed to /, "", to)
+                emit("renamed", "", block_path, to)
+            } else if ($0 ~ /[Dd]eleting|[Dd]ropping|[Rr]emoving/) {
+                block_kind = "deleted"; block_size = ""
+            }
+        }
+        END { flush() }
+    ' "$1" 2>/dev/null
+}
+
+prune_old_logs() {
+    active="$1"
+    total=0
+    # Newest first; keep the active attempt no matter what.
+    for log in $(ls -t "$RESULTS_DIR"/*.log 2>/dev/null); do
+        size="$(wc -c <"$log" 2>/dev/null | tr -d ' ')"
+        case "$size" in ''|*[!0-9]*) size=0 ;; esac
+        total=$((total + size))
+        case "$log" in "$RESULTS_DIR/$active".*) continue ;; esac
+        if [ "$total" -gt "$LOG_KEEP_BYTES" ]; then
+            rm -f "$log" 2>/dev/null
+        fi
+    done
+}
+
+# fsck.exfat's repairs that change a file, as parse_reported_changes gives
+# fsck.fat's: "kind<US>size<US>path<US>renamed_to" lines. It asks each one as
+# "ERROR: PATH: what. Truncate|Delete|Rename|Fix (y/N)? y"; Fix mends
+# metadata, the other three a file (exfatprogs' fsck/repair.c). Neither the
+# new size nor a new name is printed.
+parse_exfat_changes() {
+    awk -v us="$(printf '\037')" -v max="$MAX_REPORTED_CHANGES" '
+    /^ERROR: \// {
+        line = substr($0, 8)
+        i = index(line, ": ")
+        if (i == 0) next
+        path = substr(line, 1, i - 1)
+        kind = ""
+        if (line ~ /Truncate \(y\/N\)\? y$/) kind = "truncated"
+        else if (line ~ /Delete \(y\/N\)\? y$/) kind = "deleted"
+        else if (line ~ /Rename \(y\/N\)\? y$/) kind = "renamed"
+        if (kind == "" || n >= max) next
+        n++
+        print kind us us path us
+    }' "$1" 2>/dev/null
+}
+
+# write_result ID UUID LABEL DEVICE FS MODE OUTCOME REPAIR_RC VERIFY_RC MOUNT_STATE CHANGES_COMPLETE CHANGES_FILE
+write_result() {
+    id="$1"; r_uuid="$2"; r_label="$3"; r_device="$4"; r_fs="$5"; r_mode="$6"
+    r_outcome="$7"; r_repair_rc="$8"; r_verify_rc="$9"; shift 9
+    r_mount_state="$1"; r_changes_complete="$2"; r_changes_file="$3"
+    count=0
+    [ -f "$r_changes_file" ] && count="$(wc -l <"$r_changes_file" | tr -d ' ')"
+    value_is_safe "$r_label" || r_label=""
+
+    changes_json=""
+    if [ -f "$r_changes_file" ]; then
+        unit_separator="$(printf '\037')"
+        while IFS="$unit_separator" read -r kind size path renamed_to; do
+            case "$kind" in truncated|shortened|renamed|deleted|salvaged) ;; *) continue ;; esac
+            entry="{\"kind\":\"$kind\",\"path\":\"$(json_escape "$path")\""
+            case "$size" in ''|*[!0-9]*) ;; *) entry="$entry,\"new_size\":$size" ;; esac
+            [ -n "$renamed_to" ] && entry="$entry,\"renamed_to\":\"$(json_escape "$renamed_to")\""
+            entry="$entry}"
+            changes_json="${changes_json:+$changes_json,}$entry"
+        done <"$r_changes_file"
+    fi
+
+    atomic_write "$RESULTS_DIR/$id.json" <<EOF || return 1
+{
+  "request_id": "$id",
+  "uuid": "$r_uuid",
+  "label": "$r_label",
+  "device": "$r_device",
+  "fs_type": "$r_fs",
+  "mode": "$r_mode",
+  "origin": "$RESULT_ORIGIN",
+  "trigger": "$RESULT_TRIGGER",
+  "outcome": "$r_outcome",
+  "repair_exit_code": ${r_repair_rc:-null},
+  "verify_exit_code": ${r_verify_rc:-null},
+  "mount_state": "$r_mount_state",
+  "changes_complete": $r_changes_complete,
+  "reported_changes": [$changes_json],
+  "log": "$RESULTS_DIR/$id.log"
+}
+EOF
+    atomic_write "$RESULTS_DIR/$id.summary" <<EOF || return 1
+request_id=$id
+uuid=$r_uuid
+device=$r_device
+fs_type=$r_fs
+mode=$r_mode
+origin=$RESULT_ORIGIN
+trigger=$RESULT_TRIGGER
+outcome=$r_outcome
+repair_exit_code=${r_repair_rc:-none}
+verify_exit_code=${r_verify_rc:-none}
+mount_state=$r_mount_state
+changes_complete=$r_changes_complete
+reported_changes=$count
+EOF
+    printf '%s\n' "$id" | atomic_write "$STATE_DIR/last-results/$r_uuid" || return 1
+    printf '%s\n' "$id" | atomic_write "$STATE_DIR/last-result"
+}
+
+current_mount_state() {
+    if device_mounted_rw "$1"; then
+        echo read-write
+    elif device_mounted "$1"; then
+        echo read-only
+    else
+        echo unmounted
+    fi
+}
+
+# Keep a held card readable where that is possible, never writable.
+block_device_exists() {
+    [ -b "$1" ] || [ "${UMRK_STORAGE_ASSUME_BLOCK:-0}" = 1 ]
+}
+
+protect_mount() {
+    dev="$1"
+    [ -n "$dev" ] || return 0
+    block_device_exists "$dev" || return 0
+    # Even a read-only mount must not race a surviving checker.
+    fsck_still_running && return 0
+    case "$(device_fs_type "$dev")" in vfat|msdos|exfat) ;; *) return 0 ;; esac
+    # xylem: an unmounted card stays so; storage mounts it read-only while
+    # it is held (gate-udev)
+    device_mounted "$dev" || return 0
+    for mp in $(device_mount_points "$dev"); do
+        device_mounted_rw "$dev" || break
+        mount -o remount,ro "$mp" 2>/dev/null || true
+    done
+    ! device_mounted_rw "$dev"
+}
+
+# finish ID UUID DEVICE FS MODE OUTCOME REPAIR_RC VERIFY_RC CHANGES_COMPLETE CHANGES_FILE HOLD_STATE
+# Result first, then the hold, then the request: a crash in between leaves
+# a hold and a result, never an unprotected card or a lost result.
+finish() {
+    f_id="$1"; f_uuid="$2"; f_dev="$3"; f_fs="$4"; f_mode="$5"; f_outcome="$6"
+    f_repair_rc="$7"; f_verify_rc="$8"; shift 8
+    f_complete="$1"; f_changes="$2"; f_hold="$3"
+    # A swap during fsck must not mount the replacement using the old UUID.
+    [ "$(resolve_uuid "$f_uuid")" = "$f_dev" ] || f_dev=""
+    if [ "$f_hold" != none ]; then
+        protect_mount "$f_dev" || return 1
+    fi
+    f_mount_state="$(current_mount_state "$f_dev")"
+    f_label="$(device_label "$f_dev")"
+    if ! write_result "$f_id" "$f_uuid" "$f_label" "$f_dev" "$f_fs" "$f_mode" "$f_outcome" \
+        "$f_repair_rc" "$f_verify_rc" "$f_mount_state" "$f_complete" "$f_changes"; then
+        say "could not persist result for $f_id; restoring protection"
+        protect_mount "$f_dev"
+        return 1
+    fi
+    if [ "$f_hold" = none ]; then
+        if ! atomic_remove "$HOLDS_DIR/$f_uuid"; then
+            set_hold "$f_uuid" failed "$f_id"
+            protect_mount "$f_dev"
+            return 1
+        fi
+    else
+        set_hold "$f_uuid" "$f_hold" "$f_id" || return 1
+    fi
+    if ! atomic_remove "$REQUEST"; then
+        set_hold "$f_uuid" failed "$f_id"
+        protect_mount "$f_dev"
+        return 1
+    fi
+    prune_old_logs "$f_id"
+    hold_flag_refresh
+    say "request $f_id outcome=$f_outcome mount=$f_mount_state"
+}
+
+# A directory in /run (tmpfs): made atomically, gone with a reboot
+lock_acquire() {
+    tries=0
+    while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+        tries=$((tries + 1))
+        [ "$tries" -le 40 ] || return 1
+        sleep 0.25 2>/dev/null || sleep 1
+    done
+}
+
+lock_release() {
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+}
+
+# run_bounded SECONDS LOG CMD... -> exit status; 124/137 on timeout
+run_bounded() {
+    limit="$1"; out="$2"; shift 2
+    LC_ALL=C timeout -k "$KILL_GRACE_S" "$limit" "$@" >>"$out" 2>&1
+}
+
+fsck_still_running() {
+    pidof "${FSCK_FAT##*/}" >/dev/null 2>&1 || pidof fsck.fat >/dev/null 2>&1 ||
+        pidof "${FSCK_EXFAT##*/}" >/dev/null 2>&1 || pidof fsck.exfat >/dev/null 2>&1
+}
+
+# A subshell keeps per-attempt variables separate from the boot iterator. The
+# boot command holds the usbmount lock through request/result publication and
+# hold removal; explicit request publication uses the same lock.
+run_request() (
+    id="$(kv_get "$REQUEST" request_id)"
+    uuid="$(kv_get "$REQUEST" uuid)"
+    fs_type="$(kv_get "$REQUEST" fs_type)"
+    mode="$(kv_get "$REQUEST" mode)"
+    allow_battery="$(kv_get "$REQUEST" allow_battery)" || allow_battery=0
+    case "$allow_battery" in 0|1) ;; *) allow_battery=0 ;; esac
+    RESULT_ORIGIN="$(kv_get "$REQUEST" origin)"
+    case "$RESULT_ORIGIN" in automatic-check) ;; *) RESULT_ORIGIN=user-request ;; esac
+    RESULT_TRIGGER="$(kv_get "$REQUEST" trigger)" || RESULT_TRIGGER=
+    trigger_is_valid "$RESULT_TRIGGER" || RESULT_TRIGGER=
+    deadline="$REPAIR_DEADLINE_S"
+    if [ "$RESULT_ORIGIN" = automatic-check ]; then
+        deadline="$CHECK_DEADLINE_S"
+        mode=check
+    fi
+    attempts="$(kv_get "$REQUEST" attempts)"
+    if ! id_is_valid "$id" || ! uuid_is_valid "$uuid"; then
+        # Unreadable request: never guess a device. Leave it for diagnostics.
+        say "request is malformed; not running a repair"
+        mv -f "$REQUEST" "$STATE_DIR/request.invalid" 2>/dev/null && sync_path "$STATE_DIR"
+        return 0
+    fi
+    case "$mode" in repair|check) ;; *) mode=invalid ;; esac
+    log="$RESULTS_DIR/$id.log"
+    changes="$RESULTS_DIR/$id.changes"
+    ( : >"$changes" ) 2>/dev/null
+    printf '[%s] request %s uuid=%s mode=%s attempts=%s\n' \
+        "$(date '+%F %T' 2>/dev/null || echo unknown)" "$id" "$uuid" "$mode" "$attempts" >>"$log"
+
+    device="$(resolve_uuid "$uuid")"
+    resolve_rc=$?
+
+    if [ "$attempts" != 0 ]; then
+        # Power was lost or the runner died mid-attempt. Never repeat an
+        # automatic repair; another pass needs a new explicit request.
+        [ "$resolve_rc" -eq 0 ] || device=""
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" interrupted "" "" false "$changes" failed
+        return $?
+    fi
+    if [ "$mode" = invalid ]; then
+        finish "$id" "$uuid" "" "$fs_type" "$mode" failed "" "" false "$changes" failed
+        return $?
+    fi
+    if [ "$resolve_rc" -ne 0 ]; then
+        finish "$id" "$uuid" "" "$fs_type" "$mode" "$device" "" "" false "$changes" failed
+        return $?
+    fi
+    actual_type="$(device_fs_type "$device")"
+    case "$actual_type" in vfat|msdos|exfat) ;; *) actual_type=unsupported ;; esac
+    [ "$fs_type" = msdos ] && [ "$actual_type" = vfat ] && actual_type=msdos
+    if [ "$actual_type" != "$fs_type" ]; then
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" unsupported "" "" false "$changes" failed
+        return $?
+    fi
+    # The checker and its options. Both exit 0 for a clean volume and 1 when
+    # a repair changed it; for the check before a repair (-n) fsck.fat exits
+    # 1 when it found errors, fsck.exfat 4. fsck.fat -a and fsck.exfat -y
+    # repair without asking, as stock's runner always has.
+    FSCK="$(fsck_tool "$fs_type")"
+    if [ "$fs_type" = exfat ]; then
+        PRECHECK_FOUND=4
+        REPAIR_OPTS="-y -v"
+    else
+        PRECHECK_FOUND=1
+        REPAIR_OPTS="-a -v"
+    fi
+    if [ ! -x "$FSCK" ] || block_write_protected "$device"; then
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" unsupported "" "" false "$changes" failed
+        return $?
+    fi
+    if [ "$mode" = repair ] && ! repair_power_ok "$allow_battery"; then
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" power-required "" "" false "$changes" failed
+        return $?
+    fi
+
+    if fsck_still_running; then
+        say "another checker is still running; leaving request protected"
+        return 1
+    fi
+    for mp in $(device_mount_points "$device"); do
+        printf 'unmounting %s\n' "$mp" >>"$log"
+        umount "$mp" >>"$log" 2>&1 || true
+    done
+    # Revalidate: same card, no remaining references (bind aliases included).
+    recheck="$(resolve_uuid "$uuid")"
+    if [ "$recheck" != "$device" ] || device_mounted "$device"; then
+        outcome=busy
+        [ "$recheck" != "$device" ] && outcome=not-found
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" "$outcome" "" "" false "$changes" failed
+        return $?
+    fi
+
+    if ! atomic_write "$REQUEST" <<EOF
+request_id=$id
+uuid=$uuid
+source=$(kv_get "$REQUEST" source)
+fs_type=$fs_type
+device=$device
+mode=$mode
+allow_battery=$allow_battery
+origin=$RESULT_ORIGIN
+trigger=$RESULT_TRIGGER
+attempts=1
+EOF
+    then
+        say "could not commit the attempt; not starting fsck"
+        protect_mount "$device"
+        return 1
+    fi
+
+    start="$(date +%s 2>/dev/null || echo 0)"
+    repair_rc=""
+    precheck_rc=1
+    if [ "$mode" = repair ]; then
+        printf '=== precheck: %s -n -v %s\n' "$FSCK" "$device" >>"$log"
+        run_bounded "$deadline" "$log" "$FSCK" -n -v "$device"
+        precheck_rc=$?
+        fsck_still_running && precheck_rc=124
+        case "$precheck_rc" in
+            0|"$PRECHECK_FOUND") ;;
+            *)
+                outcome=verify-failed
+                case "$precheck_rc" in 124|137) outcome=timed-out ;; esac
+                finish "$id" "$uuid" "$device" "$fs_type" "$mode" "$outcome" "" "$precheck_rc" false "$changes" failed
+                return $?
+                ;;
+        esac
+        if [ "$(resolve_uuid "$uuid")" != "$device" ] || device_mounted "$device"; then
+            finish "$id" "$uuid" "$device" "$fs_type" "$mode" busy "" "$precheck_rc" false "$changes" failed
+            return $?
+        fi
+        repair_rc=0
+    fi
+    if [ "$mode" = repair ] && [ "$precheck_rc" != 0 ]; then
+        if ! repair_power_ok "$allow_battery"; then
+            finish "$id" "$uuid" "$device" "$fs_type" "$mode" power-required "" "$precheck_rc" false "$changes" failed
+            return $?
+        fi
+        now="$(date +%s 2>/dev/null || echo 0)"
+        remaining=$((deadline - (now - start)))
+        if [ "$remaining" -le 0 ]; then
+            finish "$id" "$uuid" "$device" "$fs_type" "$mode" timed-out "" "$precheck_rc" false "$changes" failed
+            return $?
+        fi
+        printf '=== repair: %s %s %s\n' "$FSCK" "$REPAIR_OPTS" "$device" >>"$log"
+        # shellcheck disable=SC2086
+        run_bounded "$remaining" "$log.repair" "$FSCK" $REPAIR_OPTS "$device"
+        repair_rc=$?
+        cat "$log.repair" >>"$log" 2>/dev/null
+        if [ "$fs_type" = exfat ]; then
+            parse_exfat_changes "$log.repair" >"$changes"
+        else
+            parse_reported_changes "$log.repair" >"$changes"
+        fi
+        rm -f "$log.repair"
+        printf '=== repair exit %s\n' "$repair_rc" >>"$log"
+    fi
+
+    timed_out=0
+    case "$repair_rc" in 124|137) timed_out=1 ;; esac
+    if [ "$timed_out" -eq 1 ] || fsck_still_running; then
+        # Keep the card unmounted until the process is confirmed gone.
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" timed-out "$repair_rc" "" false "$changes" failed
+        return $?
+    fi
+
+    if ! sync; then
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" failed "$repair_rc" "" false "$changes" failed
+        return $?
+    fi
+
+    now="$(date +%s 2>/dev/null || echo 0)"
+    remaining=$((deadline - (now - start)))
+    if [ "$remaining" -le 0 ]; then
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" timed-out "$repair_rc" "" false "$changes" failed
+        return $?
+    fi
+    printf '=== verify: %s -n %s\n' "$FSCK" "$device" >>"$log"
+    run_bounded "$remaining" "$log" "$FSCK" -n "$device"
+    verify_rc=$?
+    printf '=== verify exit %s\n' "$verify_rc" >>"$log"
+    if fsck_still_running; then
+        verify_rc=124
+    fi
+    case "$verify_rc" in
+        124|137)
+            finish "$id" "$uuid" "$device" "$fs_type" "$mode" timed-out "$repair_rc" "$verify_rc" false "$changes" failed
+            return $?
+            ;;
+    esac
+
+    # Success needs a repair pass that did not fail fatally (0 clean, 1 changed)
+    # and an independent check that reports a consistent filesystem.
+    if [ "$mode" = repair ] && [ "$repair_rc" != 0 ] && [ "$repair_rc" != 1 ]; then
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" failed "$repair_rc" "$verify_rc" false "$changes" failed
+        return $?
+    fi
+    if [ "$verify_rc" != 0 ]; then
+        finish "$id" "$uuid" "$device" "$fs_type" "$mode" verify-failed "$repair_rc" "$verify_rc" false "$changes" failed
+        return $?
+    fi
+
+    outcome=clean
+    complete=true
+    if [ "$mode" = repair ] && [ "$repair_rc" = 1 ]; then
+        outcome=repaired
+        complete=false
+    fi
+
+    if [ "$(resolve_uuid "$uuid")" != "$device" ] || device_mounted "$device"; then
+        finish "$id" "$uuid" "" "$fs_type" "$mode" not-found "$repair_rc" "$verify_rc" "$complete" "$changes" failed
+        return $?
+    fi
+    # xylem: not mounted here; storage mounts it after the boot step,
+    # writable now that its hold is gone
+    finish "$id" "$uuid" "$device" "$fs_type" "$mode" "$outcome" "$repair_rc" "$verify_rc" "$complete" "$changes" none || return 1
+    return 0
+)
+
+cmd_boot() (
+    lock_acquire || { say "mount lock unavailable; leaving cards protected"; return 1; }
+    trap 'lock_release' EXIT
+    trap 'exit 1' HUP INT TERM
+    internal_storage_ready || {
+        say "internal storage unavailable; cards stay protected by the udev gate"
+        [ ! -e "$HOLD_FLAG" ] && [ ! -f "$REQUEST" ]
+        return $?
+    }
+    mkdir -p "$CHECKED_DIR" || return 1
+    if [ -f "$REQUEST" ]; then
+        boot_uuid="$(kv_get "$REQUEST" uuid)"
+        # Fresh explicit work takes precedence and must not be retried on a
+        # later daemon generation. Interrupted repairs may get a read-only
+        # check after their interrupted result is recorded.
+        if uuid_is_valid "$boot_uuid" && [ "$(kv_get "$REQUEST" attempts)" = 0 ]; then
+            mkdir "$CHECKED_DIR/$boot_uuid" 2>/dev/null || true
+        fi
+        run_request || return 1
+        [ ! -f "$REQUEST" ] || return 1
+    fi
+    for boot_hold in "$HOLDS_DIR"/*; do
+        [ -f "$boot_hold" ] || continue
+        boot_uuid="${boot_hold##*/}"
+        uuid_is_valid "$boot_uuid" || continue
+        boot_device="$(resolve_uuid "$boot_uuid")" || continue
+        boot_type="$(device_fs_type "$boot_device")"
+        case "$boot_type" in vfat|msdos|exfat) ;; *) continue ;; esac
+        mkdir "$CHECKED_DIR/$boot_uuid" 2>/dev/null || continue
+        boot_trigger="$(kv_get "$boot_hold" trigger)" || boot_trigger=
+        trigger_is_valid "$boot_trigger" || boot_trigger=
+        boot_id="$(new_request_id)"
+        atomic_write "$REQUEST" <<EOF || return 1
+request_id=$boot_id
+uuid=$boot_uuid
+source=held-card
+fs_type=$boot_type
+device=$boot_device
+mode=check
+origin=automatic-check
+trigger=$boot_trigger
+attempts=0
+EOF
+        run_request || return 1
+    done
+    hold_flag_refresh
+)
+
+# pre-arm TRIGGER UUID...: a paused shutdown could not prove these cards
+# closed. Hold each for a read-only check on the next boot before anything uses
+# it. An existing hold is kept as it is. Exit 0 only when every card is durably
+# held; holds already written stay, since they only add a check.
+cmd_pre_arm() (
+    trigger="${1:-}"
+    [ "$#" -gt 0 ] && shift
+    trigger_is_valid "$trigger" || die "invalid-trigger"
+    [ "$#" -gt 0 ] || return 0
+    lock_acquire || die "busy"
+    trap 'lock_release' EXIT
+    trap 'exit 1' HUP INT TERM
+    if ! internal_storage_ready; then
+        # A failed power barrier may already have closed internal storage.
+        mount -o remount,rw "$INTERNAL_MOUNT" 2>/dev/null || true
+        internal_storage_ready || die "internal-storage-unavailable"
+    fi
+    hold_flag_set || die "hold-flag-unavailable"
+    armed=0
+    for card in "$@"; do
+        uuid_is_valid "$card" || continue
+        if [ -f "$HOLDS_DIR/$card" ]; then
+            armed=$((armed + 1))
+            continue
+        fi
+        atomic_write "$HOLDS_DIR/$card" <<EOF || continue
+state=unverified
+request_id=$(new_request_id)
+trigger=$trigger
+EOF
+        armed=$((armed + 1))
+    done
+    [ "$armed" -eq "$#" ]
+)
+
+cmd_gate_udev() {
+    uuid="${1:-}"
+    uuid_is_valid "$uuid" || return 0
+    if [ -f "$HOLDS_DIR/$uuid" ]; then
+        echo hold
+        return 0
+    fi
+    if [ -f "$REQUEST" ] && [ "$(kv_get "$REQUEST" uuid)" = "$uuid" ]; then
+        echo hold
+        return 0
+    fi
+    # Holds exist somewhere but internal storage cannot be read: hold every card.
+    if [ -e "$HOLD_FLAG" ] && [ ! -d "$HOLDS_DIR" ]; then
+        echo hold
+    fi
+    return 0
+}
+
+cmd_status() {
+    echo "state_dir=$STATE_DIR"
+    [ -f "$REQUEST" ] && { echo "--- request"; cat "$REQUEST"; }
+    for hold in "$HOLDS_DIR"/*; do
+        [ -f "$hold" ] || continue
+        echo "--- hold ${hold##*/}"
+        cat "$hold"
+    done
+    last="$(cat "$STATE_DIR/last-result" 2>/dev/null)"
+    if id_is_valid "$last" && [ -f "$RESULTS_DIR/$last.summary" ]; then
+        echo "--- last result"
+        cat "$RESULTS_DIR/$last.summary"
+    fi
+    [ -e "$HOLD_FLAG" ] && echo "hold_flag=$HOLD_FLAG"
+    return 0
+}
+
+cmd_uninstall_cleanup() {
+    rm -f "$REQUEST" 2>/dev/null
+    rm -rf "$HOLDS_DIR" 2>/dev/null
+    sync_path "$STATE_DIR"
+    rm -f "$HOLD_FLAG" 2>/dev/null
+    say "removed repair requests and holds; logs kept in $RESULTS_DIR"
+}
+
+# A held card that boot would give its automatic check: present, and not yet
+# checked in this kernel boot.
+held_check_pending() {
+    for pending_hold in "$HOLDS_DIR"/*; do
+        [ -f "$pending_hold" ] || continue
+        pending_uuid="${pending_hold##*/}"
+        uuid_is_valid "$pending_uuid" || continue
+        [ ! -d "$CHECKED_DIR/$pending_uuid" ] || continue
+        resolve_uuid "$pending_uuid" >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+
+case "${1:-}" in
+    request) shift; cmd_request "$@" ;;
+    boot) cmd_boot ;;
+    pre-arm) shift; cmd_pre_arm "$@" ;;
+    pending)
+        [ ! -f "$REQUEST" ] || exit 0
+        held_check_pending && exit 0
+        exit 1
+        ;;
+    pending-mode)
+        # What "boot" would run now, for the screen shown while it runs:
+        # "repair" for an explicit repair request, "check" for an explicit
+        # check or a held card's automatic check. Exit 1 when nothing is
+        # pending. Read-only, like pending.
+        if [ -f "$REQUEST" ]; then
+            case "$(kv_get "$REQUEST" mode 2>/dev/null)" in
+                repair) echo repair ;;
+                *) echo check ;;
+            esac
+            exit 0
+        fi
+        held_check_pending && { echo check; exit 0; }
+        exit 1
+        ;;
+    has-failed-hold)
+        # Asked after boot, when Leaf could not start. Any hold counts: a
+        # pending one still here means its request could not run. Only a held
+        # card that is actually inserted counts, so a removed card never stops
+        # a normal boot from another card. When internal storage is unusable
+        # the rootfs flag is the only evidence, and it is enough.
+        if [ -e "$HOLD_FLAG" ] && ! internal_storage_ready; then
+            exit 0
+        fi
+        for hold in "$HOLDS_DIR"/*; do
+            [ -f "$hold" ] || continue
+            uuid_is_valid "${hold##*/}" || continue
+            held_device="$(resolve_uuid "${hold##*/}")"
+            case "$held_device" in "$DEV_DIR"/*|ambiguous) exit 0 ;; esac
+        done
+        exit 1
+        ;;
+    gate-udev) shift; cmd_gate_udev "$@" ;;
+    uuid)
+        # The UUID and filesystem storage asks gate-udev about
+        [ -n "${2:-}" ] || exit 2
+        volume_id "$2"
+        ;;
+    status) cmd_status ;;
+    uninstall-cleanup) cmd_uninstall_cleanup ;;
+    *)
+        echo "Usage: $0 {request|boot|pre-arm|pending|pending-mode|has-failed-hold|gate-udev|uuid|status|uninstall-cleanup}" >&2
+        exit 2
+        ;;
+esac

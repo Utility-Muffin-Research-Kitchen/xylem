@@ -1,0 +1,480 @@
+#!/bin/sh
+# Leaf's launcher from the card. Leaf's payload lives on the games partition,
+# not in the image, and starts from one fixed path there (XYLEM-OS-1):
+#
+#   /mnt/sdcard/.system/leaf/platforms/BOARD/launcher/leaf-xylem-session
+#
+# (BOARD from /etc/xylem/board: mlp1, rgdsplus)
+#
+# This starts Weston (xylem-weston), then that session, which starts jawakad
+# and serves its power-off and reboot.
+#
+# Or a tester copies a Leaf zip (Leaf's `make xylem-zip`) to the card's LEAF
+# drive: before each start, /usr/sbin/leaf-install installs a zip there that's
+# newer than the Leaf on the card, with Weston off the panel so its progress
+# shows. With no Leaf and no zip, the screen says to copy one (xylem-screen).
+#
+#   leaf run             init's entry (inittab, respawn): one start, then it ends
+#                        when the session does, and init starts it again
+#   leaf stop            stop Leaf, and keep it stopped until `leaf start` or the
+#                        next boot
+#   leaf shutdown        init's first step at shutdown: stop Leaf, then Weston
+#   leaf start           start it again after a stop
+#   leaf off|on          no Leaf from the next boot on, kept until `leaf on`
+#                        (/data/xylem/leaf-off); `on` starts it now as well
+#   leaf status          what it's doing
+#   leaf weston-restart  Weston stopped and started again, while Leaf runs on it:
+#                        xylem-display's, for a new refresh rate
+#
+# Leaf doesn't start in USB storage mode (S55usbstorage: the cards are a
+# computer's this boot), nor when it's off, stopped, or not on the card, and
+# no zip installs then either, but for the last. It says so once per boot in
+# the kernel log (and the "no Leaf" case on the card, in xylem.log, for
+# someone without SSH), and waits for it to change: a payload staged over SSH
+# starts without a reboot. SSH is up all along when enabled (xylem-ssh).
+#
+# The pace: a session that ends within 30 s of its start counts as short,
+# and each short one in a row doubles the wait before the next start, from
+# 5 s up to 60 s. A session that ran longer, or was stopped, starts again at
+# once (init's own second).
+#
+# The boot flag (boot.cmd, S99bootdone): with Leaf to start, S99bootdone
+# leaves it to this, which clears it once Leaf's launcher is up (jawakad
+# creates $LEAF_XYLEM_READY_FILE then), or once there is nothing to start, or
+# when the first session ends without a launcher. So a boot whose launcher
+# never came up because the unit reset itself is still the unfinished boot.
+# The launcher's start is stamped leaf-ready (xylem-mark), the session's
+# leaf-start, for scripts/boots.sh.
+
+CARD=/mnt/sdcard
+PLATFORM=mlp1
+[ -f /etc/xylem/board ] && . /etc/xylem/board && PLATFORM=${XYLEM_BOARD:-mlp1}
+# The port a cable to a computer goes in, as the screens below name it:
+# XYLEM_USB_PORT in the board file; the MLP1's without it
+USB_PORT=${XYLEM_USB_PORT:-top USB-C port}
+ENTRY=$CARD/.system/leaf/platforms/$PLATFORM/launcher/leaf-xylem-session
+OFF=/data/xylem/leaf-off
+RUN=/run/xylem/leaf
+READY=$RUN/ready
+SHORT_S=30
+# USB storage mode: this boot is one (S55usbstorage), and the one-shot mark
+# Leaf's "Connect to a computer" creates for the next boot
+USB_STORAGE=/run/xylem/usb-storage
+USB_STORAGE_MARK=/data/xylem/usb-storage
+
+log() { echo "xylem-leaf: $*" > /dev/kmsg; }
+
+# A Leaf zip on the card, or an install a cut stopped (leaf-install)
+installable() {
+	[ -d "$CARD/.system/leaf/install" ] && return 0
+	for z in "$CARD/"[Ll]eaf*-xylem-"$PLATFORM"*.zip; do
+		[ -f "$z" ] && return 0
+	done
+	return 1
+}
+
+# A single-file image's own Leaf zip (LEAF_ZIP): with no Leaf on the card, it's
+# copied to the LEAF drive, as a tester's copy would be, and leaf-install takes
+# it from there. Once per card: the mark on the data partition, so a zip
+# leaf-install refused isn't copied again at every start. Under a hidden name
+# until it's all there, so the installer never sees half of it; a cut copy is
+# made again at the next start.
+BUNDLE=/usr/share/xylem/leaf-bundle
+SEEDED=/data/xylem/leaf-bundle-copied
+seed_bundle() {
+	[ -e "$SEEDED" ] && return 0
+	mountpoint -q "$CARD" || return 0
+	for z in "$BUNDLE/"[Ll]eaf*-xylem-"$PLATFORM"*.zip; do
+		[ -f "$z" ] || return 0
+		name=${z##*/}
+		log "copying the image's Leaf zip $name to the LEAF drive"
+		xylem-screen "Installing Leaf" "Getting Leaf ready..." > /dev/null 2>&1
+		if cp "$z" "$CARD/.$name.part" && sync && mv "$CARD/.$name.part" "$CARD/$name" && sync; then
+			mkdir -p "${SEEDED%/*}" && : > "$SEEDED"
+		else
+			log "couldn't copy $name to the LEAF drive"
+			rm -f "$CARD/.$name.part"
+		fi
+		return 0
+	done
+}
+
+# Whether leaf-install runs now
+installing() {
+	[ -e "$RUN/install.lock" ] && ! flock -n "$RUN/install.lock" true
+}
+
+# The screen with no Leaf to start, unless leaf-install has said something
+# there this boot (it drew its outcome: that stays)
+no_leaf_screen() {
+	[ -e "$RUN/screen" ] && return 0
+	: > "$RUN/screen"
+	# At once: xylem-screen ends xylem-splash's background half first
+	xylem-screen "Leaf isn't installed" \
+		"Press the power button to turn the device off. Then hold Volume Up as you turn it on, until the screen says USB storage, and connect its $USB_PORT to a computer." \
+		"" "Copy the Leaf zip to the drive named LEAF and eject it." \
+		> /dev/null 2>&1
+}
+
+# The LEAF drive held by leaf-storage-repair and not mounted: a check found it
+# damaged and storage's own repair didn't work or couldn't run.
+# Looked up only when holds exist.
+needs_repair() {
+	[ -x /usr/sbin/leaf-storage-repair ] || return 1
+	[ -n "$(ls /data/leaf/storage-repair/holds 2> /dev/null)" ] || return 1
+	/usr/sbin/leaf-storage-repair has-failed-hold
+}
+
+# Its screen, as stock's session shows one: for 10 minutes, then the unit
+# turns off, so it doesn't run its battery down. The next boot checks the
+# drive again (leaf-storage-repair's automatic check) and lets it go once a
+# computer has repaired it.
+REPAIR_NOTICE_S=600
+repair_screen() {
+	if [ ! -e "$RUN/repair-at" ]; then
+		uptime_s > "$RUN/repair-at"
+		: > "$RUN/screen"
+		xylem-screen -f "This device turns off by itself in 10 minutes." \
+			"LEAF needs repair" \
+			"A check found the drive damaged, and repairing it here didn't work." \
+			"" "Press the power button to turn the device off. Then hold Volume Up as you turn it on, until the screen says USB storage, and connect its $USB_PORT to a computer." \
+			"" "Repair the drive named LEAF there, eject it and restart." \
+			> /dev/null 2>&1
+	fi
+	if [ "$(uptime_s)" -ge $(($(cat "$RUN/repair-at") + REPAIR_NOTICE_S)) ]; then
+		log "the LEAF drive still needs repair after $REPAIR_NOTICE_S s; turning off"
+		poweroff
+	fi
+}
+
+# The power button on the two screens above, which say to turn the device off.
+# With no Leaf running nothing else listens to it, and holding it is the
+# PMIC's own cut, with no shutdown. A press turns the unit off as init does,
+# its shutdown steps first. A watcher keeps the input devices open while one
+# of these screens shows (xylem-key watch, as USB storage mode's), so a short
+# press isn't missed between looks; it ends before Leaf starts or installs,
+# since Leaf's session serves the button then.
+KEYS=$RUN/keys
+watch_keys() {
+	pid=$(cat "$KEYS.pid" 2> /dev/null)
+	[ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && return 0
+	command -v xylem-key > /dev/null || return 1
+	: > "$KEYS"
+	xylem-key watch >> "$KEYS" &
+	echo $! > "$KEYS.pid"
+}
+unwatch_keys() {
+	pid=$(cat "$KEYS.pid" 2> /dev/null) || return 0
+	kill "$pid" 2> /dev/null
+	rm -f "$KEYS.pid"
+}
+# Up to 2 s, a look every 0.1 s: true once the power button (116) was pressed
+power_pressed() {
+	n=0
+	while [ "$n" -lt 20 ]; do
+		grep -qx 116 "$KEYS" 2> /dev/null && return 0
+		usleep 100000
+		n=$((n + 1))
+	done
+	return 1
+}
+turn_off() {
+	log "the power button on Leaf's screen: turning off"
+	unwatch_keys
+	xylem-screen "Turning off" > /dev/null 2>&1
+	poweroff
+	sleep 60
+}
+
+# Once per boot for each reason (a file per reason in $RUN)
+once() {
+	key=$(echo "$1" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | cut -c1-40)
+	[ -e "$RUN/said-$key" ] && return 1
+	: > "$RUN/said-$key"
+}
+
+uptime_s() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
+
+boot_done() {
+	[ -e /run/xylem/bootdone ] && return 0
+	/etc/init.d/S99bootdone clear "$1"
+	log "boot flag cleared: $1"
+}
+
+# Whether this takes the boot flag over from S99bootdone, which asks it in
+# rcS: a boot not in USB storage mode and Leaf not turned off
+takes_boot() {
+	[ ! -e "$OFF" ] && [ ! -e "$USB_STORAGE" ]
+}
+
+# Why Leaf can't start now, on stdout; false when it can
+blocked() {
+	if [ -e "$USB_STORAGE" ]; then
+		echo "USB storage mode this boot; a restart brings it back"
+	elif [ -e "$OFF" ]; then
+		echo "off ($OFF); /etc/init.d/leaf on to start it"
+	elif [ -e "$RUN/held" ]; then
+		echo "stopped; /etc/init.d/leaf start to start it"
+	elif ! mountpoint -q "$CARD" && needs_repair; then
+		echo "the LEAF drive needs repair: leaf-storage-repair holds it"
+	elif ! mountpoint -q "$CARD"; then
+		echo "the games partition isn't mounted at $CARD"
+	elif [ ! -f "$ENTRY" ]; then
+		echo "no Leaf on the card: $ENTRY is missing"
+	else
+		return 1
+	fi
+}
+
+# Weston, by xylem-weston (udev, the GPU driver, Weston), once per boot; again
+# only if it has gone. In the background: the session waits for its socket.
+#
+# With every window composed by Weston's renderer (WESTON_FORCE_RENDERER),
+# none put on a display plane of its own.
+compositor() {
+	pidof weston > /dev/null && return 0
+	if [ -e "$RUN/weston-started" ]; then
+		log "Weston isn't running; starting it again"
+	fi
+	weston_start
+}
+
+weston_start() {
+	mkdir -p /run/xylem
+	: > "$RUN/weston-started"
+	WESTON_FORCE_RENDERER=1 setsid /usr/bin/xylem-weston < /dev/null > /run/xylem/weston.log 2>&1 &
+}
+
+# Weston again, while Leaf runs on it, for a new refresh rate (xylem-display
+# rate): xylem-weston reads it at each start.
+# Only a Weston this started; 3 when none runs (nothing to do: the next one
+# takes it), 1 when it didn't come back in 10 s. Leaf's clients lose their
+# compositor: jawakad starts them again.
+WESTON_SOCKET=/run/xylem/xdg/wayland-1
+weston_restart() {
+	[ -e "$RUN/weston-started" ] && pidof weston > /dev/null || return 3
+	log "restarting Weston (refresh rate $(/usr/sbin/xylem-display rate 2> /dev/null) Hz)"
+	weston_stop
+	# A killed Weston leaves its socket: wait for the new one
+	rm -f "$WESTON_SOCKET" "$WESTON_SOCKET.lock"
+	weston_start
+	n=0
+	while [ ! -S "$WESTON_SOCKET" ] && [ "$n" -lt 100 ]; do
+		usleep 100000
+		n=$((n + 1))
+	done
+	[ -S "$WESTON_SOCKET" ] || { log "Weston didn't come back after 10 s"; return 1; }
+	log "Weston back after $((n / 10)).$((n % 10)) s"
+}
+
+# The wait before this start, from the short runs in a row before it
+pace() {
+	n=$(cat "$RUN/short" 2> /dev/null || echo 0)
+	[ "$n" -gt 0 ] || return 0
+	delay=5
+	i=1
+	while [ "$i" -lt "$n" ] && [ "$delay" -lt 60 ]; do
+		delay=$((delay * 2))
+		i=$((i + 1))
+	done
+	[ "$delay" -le 60 ] || delay=60
+	log "waiting ${delay} s before starting Leaf again ($n short run(s) in a row)"
+	sleep "$delay"
+}
+
+run() {
+	exec < /dev/null > /dev/null 2>&1
+	mkdir -p "$RUN"
+	echo $$ > "$RUN/run.pid"
+	# A watcher an earlier run left, if it was killed
+	unwatch_keys
+	pace
+	while :; do
+		why=$(blocked) || why=
+		# A zip first, when Leaf may start or only isn't there
+		case $why in
+		""|"no Leaf on the card"*)
+			case $why in "no Leaf on the card"*) seed_bundle ;; esac
+			if installable; then
+				boot_done "installing Leaf from a zip"
+				unwatch_keys
+				weston_stop
+				: > "$RUN/screen"
+				/usr/sbin/leaf-install
+				case $? in
+				0) echo 0 > "$RUN/short"; rm -f "$RUN/screen"; continue ;;
+				1) rm -f "$RUN/screen" ;;
+				esac
+			fi
+			;;
+		esac
+		[ -n "$why" ] || break
+		if once "$why"; then
+			log "Leaf not started: $why"
+			case $why in
+			"no Leaf on the card"*)
+				echo "== $(date '+%Y-%m-%d %H:%M:%S'), boot $(cut -c1-8 /proc/sys/kernel/random/boot_id)
+Leaf isn't on the card: copy a Leaf zip to the LEAF drive and restart (or stage it with Leaf's xylem/stage-xylem.sh)" >> "$CARD/xylem.log"
+				# On the card now, in case the power is cut soon after
+				sync
+				;;
+			esac
+		fi
+		watch_power=
+		case $why in
+		"no Leaf on the card"*) no_leaf_screen; watch_power=1 ;;
+		"the LEAF drive needs repair"*) repair_screen; watch_power=1 ;;
+		"off ("*) watch_power=1 ;;
+		esac
+		boot_done "nothing to start ($why)"
+		if [ -n "$watch_power" ] && watch_keys; then
+			power_pressed && turn_off
+		else
+			unwatch_keys
+			sleep 2
+		fi
+	done
+	unwatch_keys
+	compositor
+	rm -f "$READY"
+	export HOME=/root
+	export XDG_RUNTIME_DIR=/run/xylem/xdg
+	export WAYLAND_DISPLAY=wayland-1
+	export LEAF_XYLEM_READY_FILE=$READY
+	unset LEAF_XYLEM_USB_STORAGE_MARK
+	# Where "Connect to a computer" puts its mark, when the data partition is
+	# there to hold it (S55usbstorage reads it at the next boot)
+	if mountpoint -q /data && mkdir -p "${USB_STORAGE_MARK%/*}"; then
+		export LEAF_XYLEM_USB_STORAGE_MARK=$USB_STORAGE_MARK
+	fi
+	xylem-mark leaf-start > /dev/null
+	log "starting $ENTRY"
+	t0=$(uptime_s)
+	# Through sh, so the card's files need no exec bit; in a session of its
+	# own, as it was started by hand before
+	setsid /bin/sh "$ENTRY" start &
+	spid=$!
+	echo "$spid" > "$RUN/session.pid"
+	# The launcher's start, to 20 ms for its first 15 s, then each second
+	n=0
+	while [ ! -e "$READY" ] && kill -0 "$spid" 2> /dev/null; do
+		if [ "$n" -lt 750 ]; then
+			usleep 20000
+			n=$((n + 1))
+		else
+			sleep 1
+		fi
+	done
+	if [ -e "$READY" ]; then
+		xylem-mark leaf-ready > /dev/null
+		boot_done "Leaf's launcher is up"
+	fi
+	wait "$spid"
+	rc=$?
+	rm -f "$RUN/session.pid"
+	boot_done "the session ended before a launcher (status $rc)"
+	ran=$(($(uptime_s) - t0))
+	if [ "$ran" -lt "$SHORT_S" ] && [ ! -e "$RUN/held" ]; then
+		echo $(($(cat "$RUN/short" 2> /dev/null || echo 0) + 1)) > "$RUN/short"
+	else
+		echo 0 > "$RUN/short"
+	fi
+	log "the session ended (status $rc) after $ran s"
+}
+
+stop() {
+	mkdir -p "$RUN"
+	if installing; then
+		echo "leaf: installing Leaf from a zip; stop it when that's done" >&2
+		return 1
+	fi
+	: > "$RUN/held"
+	pid=$(cat "$RUN/session.pid" 2> /dev/null)
+	[ -n "$pid" ] && kill -0 "$pid" 2> /dev/null || { echo "leaf: not running; held stopped"; return 0; }
+	log "stopping Leaf (session $pid)"
+	if [ -f "$ENTRY" ]; then
+		/bin/sh "$ENTRY" stop
+	else
+		kill "$pid"
+	fi
+	# The session's own stop waits up to 20 s for jawakad
+	n=0
+	while kill -0 "$pid" 2> /dev/null && [ "$n" -lt 250 ]; do
+		usleep 100000
+		n=$((n + 1))
+	done
+	if kill -0 "$pid" 2> /dev/null; then
+		log "the session is still running after 25 s (pid $pid)"
+		echo "leaf: the session is still running (pid $pid)" >&2
+		return 1
+	fi
+	log "Leaf stopped after $((n / 10)).$((n % 10)) s"
+	echo "leaf: stopped"
+}
+
+# Weston off the panel: at shutdown, and for leaf-install's screen
+weston_stop() {
+	pids=$(pidof weston) || return 0
+	log "stopping Weston"
+	kill $pids 2> /dev/null
+	n=0
+	while pidof weston > /dev/null && [ "$n" -lt 30 ]; do
+		usleep 100000
+		n=$((n + 1))
+	done
+	pids=$(pidof weston) && kill -9 $pids 2> /dev/null
+	return 0
+}
+
+# At shutdown (inittab): Leaf, then the Weston this started. Both keep files
+# open on the root (Mesa's shader cache under Panfrost), and init's read-only
+# remount of the root fails while they run: the next boot then replays the
+# root's journal.
+shutdown() {
+	unwatch_keys
+	stop
+	weston_stop
+}
+
+status() {
+	installing && echo "leaf: installing Leaf from a zip (leaf-install)"
+	why=$(blocked) && echo "leaf: not started: $why"
+	pid=$(cat "$RUN/session.pid" 2> /dev/null)
+	if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+		echo "leaf: session pid $pid"
+		[ -e "$READY" ] && echo "leaf: launcher up"
+		[ -f "$ENTRY" ] && /bin/sh "$ENTRY" status
+	else
+		echo "leaf: no session"
+	fi
+	echo "leaf: short runs in a row: $(cat "$RUN/short" 2> /dev/null || echo 0)"
+}
+
+case "${1:-}" in
+run) run ;;
+stop) stop ;;
+shutdown) shutdown ;;
+start)
+	rm -f "$RUN/held"
+	echo "leaf: starting (within a few seconds)"
+	;;
+restart) stop; rm -f "$RUN/held" ;;
+off)
+	mountpoint -q /data || { echo "leaf: no data partition at /data: off can't be kept" >&2; exit 1; }
+	mkdir -p "${OFF%/*}" && : > "$OFF" && sync || { echo "leaf: couldn't write $OFF" >&2; exit 1; }
+	stop
+	echo "leaf: off from now on; /etc/init.d/leaf on to start it again"
+	;;
+on)
+	rm -f "$OFF" && sync
+	rm -f "$RUN/held"
+	echo "leaf: on"
+	;;
+takes-boot) takes_boot ;;
+weston-restart) mkdir -p "$RUN"; weston_restart ;;
+status) status ;;
+*)
+	echo "usage: $0 {run|stop|start|restart|off|on|status|shutdown|weston-restart}" >&2
+	exit 2
+	;;
+esac
