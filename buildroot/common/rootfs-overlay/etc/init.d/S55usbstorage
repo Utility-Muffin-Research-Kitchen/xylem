@@ -1,0 +1,338 @@
+#!/bin/sh
+# USB storage mode: for one boot the unit is a drive on a computer, over the
+# cable, instead of running its frontend (baseos-features.md, "USB storage on
+# both boards").
+#
+# Two ways in, both for one boot only:
+#   - A frontend's "connect to a computer" creates the mark $MARK on the data
+#     partition and restarts. This removes it before going on, so the boot
+#     after is a normal one whatever happens.
+#   - Volume Up held at power-on, for when the frontend can't start. Read
+#     once here, by key code (xylem-key, EVIOCGKEY), so the same call works on
+#     every board. Volume Down stays free (fast-boot-path.md's fallback boot).
+#
+#   S55usbstorage start   rcS, after dropbear (SSH waits for neither): decides.
+#                         Mounts the data partition for the mark (storage
+#                         data) when it isn't yet. In storage mode, writes
+#                         $FLAG with the way in.
+#   S55usbstorage run     inittab, once: in storage mode, shares the cards and
+#                         waits; on a normal boot, nothing
+#   S55usbstorage status
+#
+# With $FLAG there: storage start leaves the games partition and the second
+# card unmounted, and a frontend doesn't start. `run` adds a mass_storage
+# function to the cable's gadget (S10usbgadget) beside its NCM, so SSH stays
+# up, with the games partition (LEAF) as the first drive and the whole card
+# in the second slot, when one is in, as the second. Never the boot card
+# whole, never anything mounted, and nothing written to either. The screen
+# says what to do; a button, or the cable pulled once a computer had the
+# drives, restarts. That boot checks the games partition before mounting it
+# (storage start, the exFAT dirty flag), since a computer can leave it dirty.
+#
+# Messages go to the kernel log; times are stamped with xylem-mark
+# (usb-storage-*), on the boot screen's clock. From Green Genes, where beta 1
+# brought it to the MLP1.
+
+MARK=/data/xylem/usb-storage
+FLAG=/run/xylem/usb-storage
+KEY_VOLUMEUP=115
+GADGET_ROOT=/sys/kernel/config/usb_gadget
+
+log() { echo "usb-storage: $*" > /dev/kmsg; }
+
+# Whether the data partition is mounted, without a program: storage data
+# reads the card's partition table before it looks (13 ms a boot), and S51cable
+# has mounted it by now
+data_mounted() {
+	while read -r _ mp _; do
+		[ "$mp" != /data ] || return 0
+	done < /proc/mounts
+	return 1
+}
+
+start() {
+	why=
+	data_mounted || /etc/init.d/storage data
+	if [ -e "$MARK" ]; then
+		why=menu
+		rm -f "$MARK"
+		sync
+	# 100 ms at most for a board whose keys haven't probed yet (none so far)
+	elif xylem-key held $KEY_VOLUMEUP 100; then
+		why=key
+	fi
+	[ -n "$why" ] || return 0
+	mkdir -p "${FLAG%/*}"
+	echo "$why" > "$FLAG"
+	xylem-mark usb-storage-start > /dev/null
+	log "USB storage mode this boot (way in: $why)"
+}
+
+# ---- The screen ------------------------------------------------------------
+
+# The port the cable goes in, as the board file names it (XYLEM_USB_PORT)
+XYLEM_USB_PORT= XYLEM_ROMS_MMC=
+[ ! -r /etc/xylem/board ] || . /etc/xylem/board
+PORT="the ${XYLEM_USB_PORT:-USB-C port}"
+FOOT="USB storage mode"
+
+screen() { xylem-screen -f "$FOOT" "$@"; }
+
+# The boot screen's background half redraws its whole frame when its readout
+# changes, for up to 15 s; xylem-screen ends it before drawing. This still
+# draws again once it's gone (SPLASH, in run), in case it drew over this
+# screen all the same.
+
+# ---- The cards --------------------------------------------------------------
+
+# The disk the root is on (mmcblk1), as storage finds it
+root_disk() {
+	g=$(/etc/init.d/storage games) || return 1
+	echo "${g%p*}"
+}
+
+# Whether $1 (a disk or a partition) or any partition of it is mounted
+mounted() {
+	grep -q "^/dev/$1[ p]" /proc/mounts
+}
+
+# The card in the second slot, whole (mmcblk2): an SD card (an eMMC says MMC)
+# that isn't the boot card. It can come up after this starts, so wait for it
+# while the second slot's controller (XYLEM_ROMS_MMC, the board file) has a card
+# without a disk yet, 2 s at most.
+second_card() {
+	n=0
+	while :; do
+		for b in /sys/block/mmcblk*; do
+			d=${b##*/}
+			[ "$d" != "$1" ] || continue
+			[ "$(cat "$b/device/type" 2> /dev/null)" = SD ] || continue
+			[ "$(cat "$b/size")" -gt 0 ] || continue
+			echo "$d"
+			return 0
+		done
+		[ -n "$XYLEM_ROMS_MMC" ] || return 1
+		ls -d /sys/bus/platform/devices/"$XYLEM_ROMS_MMC"/mmc_host/mmc*/mmc*:* > /dev/null 2>&1 || return 1
+		[ "$n" -lt 40 ] || return 1
+		usleep 50000
+		n=$((n + 1))
+	done
+}
+
+node() {
+	[ -b "/dev/$1" ] || mknod "/dev/$1" b $(tr ':' ' ' < "/sys/class/block/$1/dev")
+}
+
+# ---- The gadget ---------------------------------------------------------------
+
+GADGET=
+FUNC=
+
+# One drive: the LUN's number, the block device, its name in the computer's
+# device list (SCSI inquiry: vendor 8, product 16, revision 4 characters)
+lun() {
+	l=$FUNC/lun.$1
+	[ -d "$l" ] || mkdir "$l" || return 1
+	echo 1 > "$l/removable"
+	echo 0 > "$l/ro"
+	printf '%-8s%-16s%-4s' xylem "$3" 1.0 > "$l/inquiry_string"
+	echo "/dev/$2" > "$l/file"
+}
+
+# The drives, with the gadget's NCM kept: unbound, the function added to the
+# same configuration, bound again (the computer sees it unplugged and plugged
+# back in)
+share() {
+	GADGET=$(ls -d "$GADGET_ROOT"/* 2> /dev/null | head -n1)
+	[ -n "$GADGET" ] || { log "no USB gadget"; return 1; }
+	FUNC=$GADGET/functions/mass_storage.0
+	config=$(ls -d "$GADGET"/configs/*.* | head -n1)
+	udc=$(cat "$GADGET/UDC")
+	[ -z "$udc" ] || echo "" > "$GADGET/UDC"
+	if mkdir -p "$FUNC" 2> /dev/null && lun 0 "$GAMES" "LEAF" &&
+	   { [ -z "$SECOND" ] || lun 1 "$SECOND" "Second card"; } &&
+	   { [ -e "$config/mass_storage.0" ] || ln -s "$FUNC" "$config/"; }; then
+		ok=0
+	else
+		log "couldn't add the mass_storage function (kernel: USB_CONFIGFS_MASS_STORAGE)"
+		ok=1
+	fi
+	ls /sys/class/udc | head -n1 > "$GADGET/UDC"
+	return $ok
+}
+
+# The debug report (xylem-report, when the image has it): written
+# to LEAF before the computer gets it, so a tester finds a fresh
+# xylem-report.txt there. LEAF is mounted for it and unmounted again; if it
+# can't be, the report is skipped and the drives are shared as ever.
+report() {
+	[ -x /usr/sbin/xylem-report ] || return 0
+	r=/run/xylem/report-leaf
+	mkdir -p "$r"
+	if mount -t exfat -o noatime "/dev/$GAMES" "$r" 2> /dev/null; then
+		/usr/sbin/xylem-report write "$r" || log "the debug report wasn't written"
+		umount "$r" || log "couldn't unmount LEAF after the debug report"
+	else
+		log "couldn't mount LEAF for the debug report"
+	fi
+	mounted "$GAMES" && refuse "The games partition is in use."
+	xylem-mark usb-storage-report > /dev/null
+}
+
+# Whether drive $1 (a LUN's folder) still has its card: one the computer
+# ejected has no file. Read, not tested with -s: sysfs files always have a size.
+in_use() {
+	[ -n "$(cat "$1/file" 2> /dev/null)" ]
+}
+
+# How many drives the computer still has
+loaded() {
+	n=0
+	for l in "$FUNC"/lun.*; do
+		in_use "$l" && n=$((n + 1))
+	done
+	echo $n
+}
+
+udc_state() {
+	cat /sys/class/udc/*/state 2> /dev/null | head -n1
+}
+
+# Back to the frontend: the drives closed (their writes flushed), then a
+# normal restart through init. The mark is gone, so the next boot is a normal
+# one.
+restart() {
+	xylem-mark usb-storage-leave > /dev/null
+	log "restarting: $1"
+	screen "Restarting" "Leaving USB storage mode..."
+	for l in "$FUNC"/lun.*; do
+		in_use "$l" && echo 1 > "$l/forced_eject"
+	done
+	sync
+	reboot
+	sleep 60
+}
+
+# Shown when nothing can be shared; any button restarts
+refuse() {
+	log "$1"
+	screen "USB storage isn't available" "$1" "" "Press any button to restart."
+	xylem-key wait > /dev/null
+	restart "a button after: $1"
+}
+
+run() {
+	[ -e "$FLAG" ] || return 0
+	exec < /dev/null > /dev/null 2>&1
+	SPLASH=$(pidof xylem-splash)
+	screen "USB storage" "Getting the cards ready..."
+	disk=$(root_disk)
+	GAMES=$(/etc/init.d/storage games) || refuse "There's no games partition on this card."
+	mounted "$GAMES" && refuse "The games partition is in use."
+	node "$GAMES"
+	SECOND=$(second_card "$disk")
+	if [ -n "$SECOND" ] && mounted "$SECOND"; then
+		log "second card $SECOND is mounted; not sharing it"
+		SECOND=
+	fi
+	[ -z "$SECOND" ] || node "$SECOND"
+	report
+	share || refuse "This system can't share its cards over USB."
+	xylem-mark usb-storage-shared > /dev/null
+	log "sharing $GAMES${SECOND:+ and $SECOND} (gadget $GADGET)"
+
+	drives="Your games card shows up there as LEAF."
+	[ -z "$SECOND" ] || drives="Your games card shows up there as LEAF, and the card in the second slot as another drive."
+	# Presses, a line each, from a watcher that keeps the input devices open
+	# (opening and closing them each time round would miss presses between)
+	presses=${FLAG}-keys
+	: > "$presses"
+	xylem-key watch >> "$presses" &
+	seen=0
+	shown='' had='' warned=''
+	while :; do
+		state=$(udc_state)
+		left=$(loaded)
+		case $state in
+		configured | suspended)
+			if [ -z "$had" ] && [ "$left" -gt 0 ]; then
+				had=1
+				xylem-mark usb-storage-host > /dev/null
+				log "a computer has the drives"
+			fi
+			;;
+		# Only unplugged counts: a bus reset passes through the other states
+		"not attached")
+			[ -z "$had" ] || restart "cable unplugged"
+			;;
+		esac
+		if [ -z "$had" ]; then
+			now=waiting
+		elif [ "$left" -gt 0 ]; then
+			now=connected
+		else
+			now=ejected
+		fi
+		[ "$now" = connected ] || warned=
+		[ -n "$warned" ] && now=warned
+		if [ -n "$SPLASH" ] && ! kill -0 $SPLASH 2> /dev/null; then
+			SPLASH=
+			shown=
+		fi
+		if [ "$now" != "$shown" ]; then
+			shown=$now
+			log "screen: $now (gadget $state, $left drive(s) in use)"
+			case $now in
+			waiting)
+				screen "USB storage" "Connect $PORT to a computer with a USB cable." "" \
+					"Press any button to restart."
+				;;
+			connected)
+				screen "Connected to a computer" "$drives" "" \
+					"When you're done, eject it on the computer, then press any button to restart."
+				;;
+			ejected)
+				screen "Ejected" "You can unplug the cable now." "" \
+					"Press any button, or unplug the cable, to restart."
+				;;
+			warned)
+				screen "Eject it first" "Your computer is still using the cards. Eject them there, then press any button." "" \
+					"Press a button again to restart now anyway. Files still being copied may be lost."
+				;;
+			esac
+		fi
+		usleep 200000
+		n=$(wc -l < "$presses")
+		[ "$n" -gt "$seen" ] || continue
+		seen=$n
+		key=$(tail -n1 "$presses")
+		case $now in
+		connected) warned=1 ;;
+		*) restart "button $key (screen: $now)" ;;
+		esac
+	done
+}
+
+status() {
+	if [ -e "$FLAG" ]; then
+		echo "usb-storage: on this boot (way in: $(cat "$FLAG"))"
+		for l in "$GADGET_ROOT"/*/functions/mass_storage.*/lun.*; do
+			[ -d "$l" ] && echo "usb-storage: ${l##*/}: $(cat "$l/file")"
+		done
+		echo "usb-storage: gadget $(udc_state)"
+	else
+		echo "usb-storage: off this boot"
+	fi
+	[ -e "$MARK" ] && echo "usb-storage: requested for the next boot ($MARK)"
+	return 0
+}
+
+case "$1" in
+start) start ;;
+run) run ;;
+status) status ;;
+*)
+	echo "usage: $0 {start|run|status}" >&2
+	exit 2
+	;;
+esac

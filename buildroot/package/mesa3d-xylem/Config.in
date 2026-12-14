@@ -1,0 +1,35 @@
+config BR2_PACKAGE_MESA3D_XYLEM
+	bool "mesa3d-xylem"
+	depends on !BR2_PACKAGE_MESA3D
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_EXPAT
+	select BR2_PACKAGE_LIBDRM
+	select BR2_PACKAGE_ZLIB
+	select BR2_PACKAGE_WAYLAND
+	select BR2_PACKAGE_WAYLAND_PROTOCOLS
+	select BR2_PACKAGE_HAS_LIBEGL
+	select BR2_PACKAGE_HAS_LIBGLES
+	select BR2_PACKAGE_HAS_LIBGBM
+	select BR2_PACKAGE_LIBGBM_HAS_FEATURE_FORMAT_MODIFIER_PLANE_COUNT
+	select BR2_PACKAGE_LIBGBM_HAS_FEATURE_DMA_BUF
+	help
+	  Mesa for its headers and link libraries only: what Weston,
+	  SDL2 and the Mali blob's hook build against for EGL, GLES and
+	  GBM. Nothing of it goes into the root; at run time those
+	  libraries are the Mali blob's wrappers (libmali-xylem).
+	  Plastron's mesa3d-px2 recipe (Mesa 25.0.7, no LLVM) with the
+	  Wayland platform, as Green Genes built it.
+
+if BR2_PACKAGE_MESA3D_XYLEM
+
+config BR2_PACKAGE_PROVIDES_LIBEGL
+	default "mesa3d-xylem"
+
+config BR2_PACKAGE_PROVIDES_LIBGLES
+	default "mesa3d-xylem"
+
+config BR2_PACKAGE_PROVIDES_LIBGBM
+	default "mesa3d-xylem"
+
+endif

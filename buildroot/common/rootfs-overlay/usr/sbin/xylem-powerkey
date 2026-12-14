@@ -1,0 +1,68 @@
+#!/bin/sh
+# The power button while no frontend serves it: a press turns the unit off
+# cleanly, init's shutdown steps first (Eric, #9's question 12). Without this
+# nothing in the base OS listens to the button, so a unit with no frontend
+# can't be turned off from the unit: a hold doesn't cut the power on the RG DS
+# Plus either.
+#
+#   xylem-powerkey boot      init, once: waits for /run/xylem/bootdone, so the
+#                            boot doesn't pay for it, then waits for a press
+#   xylem-powerkey release   a frontend that serves the button from now on:
+#                            the watcher ends
+#
+# A frontend takes the button over:
+#   - for good, by its layer installing /etc/xylem/takes-power-button: the
+#     watcher never starts. A frontend that takes over the boot needs this,
+#     since bootdone only comes once it's up (S99bootdone clear);
+#   - from a moment on, with `xylem-powerkey release`.
+# Not in USB storage mode, whose screen restarts on any button.
+#
+# The watcher is one process, `xylem-key press 116`, blocked on the devices
+# that have the power key only. The press that wakes the unit from a sleep
+# doesn't count (xylem-key). Messages go to the kernel log.
+
+RUN=/run/xylem
+PID=$RUN/powerkey.pid
+HOOK=/etc/xylem/takes-power-button
+KEY_POWER=116
+
+log() { echo "xylem-powerkey: $*" > /dev/kmsg; }
+
+case "$1" in
+boot)
+	[ ! -e "$HOOK" ] || exit 0
+	# 10 s at most, as xylem-radio waits
+	n=0
+	while [ ! -e "$RUN/bootdone" ] && [ "$n" -lt 100 ]; do
+		usleep 100000
+		n=$((n + 1))
+	done
+	[ ! -e "$RUN/usb-storage" ] || exit 0
+	[ ! -e "$RUN/powerkey-released" ] || exit 0
+	xylem-key press $KEY_POWER &
+	echo $! > "$PID"
+	# A release between the look above and the pid written
+	[ ! -e "$RUN/powerkey-released" ] || kill $! 2> /dev/null
+	wait $!
+	case $? in
+	0)
+		log "the power button: turning off"
+		rm -f "$PID"
+		poweroff
+		;;
+	1) log "no input device has the power key" ;;
+	esac
+	rm -f "$PID"
+	;;
+release)
+	mkdir -p "$RUN"
+	: > "$RUN/powerkey-released"
+	[ ! -s "$PID" ] || kill "$(cat "$PID")" 2> /dev/null
+	rm -f "$PID"
+	;;
+*)
+	echo "usage: $0 boot|release" >&2
+	exit 2
+	;;
+esac
+exit 0

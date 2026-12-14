@@ -1,0 +1,10 @@
+# The RG DS Plus's mixer (S50pulseaudio, once its cards are there). The
+# volume is PulseAudio's, in software, so this is what a frontend's 100% is.
+#
+# Headphones: the RK817 with its mux on HP and its DAC at 217 of 255, the
+# limit burrow found on the same hardware (about 80 to 83 dBA at the ear
+# with Apple EarPods; R5 in umrk-workspace plans/xylem/xylem-pr-plan.md).
+# Stock's level, 232, is about 5.6 dB louder. A listen at a frontend's 100%
+# on a unit confirms or moves it.
+amixer -q -c rk817hp cset name='Playback Mux' HP
+amixer -q -c rk817hp cset name='Master Playback Volume' 217,217

@@ -1,0 +1,24 @@
+From: Green Genes
+Subject: [PATCH] kbase: dma_fence_signal() returns nothing after 6.18
+
+Step 11: Linux 7.1's dma_fence_signal() returns void; ROCKNIX builds this
+driver against 6.18, where it returned an int. kbase_fence_out_signal()
+passed it on; it now signals and returns 0 on those kernels. The CSF
+backend's callers aren't built for this GPU (Bifrost, job manager).
+---
+--- a/product/kernel/drivers/gpu/arm/midgard/mali_kbase_fence.h
++++ b/product/kernel/drivers/gpu/arm/midgard/mali_kbase_fence.h
+@@ -176,7 +176,13 @@
+ {
+ 	if (status)
+ 		dma_fence_set_error_helper(katom->dma_fence.fence, status);
++#if KERNEL_VERSION(6, 19, 0) <= LINUX_VERSION_CODE
++	/* Green Genes: dma_fence_signal() returns nothing after 6.18 */
++	dma_fence_signal(katom->dma_fence.fence);
++	return 0;
++#else
+ 	return dma_fence_signal(katom->dma_fence.fence);
++#endif
+ }
+ 
+ #if IS_ENABLED(CONFIG_SYNC_FILE)

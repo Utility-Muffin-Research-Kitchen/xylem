@@ -1,0 +1,60 @@
+From: Green Genes
+Subject: [PATCH] kbase: the busy and idle counters in sysfs
+
+Step 12: the bench reads the GPU's load under kbase from the counters
+debugfs' mali0/dvfs_utilization shows, but this kernel has no debugfs.
+gg_utilisation, beside gpuinfo, shows the same two (256 ns units, u32,
+since load), brought up to the moment of reading. Job manager GPUs only.
+---
+--- a/product/kernel/drivers/gpu/arm/midgard/mali_kbase_core_linux.c
++++ b/product/kernel/drivers/gpu/arm/midgard/mali_kbase_core_linux.c
+@@ -3326,6 +3326,39 @@
+ }
+ static DEVICE_ATTR_RO(gpuinfo);
+ 
++#if !MALI_USE_CSF
++/*
++ * gg_utilisation_show - the GPU's busy and idle time (Green Genes, step 12)
++ *
++ * The counters the debugfs file dvfs_utilization shows, for a kernel without
++ * debugfs: the time any job slot was busy and the time none was, in units of
++ * 256 ns, each a u32 that wraps, kept since the driver loaded. Brought up to
++ * the moment of reading first.
++ */
++static ssize_t gg_utilisation_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct kbase_device *kbdev = to_kbase_device(dev);
++	unsigned long flags;
++	u32 busy, idle;
++
++	CSTD_UNUSED(attr);
++	if (!kbdev)
++		return -ENODEV;
++
++	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
++	kbase_pm_metrics_update(kbdev, NULL);
++	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
++
++	spin_lock_irqsave(&kbdev->pm.backend.metrics.lock, flags);
++	busy = kbdev->pm.backend.metrics.values.time_busy;
++	idle = kbdev->pm.backend.metrics.values.time_idle;
++	spin_unlock_irqrestore(&kbdev->pm.backend.metrics.lock, flags);
++
++	return scnprintf(buf, PAGE_SIZE, "busy_time: %u idle_time: %u\n", busy, idle);
++}
++static DEVICE_ATTR_RO(gg_utilisation);
++#endif /* !MALI_USE_CSF */
++
+ /**
+  * dvfs_period_store - Store callback for the dvfs_period sysfs file.
+  * @dev:   The device with sysfs file is for
+@@ -5753,6 +5786,9 @@
+ 	&dev_attr_soft_job_timeout.attr,
+ #endif /* !MALI_USE_CSF */
+ 	&dev_attr_gpuinfo.attr,
++#if !MALI_USE_CSF
++	&dev_attr_gg_utilisation.attr,
++#endif /* !MALI_USE_CSF */
+ 	&dev_attr_dvfs_period.attr,
+ 	&dev_attr_pm_poweroff.attr,
+ 	&dev_attr_reset_timeout.attr,

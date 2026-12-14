@@ -1,0 +1,113 @@
+From: Green Genes
+Subject: [PATCH] wayland: fall back to waiting without explicit sync
+
+The Wayland back end refuses a compositor without
+zwp_linux_explicit_synchronization_v1. sway (wlroots 0.19) on the Mali
+blob offers no explicit-sync protocol at all (wlroots leaves out
+wp_linux_drm_syncobj_manager_v1 on a renderer without DRM sync objects),
+so no Vulkan program on the blob could present to it.
+
+Use explicit sync when the compositor has it, as before. Without it,
+make the surface anyway, report Wayland presentation as supported, and
+have the swapchain wait for each frame's present fence (poll on its sync
+file, 1 s at most) before it commits the buffer, so the compositor never
+reads a half-rendered one. The idea is Ivan Podogov's implicit-sync
+fallback (in github.com/Sky1-Linux/vulkan-wsi-layer, 8dfe4f4a9b), which
+sets no fence at all; this waits instead, so it doesn't depend on the
+driver's implicit fences on the dma-buf.
+---
+diff --git a/wsi/wayland/surface.cpp b/wsi/wayland/surface.cpp
+index e47d675..2119bc0 100644
+--- a/wsi/wayland/surface.cpp
++++ b/wsi/wayland/surface.cpp
+@@ -262,22 +262,22 @@ bool surface::init()
+       return false;
+    }
+ 
+-   if (explicit_sync_interface.get() == nullptr)
++   /* A compositor without zwp_linux_explicit_synchronization_v1 (wlroots on a
++    * renderer without DRM sync objects) still gets frames: the swapchain then
++    * waits for each frame's rendering itself before it commits the buffer. */
++   if (explicit_sync_interface.get() != nullptr)
+    {
+-      WSI_LOG_ERROR("Failed to obtain zwp_linux_explicit_synchronization_v1 interface.");
+-      return false;
+-   }
++      auto surface_sync_obj =
++         zwp_linux_explicit_synchronization_v1_get_synchronization(explicit_sync_interface.get(), wayland_surface);
++      if (surface_sync_obj == nullptr)
++      {
++         WSI_LOG_ERROR("Failed to retrieve surface synchronization interface");
++         return false;
++      }
+ 
+-   auto surface_sync_obj =
+-      zwp_linux_explicit_synchronization_v1_get_synchronization(explicit_sync_interface.get(), wayland_surface);
+-   if (surface_sync_obj == nullptr)
+-   {
+-      WSI_LOG_ERROR("Failed to retrieve surface synchronization interface");
+-      return false;
++      surface_sync_interface.reset(surface_sync_obj);
+    }
+ 
+-   surface_sync_interface.reset(surface_sync_obj);
+-
+    VkResult vk_res = VK_SUCCESS;
+    if (presentation_time_interface.get() != nullptr)
+    {
+diff --git a/wsi/wayland/surface_properties.cpp b/wsi/wayland/surface_properties.cpp
+index 366e262..9dbb37e 100644
+--- a/wsi/wayland/surface_properties.cpp
++++ b/wsi/wayland/surface_properties.cpp
+@@ -376,7 +376,8 @@ static bool check_wl_protocols(struct wl_display *display)
+       return false;
+    }
+ 
+-   return (supported.dmabuf && supported.explicit_sync);
++   /* Explicit sync is used when the compositor has it (see surface::init) */
++   return supported.dmabuf;
+ }
+ 
+ VWL_VKAPI_CALL(VkBool32)
+diff --git a/wsi/wayland/swapchain.cpp b/wsi/wayland/swapchain.cpp
+index 0e0e8ed..a68521c 100644
+--- a/wsi/wayland/swapchain.cpp
++++ b/wsi/wayland/swapchain.cpp
+@@ -34,6 +34,7 @@
+ #include <cstdio>
+ #include <climits>
+ #include <functional>
++#include <poll.h>
+ 
+ #include "swapchain.hpp"
+ #include "util/drm/drm_utils.hpp"
+@@ -418,8 +419,27 @@ void swapchain::present_image(const pending_present_request &pending_present)
+    }
+    else if (present_sync_fd->is_valid())
+    {
+-      zwp_linux_surface_synchronization_v1_set_acquire_fence(m_wsi_surface->get_surface_sync_interface(),
+-                                                             present_sync_fd->get());
++      if (m_wsi_surface->get_surface_sync_interface() != nullptr)
++      {
++         zwp_linux_surface_synchronization_v1_set_acquire_fence(m_wsi_surface->get_surface_sync_interface(),
++                                                                present_sync_fd->get());
++      }
++      else
++      {
++         /* No explicit sync in the compositor: wait for the rendering here, so
++          * that it never reads a buffer the GPU is still writing (without
++          * relying on the driver's implicit fences on the dma-buf). */
++         struct pollfd pfd = { present_sync_fd->get(), POLLIN, 0 };
++         int pres;
++         do
++         {
++            pres = poll(&pfd, 1, 1000);
++         } while (pres < 0 && errno == EINTR);
++         if (pres <= 0)
++         {
++            WSI_LOG_WARNING("Present fence not signalled within 1 s; presenting anyway.");
++         }
++      }
+    }
+ 
+    /* TODO: work out damage */
