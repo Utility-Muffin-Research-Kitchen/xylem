@@ -23,7 +23,10 @@ PLUGIN_DIRS = {
     "/usr/lib/libweston-14": ["/usr/lib/libweston-14"],
     "/usr/lib/pulseaudio": ["/usr/lib/pulseaudio"],
     "/usr/lib/pulseaudio/modules": ["/usr/lib/pulseaudio", "/usr/lib/pulseaudio/modules"],
+    "/usr/lib32/pulseaudio": ["/usr/lib32/pulseaudio"],
     "/usr/lib/mali": ["/usr/lib/mali"],
+    "/usr/lib32/mali": ["/usr/lib32/mali"],
+    "/usr/libexec/coreutils": ["/usr/libexec/coreutils"],
 }
 
 

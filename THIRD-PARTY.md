@@ -57,17 +57,31 @@ that comes in later brings its line in the same commit.
   patch for lowercase interrupt names and two of xylem's
   (`buildroot/package/mali-kbase-xylem`).
 - **Arm's Mali userspace driver** for the G52
-  (`libmali-bifrost-g52-g29p1.so`), Rockchip's build from JeffyCN/mirrors
+  (`libmali-bifrost-g52-g29p1.so`, and 32-bit `libmali-bifrost-g52-g29p1-gles.so`
+  when `LIB32=1`), Rockchip's build from JeffyCN/mirrors
   (https://github.com/JeffyCN/mirrors, `4233031`), under Arm's Mali end user
   licence agreement, whose text is in the image
   (`/usr/share/licenses/libmali`). Closed: fetched at build time and checked
-  by SHA-256, never committed here, in the image as `/usr/lib/mali` and
-  nowhere else, and not covered by xylem's license. With it, the hook from
-  the same tree (GPL-2.0-or-later) and the wrapper libraries, built as
-  **ROCKNIX** builds them.
+  by SHA-256, never committed here, in the image as `/usr/lib/mali` (and
+  `/usr/lib32/mali`) and nowhere else, and not covered by xylem's license. With
+  it, the hook from the same tree (GPL-2.0-or-later, plus `armhf-shader-cache.c`
+  for 32-bit) and the wrapper libraries, built as **ROCKNIX** builds them.
 - **Arm's Vulkan WSI layer** (MIT), freedesktop's `mesa/vulkan-wsi-layer` at
   `56e7a91`, with three patches of Green Genes'
   (`buildroot/package/vulkan-wsi-layer-xylem`).
+- **Box86** (MIT), https://github.com/ptitSeb/box86 at commit `0579f8b`:
+  32-bit x86 Linux emulator in `/usr/bin/box86` when `LIB32=1`
+  (`buildroot/package/box86-xylem`), licence in
+  `/usr/share/licenses/box86/LICENSE`.
+- **FFmpeg** 4.4.8 (LGPL-2.1+), https://ffmpeg.org (`buildroot/package/ffmpeg4-compat-xylem`):
+  `libavcodec.so.58`, `libavformat.so.58`, `libavutil.so.56`,
+  `libswresample.so.3` and `libswscale.so.5` when `PORTMASTER=1`.
+- **libFLAC 8** (`libflac8_1.3.3-2+deb11u2_arm64.deb`, BSD-3-Clause), from
+  Debian 11 (`buildroot/package/flac8-compat-xylem`): `/usr/lib/libFLAC.so.8`
+  when `PORTMASTER=1`, licence in `/usr/share/licenses/libflac8/copyright`.
+- **SDL2** (zlib), Buildroot's, with gl4es workarounds in
+  `buildroot/common/patches-portmaster/sdl2` from PortMaster-mlp1 when
+  `PORTMASTER=1` or `LIB32=1`.
 - **Realtek's Wi-Fi and Bluetooth firmware** from linux-firmware (rtw88's,
   and the rtl_bt files), under the terms linux-firmware carries them with.
 - **Rockchip's rkbin**, https://github.com/rockchip-linux/rkbin, at commit

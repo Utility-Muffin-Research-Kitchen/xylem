@@ -1,0 +1,15 @@
+#!/bin/sh
+# RetroArch on PATH, for the ports that are libretro cores: Leaf's, with its
+# own settings unless the port names a config. Leaf's payload is on the games
+# partition (umrk-workspace docs/runtime-paths.md).
+GAMES=${SDCARD_PATH:-/mnt/sdcard}
+PLATFORM=${PLATFORM:-$(. /etc/xylem/board 2> /dev/null && echo "${XYLEM_BOARD:-}")}
+L=$GAMES/.system/leaf/platforms/${PLATFORM:-mlp1}
+RA=${UMRK_RETROARCH_BIN:-$L/bin/retroarch}
+CFG=${UMRK_RETROARCH_CONFIG:-$GAMES/.userdata/${PLATFORM:-mlp1}/retroarch/retroarch.cfg}
+[ -f "$CFG" ] || CFG=$L/defaults/retroarch.cfg
+[ -x "$RA" ] || { echo "retroarch: none at $RA" >&2; exit 127; }
+for a; do
+	case "$a" in --config | --config=* | -c) exec "$RA" "$@" ;; esac
+done
+exec "$RA" --config "$CFG" "$@"

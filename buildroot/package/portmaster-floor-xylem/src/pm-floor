@@ -1,0 +1,138 @@
+#!/bin/sh
+# pm-floor start [PORTS_DIR], stop or status: what the system does for ports when
+# the first port starts (Leaf's port launcher, or by hand), never at boot.
+# Every step is one the running system lacks: a second start does nothing.
+#
+# Folders, as upstream PortMaster looks for them (control.txt,
+# harbourmaster/config.py):
+#
+#   /roms/ports   the ports and their scripts   GAMES/Roms/PORTS
+#   /opt/tools    PortMaster's control folder's  GAMES/.userdata/PLATFORM/portmaster
+#                 parent, so it's /opt/tools/PortMaster, which PortMaster and
+#                 every port's script check before /roms/ports/PortMaster
+#
+# /opt/tools uses the games partition; /roms/ports can also use the second
+# card (Leaf's layout, umrk-workspace docs/runtime-paths.md).
+# HOME is on the data partition (env).
+GAMES=${SDCARD_PATH:-/mnt/sdcard}
+DATA=${PM_FLOOR_DATA:-/data}
+PLATFORM=${PLATFORM:-$(. /etc/xylem/board 2> /dev/null && echo "${XYLEM_BOARD:-}")}
+PLATFORM=${PLATFORM:-mlp1}
+TOOLS=${USERDATA_PATH:-$GAMES/.userdata/$PLATFORM}/portmaster
+
+mounted() { grep -Fq " $1 " /proc/mounts; }
+warn() { echo "pm-floor: $*" >&2; }
+
+# A launch's own mount namespace (Jawaka's for a port, the PortMaster pak's
+# "unshare -m" for its menu): mounts made in it end with the launch. Mounts
+# under /roms are made only there, so none outlives a launch and holds the
+# second card busy (storage/jawakad unmounts /roms when the card is taken out).
+private_ns() {
+	[ "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ]
+}
+
+# /roms/ports to bind onto, without writing to the second card: with a card at
+# /roms that has no ports folder, a tmpfs covers /roms in this namespace with
+# the card's own entries bound back on it, and the folder is made there.
+ports_mountpoint() {
+	[ -d /roms/ports ] && return 0
+	mounted /roms || return 1
+	card=/run/pm-floor/card
+	mkdir -p "$card" && mount --bind /roms "$card" || return 1
+	if ! mount -t tmpfs -o mode=755,size=64k pm-floor /roms; then
+		umount "$card"
+		return 1
+	fi
+	for e in "$card"/* "$card"/.[!.]* "$card"/..?*; do
+		[ -e "$e" ] || continue
+		n=${e##*/}
+		if [ -d "$e" ]; then mkdir "/roms/$n"; else : > "/roms/$n"; fi &&
+			mount --bind "$e" "/roms/$n" || warn "couldn't show $n from the second card"
+	done
+	mkdir /roms/ports
+}
+
+# The ports folder on /roms/ports. Not having it is no error here: a launch
+# that needs it checks for it and says so.
+bind_ports() {
+	ports=$1
+	if ! private_ns; then
+		warn "/roms/ports left as it is: not in a launch's own mount namespace"
+		return 0
+	fi
+	if [ ! -d "$ports" ] && ! mkdir -p "$ports" 2> /dev/null; then
+		warn "no ports folder at $ports, and it can't be made (a read-only card?)"
+		return 0
+	fi
+	if mounted /roms/ports; then
+		source_id=$(stat -c '%d:%i' "$ports") && mount_id=$(stat -c '%d:%i' /roms/ports) || return 0
+		[ "$source_id" = "$mount_id" ] && return 0
+		if ! umount /roms/ports; then
+			warn "/roms/ports is busy with another folder"
+			return 0
+		fi
+	fi
+	if ! ports_mountpoint; then
+		warn "no /roms/ports to bind $ports onto"
+		return 0
+	fi
+	mount --bind "$ports" /roms/ports || warn "couldn't bind $ports onto /roms/ports"
+}
+
+start() {
+	ports=${1:-${ROMS_PATH:-$GAMES/Roms}/PORTS}
+	# Westonpack's XWayland needs the standard Unix socket directories.
+	mkdir -p -m 1777 /tmp/.X11-unix /tmp/.ICE-unix || warn "no /tmp/.X11-unix"
+	# 1,379 ports log through "exec > >(tee log.txt)", which needs /dev/fd;
+	# xylem's inittab doesn't make it.
+	[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+	[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin
+	[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout
+	[ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr
+	# PortMaster itself lives on LEAF: without it nothing else is any use
+	if mounted "$GAMES" && ! mounted /opt/tools; then
+		if ! { mkdir -p "$TOOLS" /opt/tools && mount --bind "$TOOLS" /opt/tools; }; then
+			warn "couldn't bind $TOOLS onto /opt/tools"
+			return 1
+		fi
+	fi
+	if mounted "$GAMES" || mounted /roms; then
+		bind_ports "$ports"
+	fi
+	mounted "$DATA" && mkdir -p "$DATA/portmaster/home"
+	# Swap in memory, unless something has set some up: 1 GB of RAM is little
+	# for some ports. It costs nothing until it's used.
+	if [ -e /sys/block/zram0/disksize ] && ! grep -q '^/' /proc/swaps; then
+		kb=$(awk '/^MemTotal:/ { print int($2 / 2) }' /proc/meminfo)
+		echo "${kb}K" > /sys/block/zram0/disksize && mkswap /dev/zram0 > /dev/null &&
+			swapon -p 100 /dev/zram0
+	fi
+	# Old 32-bit programs' SWP instruction, emulated only once asked (with
+	# CONFIG_SWP_EMULATION; the others of its kind are emulated by default)
+	[ -e /proc/sys/abi/swp ] && echo 1 > /proc/sys/abi/swp
+	[ -e /dev/uinput ] && chmod 666 /dev/uinput
+	true
+}
+
+# The folders only: the swap stays for whatever is in it. A launch's own
+# namespace takes its mounts with it; this is for a start made by hand.
+stop() {
+	for m in /roms/ports /opt/tools; do mounted "$m" && umount "$m"; done
+	true
+}
+
+status() {
+	for m in /roms/ports /opt/tools; do
+		mounted "$m" && echo "$m: mounted" || echo "$m: not mounted"
+	done
+	grep -q '^/dev/zram0' /proc/swaps && echo "zram swap: on" || echo "zram swap: off"
+}
+
+case "${1:-}" in
+start) start "${2:-}" ;;
+stop | status) "$1" ;;
+*)
+	echo "pm-floor start [PORTS_DIR] | stop | status" >&2
+	exit 2
+	;;
+esac
