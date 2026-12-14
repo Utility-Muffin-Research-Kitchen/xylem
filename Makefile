@@ -154,7 +154,7 @@ endif
 OUTPUT := /work/output-$(BOARD)
 CARD := out/xylem-$(BOARD)$(if $(DEV),-dev,$(if $(strip $(LEAF_ZIP)),-leaf)).img
 
-.PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader lib32 shell clean copy-out update
+.PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader lib32 legal-info shell clean copy-out update
 
 all: image
 
@@ -230,6 +230,25 @@ bootloader: board builder volume
 # LIB32=1.
 lib32: builder volume
 	$(DOCKER_RUN) sh /src/scripts/build-lib32.sh
+
+# Legal info and corresponding source archives for BOARD (plus out/legal-info-lib32
+# when LIB32=1). Merges cached toolchain SDK legal-info when using the
+# prebuilt external toolchain.
+legal-info: board builder volume
+	$(DOCKER_RUN) sh /src/scripts/legal-info.sh $(BOARD)
+	mkdir -p out
+	docker run --rm -v $(VOLUME):/work -v $(CURDIR)/out:/out --user root $(IMAGE) sh -c '\
+		set -e; \
+		copy_dir() { \
+			rm -rf "$$2.part"; cp -a "$$1" "$$2.part"; \
+			chown -R $(shell id -u):$(shell id -g) "$$2.part"; \
+			rm -rf "$$2"; mv "$$2.part" "$$2"; \
+		}; \
+		copy_dir /work/legal-info-stage-$(BOARD) /out/legal-info-$(BOARD); \
+		if [ -d /work/legal-info-stage-lib32 ]; then \
+			copy_dir /work/legal-info-stage-lib32 /out/legal-info-lib32; \
+		fi'
+	@echo "legal-info: wrote out/legal-info-$(BOARD)$(if $(filter 1,$(LIB32)), and out/legal-info-lib32)"
 
 shell: builder volume
 	docker run --rm -it -v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE) bash
