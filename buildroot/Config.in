@@ -10,6 +10,14 @@ config BR2_XYLEM_BOARD
 	  that folder, and scripts/build.sh checks it against the board asked
 	  for.
 
+config BR2_XYLEM_GLIBC_UTILS
+	bool "xylem: install glibc target utilities from prebuilt toolchain"
+	depends on BR2_TOOLCHAIN_EXTERNAL
+	help
+	  Install getconf, ldd, and ldconfig from the prebuilt external
+	  toolchain's glibc-utils archive when Buildroot's own
+	  BR2_PACKAGE_GLIBC_UTILS is unavailable.
+
 source "$BR2_EXTERNAL_XYLEM_PATH/package/xylem-splash/Config.in"
 source "$BR2_EXTERNAL_XYLEM_PATH/package/xylem-tools/Config.in"
 source "$BR2_EXTERNAL_XYLEM_PATH/package/mesa3d-xylem/Config.in"

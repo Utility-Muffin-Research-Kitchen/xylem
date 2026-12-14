@@ -17,6 +17,10 @@
 # (scripts/build.sh).
 IMAGE := xylem-builder
 VOLUME := xylem-work
+CACHE_VOLUME := xylem-cache
+JOBS :=
+LOAD :=
+INTERNAL_TOOLCHAIN :=
 BOARD := rgdsplus
 DEV :=
 # DEV=1 is a development image; left out, or DEV=0, a release. Anything else
@@ -91,17 +95,21 @@ endif
 OUTPUT := /work/output-$(BOARD)
 CARD := out/xylem-$(BOARD)$(if $(DEV),-dev).img
 
-.PHONY: all builder volume board image rebuild toolchain linux-rebuild bootloader shell clean copy-out
+.PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader shell clean copy-out
 
 all: image
 
 builder:
 	docker build -q -t $(IMAGE) docker
 
-# The volume is created owned by root; the build runs as uid 1000
+# The volumes are created owned by root; the build runs as uid 1000
 volume:
 	docker volume create $(VOLUME) >/dev/null
-	docker run --rm -v $(VOLUME):/work --user root $(IMAGE) chown 1000:1000 /work
+	docker volume create $(CACHE_VOLUME) >/dev/null
+	docker run --rm -v $(VOLUME):/work -v $(CACHE_VOLUME):/cache --user root $(IMAGE) sh -c '\
+		[ "$$(stat -c %u /work)" = 1000 ] || chown 1000:1000 /work; \
+		[ "$$(stat -c %u /cache)" = 1000 ] || chown 1000:1000 /cache; \
+		mkdir -p /cache/dl /cache/ccache /cache/toolchain && chown 1000:1000 /cache/dl /cache/ccache /cache/toolchain'
 
 board:
 	@[ -f buildroot/board/$(BOARD)/$(BOARD).config ] || \
@@ -109,7 +117,13 @@ board:
 
 DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION) \
 	-e XYLEM_NAME='$(or $(NAME),$(VERSION))' -e XYLEM_COMMIT=$(COMMIT) \
-	-v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE)
+	-e XYLEM_JOBS=$(JOBS) -e XYLEM_LOAD=$(LOAD) -e XYLEM_INTERNAL_TOOLCHAIN=$(INTERNAL_TOOLCHAIN) \
+	-e XYLEM_BUILDER_ID="$$(docker image inspect -f '{{join .RootFS.Layers ","}}' $(IMAGE) 2>/dev/null || true)" \
+	-e BR2_DL_DIR=/cache/dl \
+	-e BR2_CCACHE_DIR=/cache/ccache -e BR_CACHE_DIR=/cache/ccache -e CCACHE_DIR=/cache/ccache \
+	-e "CCACHE_COMPILERCHECK=/src/scripts/ccache-compilercheck.sh %compiler%" -e CCACHE_NOHASHDIR=1 \
+	$(if $(DEV),,$(if $(and $(filter-out dev,$(VERSION)),$(strip $(VERSION))),-e CCACHE_RECACHE=1)) \
+	-v $(CURDIR):/src:ro -v $(VOLUME):/work -v $(CACHE_VOLUME):/cache $(IMAGE)
 
 # The card image: the base system, kernel and device tree, with the board's
 # committed bootloader (make bootloader builds it again).
@@ -122,10 +136,15 @@ image: board builder volume
 		echo "$(CARD): a release, with no SSH key and no SSH at boot. For an image you can log in to: make DEV=1"; \
 	fi
 
-# Just the cross-toolchain: the long first build, run on its own so the rest
-# builds fast afterwards.
-toolchain: board builder volume
-	$(DOCKER_RUN) sh /src/scripts/build.sh $(BOARD) toolchain
+# Prebuild the bare external aarch64 toolchain in /cache/toolchain.
+toolchain: builder volume
+	$(DOCKER_RUN) sh /src/scripts/toolchain.sh
+
+ccache-stats: builder volume
+	$(DOCKER_RUN) sh -c '\
+		cc=$$(find /work -maxdepth 4 -path "*/host/bin/ccache" 2>/dev/null | head -1); \
+		if [ -n "$$cc" ]; then "$$cc" -s; else echo "ccache-stats: no built ccache binary in $(VOLUME) yet"; fi; \
+		du -sh /cache/dl /cache/ccache /cache/toolchain 2>/dev/null || true'
 
 # The kernel again from its source. build.sh already rebuilds it when its
 # patches, config or device tree change; this is for anything else.
@@ -185,6 +204,9 @@ rebuild: board builder volume
 	docker run --rm -v $(VOLUME):/work $(IMAGE) rm -rf $(OUTPUT)
 	$(MAKE) image
 
+# Keep $(CACHE_VOLUME) (xylem-cache: downloads, ccache, and prebuilt toolchain)
+# across `make clean` so clean rebuilds stay fast; remove it explicitly with
+# `docker volume rm $(CACHE_VOLUME)` when needed.
 clean:
 	docker volume rm $(VOLUME) 2>/dev/null || true
 	rm -rf out

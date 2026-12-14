@@ -11,10 +11,12 @@
 # kernels).
 #
 # Built, never installed in the root: the system's graphics (Weston, SDL, the
-# blob's hook) build against its headers and link libraries, and at run time
-# get the Mali blob through its wrappers, which libmali-xylem puts under the
-# same names. Panfrost is built only because EGL and GBM want a driver; it is
-# in no image.
+# blob's hook) build against its headers, .pc files, and linkable SONAME stubs,
+# and at run time get the Mali blob through its wrappers, which libmali-xylem
+# puts under the same names. Mesa 25.0.7's meson.build disables shared-glapi
+# and EGL unless at least one Gallium driver is enabled (with_dri requires
+# with_gallium), so softpipe is built instead of Panfrost (skipping all
+# Midgard/Bifrost/Valhall shader compilers) with shader-cache disabled.
 MESA3D_XYLEM_VERSION = 25.0.7
 MESA3D_XYLEM_SOURCE = mesa-$(MESA3D_XYLEM_VERSION).tar.xz
 MESA3D_XYLEM_SITE = https://archive.mesa3d.org
@@ -44,7 +46,7 @@ endif
 
 MESA3D_XYLEM_CONF_OPTS = \
 	-Dplatforms=wayland \
-	-Dgallium-drivers=panfrost \
+	-Dgallium-drivers=softpipe \
 	-Dvulkan-drivers= \
 	-Degl=enabled \
 	-Dgbm=enabled \
@@ -54,7 +56,7 @@ MESA3D_XYLEM_CONF_OPTS = \
 	-Dglx=disabled \
 	-Dglvnd=disabled \
 	-Dllvm=disabled \
-	-Dshader-cache=enabled \
+	-Dshader-cache=disabled \
 	-Dxmlconfig=disabled \
 	-Dexpat=enabled \
 	-Dzstd=disabled \
