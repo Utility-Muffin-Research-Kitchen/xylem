@@ -10,10 +10,17 @@ set -eu
 OUTPUT=$1 BOARD=$2 CHAIN=$3 OWNER=$4
 I=$OUTPUT/images
 
-[ "$(cat "$I/xylem-variant" 2> /dev/null)" = release ] || {
+case $(cat "$I/xylem-variant" 2> /dev/null) in
+release) ;;
+release-leaf)
+	echo "update: $OUTPUT carries a Leaf zip (LEAF_ZIP); build without LEAF_ZIP before running make update" >&2
+	exit 1
+	;;
+*)
 	echo "update: $OUTPUT is not a release build (DEV=1 or incomplete); build a release first" >&2
 	exit 1
-}
+	;;
+esac
 case $CHAIN in
 mainline) kernel=Image.lz4 script=boot.scr ;;
 rkuboot) kernel=Image.gz script=rkuboot.scr ;;

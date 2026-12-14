@@ -109,22 +109,28 @@ if [ "$2" = mounted ]; then
 	check "the power button turns it off" 'wait_for 3 powered_off'
 	finish
 
-	for what in usb-storage leaf-off; do
-		echo "== $what: no watcher, the power button left alone"
-		case $what in
-		usb-storage) mkdir -p /run/xylem && : > /run/xylem/usb-storage ;;
-		leaf-off) mkdir -p /data/xylem && : > /data/xylem/leaf-off ;;
-		esac
-		start
-		sleep 3
-		check "no key watcher" '[ $(watchers) = 0 ]'
-		check "no screen of leaf's" '[ ! -s $T/screens ]'
-		press 116
-		sleep 3
-		check "not turned off" '! powered_off'
-		finish
-		rm -f /run/xylem/usb-storage /data/xylem/leaf-off
-	done
+	echo "== usb-storage: no watcher, the power button left alone"
+	mkdir -p /run/xylem && : > /run/xylem/usb-storage
+	start
+	sleep 3
+	check "no key watcher" '[ $(watchers) = 0 ]'
+	check "no screen of leaf's" '[ ! -s $T/screens ]'
+	press 116
+	sleep 3
+	check "not turned off" '! powered_off'
+	finish
+	rm -f /run/xylem/usb-storage
+
+	echo "== leaf-off: watcher runs with no screen, power button turns it off"
+	mkdir -p /data/xylem && : > /data/xylem/leaf-off
+	start
+	check "a key watcher runs" 'wait_for 3 "[ \$(watchers) = 1 ]"'
+	check "no screen of leaf's before press" '[ ! -s $T/screens ]'
+	press 116
+	check "the power button turns it off" 'wait_for 3 powered_off'
+	check "the watcher is stopped" 'wait_for 2 "[ \$(watchers) = 0 ]"'
+	finish
+	rm -f /data/xylem/leaf-off
 else
 	echo "== the LEAF drive needs repair (not mounted, held): the power button turns it off"
 	mkdir -p /data/leaf/storage-repair/holds

@@ -320,13 +320,14 @@ Leaf isn't on the card: copy a Leaf zip to the LEAF drive and restart (or stage 
 				;;
 			esac
 		fi
-		off_screen=
+		watch_power=
 		case $why in
-		"no Leaf on the card"*) no_leaf_screen; off_screen=1 ;;
-		"the LEAF drive needs repair"*) repair_screen; off_screen=1 ;;
+		"no Leaf on the card"*) no_leaf_screen; watch_power=1 ;;
+		"the LEAF drive needs repair"*) repair_screen; watch_power=1 ;;
+		"off ("*) watch_power=1 ;;
 		esac
 		boot_done "nothing to start ($why)"
-		if [ -n "$off_screen" ] && watch_keys; then
+		if [ -n "$watch_power" ] && watch_keys; then
 			power_pressed && turn_off
 		else
 			unwatch_keys
@@ -430,6 +431,7 @@ weston_stop() {
 # remount of the root fails while they run: the next boot then replays the
 # root's journal.
 shutdown() {
+	unwatch_keys
 	stop
 	weston_stop
 }
