@@ -30,6 +30,9 @@ override DEV := $(filter 1,$(DEV))
 # built from ("-dirty" with changes that aren't committed).
 VERSION :=
 NAME :=
+ifneq ($(findstring $$,$(value NAME)),)
+$(error NAME=$(value NAME): NAME must be a single line without quotes or shell characters)
+endif
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell test -z "$$(git status --porcelain 2>/dev/null)" || echo -dirty)
 _xylem_sp := $(subst ,, )
 _xylem_tab := $(subst ,,	)
@@ -64,7 +67,8 @@ _xylem_dq := "
 _xylem_sq := '
 _xylem_bs := $(strip \ )
 _xylem_bt := `
-ifneq ($(findstring $(_xylem_dq),$(NAME))$(findstring $(_xylem_sq),$(NAME))$(findstring $(_xylem_bs),$(NAME))$(findstring $(_xylem_bt),$(NAME))$(findstring $$,$(NAME))$(findstring $(_xylem_nl),$(NAME)),)
+# '$' is already checked above via $(value NAME) before expansion.
+ifneq ($(findstring $(_xylem_dq),$(NAME))$(findstring $(_xylem_sq),$(NAME))$(findstring $(_xylem_bs),$(NAME))$(findstring $(_xylem_bt),$(NAME))$(findstring $(_xylem_nl),$(NAME)),)
 $(error NAME=$(NAME): NAME must be a single line without quotes or shell characters)
 endif
 ifeq ($(strip $(NAME)),)
