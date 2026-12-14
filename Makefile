@@ -21,6 +21,7 @@ CACHE_VOLUME := xylem-cache
 JOBS :=
 LOAD :=
 INTERNAL_TOOLCHAIN :=
+LIB32_REBUILD :=
 BOARD := rgdsplus
 DEV :=
 CHAIN := mainline
@@ -167,7 +168,7 @@ volume:
 	docker run --rm -v $(VOLUME):/work -v $(CACHE_VOLUME):/cache --user root $(IMAGE) sh -c '\
 		[ "$$(stat -c %u /work)" = 1000 ] || chown 1000:1000 /work; \
 		[ "$$(stat -c %u /cache)" = 1000 ] || chown 1000:1000 /cache; \
-		mkdir -p /cache/dl /cache/ccache /cache/toolchain && chown 1000:1000 /cache/dl /cache/ccache /cache/toolchain'
+		mkdir -p /cache/dl /cache/ccache /cache/toolchain /cache/lib32 && chown 1000:1000 /cache/dl /cache/ccache /cache/toolchain /cache/lib32'
 
 board:
 	@[ -f buildroot/board/$(BOARD)/$(BOARD).config ] || \
@@ -176,7 +177,7 @@ board:
 DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION) \
 	-e XYLEM_NAME='$(or $(NAME),$(VERSION))' -e XYLEM_COMMIT=$(COMMIT) \
 	-e XYLEM_LEAF=$(LEAF) -e XYLEM_LEAF_ZIP='$(_xylem_leaf_zip_rel)' \
-	-e XYLEM_PORTMASTER=$(PORTMASTER) -e XYLEM_LIB32=$(LIB32) \
+	-e XYLEM_PORTMASTER=$(PORTMASTER) -e XYLEM_LIB32=$(LIB32) -e XYLEM_LIB32_REBUILD=$(LIB32_REBUILD) \
 	-e XYLEM_JOBS=$(JOBS) -e XYLEM_LOAD=$(LOAD) -e XYLEM_INTERNAL_TOOLCHAIN=$(INTERNAL_TOOLCHAIN) \
 	-e XYLEM_BUILDER_ID="$$(docker image inspect -f '{{join .RootFS.Layers ","}}' $(IMAGE) 2>/dev/null || true)" \
 	-e BR2_DL_DIR=/cache/dl \
@@ -204,7 +205,7 @@ ccache-stats: builder volume
 	$(DOCKER_RUN) sh -c '\
 		cc=$$(find /work -maxdepth 4 -path "*/host/bin/ccache" 2>/dev/null | head -1); \
 		if [ -n "$$cc" ]; then "$$cc" -s; else echo "ccache-stats: no built ccache binary in $(VOLUME) yet"; fi; \
-		du -sh /cache/dl /cache/ccache /cache/toolchain 2>/dev/null || true'
+		du -sh /cache/dl /cache/ccache /cache/toolchain /cache/lib32 2>/dev/null || true'
 
 # The kernel again from its source. build.sh already rebuilds it when its
 # patches, config or device tree change; this is for anything else.

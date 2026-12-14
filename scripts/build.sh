@@ -342,16 +342,15 @@ if grep -qx 'BR2_PACKAGE_GLIBC_UTILS=y' "$OUTPUT/.config" && built glibc &&
 	make -C "$OUTPUT" glibc-reinstall
 fi
 
-LIB32_TAR=${XYLEM_LIB32_TAR:-/work/output-lib32/images/lib32.tar}
 export XYLEM_LIB32="$LIB32"
-export XYLEM_LIB32_TAR="$LIB32_TAR"
 if [ "$LIB32" = 1 ] && [ "${1:-all}" != toolchain ]; then
-	lib32_hash=$(hash_of "$X/common/lib32.config" "$X/common/patches-portmaster/sdl2" "$X/package/libmali-xylem" "$X/package/box86-xylem" /src/scripts/build-lib32.sh)
-	lib32_stamp=$(dirname "$LIB32_TAR")/.xylem-lib32-hash
-	if [ ! -f "$LIB32_TAR" ] || [ "$(cat "$lib32_stamp" 2>/dev/null || true)" != "$lib32_hash" ]; then
-		echo "build: building the 32-bit library root"
-		sh /src/scripts/build-lib32.sh
+	if [ -z "${XYLEM_LIB32_TAR:-}" ]; then
+		LIB32_TAR=$(sh /src/scripts/build-lib32.sh --ensure)
+	else
+		LIB32_TAR=$XYLEM_LIB32_TAR
+		[ -f "$LIB32_TAR" ] || die "missing XYLEM_LIB32_TAR at $LIB32_TAR"
 	fi
+	export XYLEM_LIB32_TAR="$LIB32_TAR"
 fi
 
 # The boot script, which host-uboot-tools makes from the board's boot.cmd.

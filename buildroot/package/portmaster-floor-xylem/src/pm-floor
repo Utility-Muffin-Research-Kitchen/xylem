@@ -84,7 +84,7 @@ start() {
 	# Westonpack's XWayland needs the standard Unix socket directories.
 	mkdir -p -m 1777 /tmp/.X11-unix /tmp/.ICE-unix || warn "no /tmp/.X11-unix"
 	# 1,379 ports log through "exec > >(tee log.txt)", which needs /dev/fd;
-	# xylem's inittab doesn't make it (S15devfd does as well)
+	# xylem's inittab doesn't make it.
 	[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
 	[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin
 	[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout

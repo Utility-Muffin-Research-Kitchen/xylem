@@ -36,10 +36,10 @@ check() { d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
 # ── Rootfs contents ─────────────────────────────────────────────────────
 . /etc/xylem/board 2> /dev/null || XYLEM_BOARD=
 check "/etc/xylem/board sets XYLEM_BOARD" [ -n "$XYLEM_BOARD" ]
-check "pm-floor, systemctl, retroarch installed" \
-	sh -c '[ -x /usr/bin/pm-floor ] && [ -x /usr/bin/systemctl ] && [ -x /usr/bin/retroarch ]'
-check "S15devfd creates /dev/fd and std stream links" \
-	sh -c 'rm -f /dev/fd /dev/stdin /dev/stdout /dev/stderr && /etc/init.d/S15devfd start && sleep 0.2 && [ -L /dev/fd ] && [ -L /dev/stdin ] && [ -L /dev/stdout ] && [ -L /dev/stderr ]'
+check "pm-floor, systemctl, retroarch installed (no boot-time S15devfd)" \
+	sh -c '[ -x /usr/bin/pm-floor ] && [ -x /usr/bin/systemctl ] && [ -x /usr/bin/retroarch ] && [ ! -e /etc/init.d/S15devfd ]'
+check "pm-floor start creates /dev/fd and std stream links" \
+	sh -c 'rm -f /dev/fd /dev/stdin /dev/stdout /dev/stderr && /usr/bin/pm-floor start >/dev/null 2>&1; [ -L /dev/fd ] && [ -L /dev/stdin ] && [ -L /dev/stdout ] && [ -L /dev/stderr ]'
 check "GNU PATH in profile.d and env keeps BusyBox /bin/sh" \
 	sh -c '. /usr/share/portmaster-floor/env && [ "${PATH%%:*}" = /usr/gnu/bin ] && tar --version | grep -q "GNU tar" && stat --version | grep -q "GNU coreutils" && [ -L /bin/sh ]'
 check "systemctl stub answers 4 for queries and 0 for actions" \
