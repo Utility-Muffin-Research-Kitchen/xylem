@@ -165,6 +165,13 @@ static int open_all(int *fds)
 	return n;
 }
 
+/* Drop a disconnected or failed device fd so poll() stops returning for it. */
+static void drop_fd(struct pollfd *p, int *n, int idx)
+{
+	close(p[idx].fd);
+	p[idx] = p[--(*n)];
+}
+
 /* Presses on any device, each code printed on its own line: until the first
    one when once is set (false if MS runs out first), else for good */
 static int presses(long ms, int once)
@@ -173,6 +180,8 @@ static int presses(long ms, int once)
 	struct pollfd p[MAX_DEVICES];
 	long deadline = ms >= 0 ? now_ms() + ms : 0;
 
+	if (!n)
+		return 1;
 	for (int i = 0; i < n; i++)
 		p[i] = (struct pollfd){ .fd = fds[i], .events = POLLIN };
 	for (;;) {
@@ -183,25 +192,34 @@ static int presses(long ms, int once)
 		if (poll(p, n, (int)left) < 0 && errno != EINTR)
 			return 1;
 		for (int i = 0; i < n; i++) {
-			struct input_event ev[16];
-			ssize_t got;
+			int dead = (p[i].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
 
-			if (!(p[i].revents & POLLIN))
-				continue;
-			while ((got = read(p[i].fd, ev, sizeof(ev))) > 0)
-				for (size_t j = 0; j < (size_t)got / sizeof(ev[0]); j++) {
-					char line[16];
-					int len;
+			if (p[i].revents & POLLIN) {
+				struct input_event ev[16];
+				ssize_t got;
 
-					if (ev[j].type != EV_KEY || ev[j].value != 1)
-						continue;
-					/* Straight to the file, unbuffered, for a reader polling it */
-					len = snprintf(line, sizeof(line), "%u\n", ev[j].code);
-					if (write(1, line, len) != len)
-						return 1;
-					if (once)
-						return 0;
-				}
+				while ((got = read(p[i].fd, ev, sizeof(ev))) > 0)
+					for (size_t j = 0; j < (size_t)got / sizeof(ev[0]); j++) {
+						char line[16];
+						int len;
+
+						if (ev[j].type != EV_KEY || ev[j].value != 1)
+							continue;
+						/* Straight to the file, unbuffered, for a reader polling it */
+						len = snprintf(line, sizeof(line), "%u\n", ev[j].code);
+						if (write(1, line, len) != len)
+							return 1;
+						if (once)
+							return 0;
+					}
+				if (got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+					dead = 1;
+			}
+			if (dead) {
+				drop_fd(p, &n, i--);
+				if (!n)
+					return 1;
+			}
 		}
 	}
 }
@@ -246,26 +264,35 @@ static int press(int code)
 		if (poll(p, n, -1) < 0 && errno != EINTR)
 			return 1;
 		for (int i = 0; i < n; i++) {
-			struct input_event ev[16];
-			ssize_t got;
+			int dead = (p[i].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
 
-			if (!(p[i].revents & POLLIN))
-				continue;
-			while ((got = read(p[i].fd, ev, sizeof(ev))) > 0)
-				for (size_t j = 0; j < (size_t)got / sizeof(ev[0]); j++) {
-					long now;
+			if (p[i].revents & POLLIN) {
+				struct input_event ev[16];
+				ssize_t got;
 
-					if (ev[j].type != EV_KEY || ev[j].code != code || ev[j].value != 1)
-						continue;
-					/* More than 100 ms asleep since the last look: this press
-					   woke the unit */
-					now = asleep_ms();
-					if (now - slept > 100) {
-						slept = now;
-						continue;
+				while ((got = read(p[i].fd, ev, sizeof(ev))) > 0)
+					for (size_t j = 0; j < (size_t)got / sizeof(ev[0]); j++) {
+						long now;
+
+						if (ev[j].type != EV_KEY || ev[j].code != code || ev[j].value != 1)
+							continue;
+						/* More than 100 ms asleep since the last look: this press
+						   woke the unit */
+						now = asleep_ms();
+						if (now - slept > 100) {
+							slept = now;
+							continue;
+						}
+						return 0;
 					}
-					return 0;
-				}
+				if (got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+					dead = 1;
+			}
+			if (dead) {
+				drop_fd(p, &n, i--);
+				if (!n)
+					return 1;
+			}
 		}
 	}
 }
