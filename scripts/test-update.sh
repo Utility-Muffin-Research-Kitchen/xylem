@@ -358,6 +358,7 @@ linux() {
 	XYLEM_UPDATE_DISK=$DISK XYLEM_UPDATE_CMDLINE=/run/cmdline XYLEM_UPDATE_RAM=/run/ram \
 		XYLEM_UPDATE_KMSG=/run/kmsg XYLEM_UPDATE_RESTART=': > /run/restarted' XYLEM_UPDATE_SCREEN=true \
 		XYLEM_UPDATE_PAUSE=0 XYLEM_UPDATE_CUT=${CUT:-} XYLEM_UPDATE_KERNEL_RELEASE=$KREL \
+		XYLEM_UPDATE_NO_DROP_CACHES=1 \
 		setsid -w chroot $T/r /usr/sbin/xylem-update boot
 	CODE=$?
 	[ ! -e $T/r/run/restarted ] || RESTARTED=1

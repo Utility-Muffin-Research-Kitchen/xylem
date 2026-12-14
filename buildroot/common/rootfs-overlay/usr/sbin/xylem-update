@@ -50,8 +50,9 @@
 #
 # For tests (scripts/test-update.sh) the places can be moved, the reserved
 # RAM page is a file (XYLEM_UPDATE_RAM), the restart a command
-# (XYLEM_UPDATE_RESTART), and XYLEM_UPDATE_CUT names a step at which the
-# script and everything it started are killed, as a power cut would stop them.
+# (XYLEM_UPDATE_RESTART), XYLEM_UPDATE_NO_DROP_CACHES skips drop_caches, and
+# XYLEM_UPDATE_CUT names a step at which the script and everything it started
+# are killed, as a power cut would stop them.
 set -u
 
 DATA=${XYLEM_UPDATE_DATA:-/data}
@@ -63,9 +64,10 @@ RAM=${XYLEM_UPDATE_RAM:-}
 DISK=${XYLEM_UPDATE_DISK:-}
 RESTART=${XYLEM_UPDATE_RESTART:-}
 CUT=${XYLEM_UPDATE_CUT:-}
+NO_DROP_CACHES=${XYLEM_UPDATE_NO_DROP_CACHES:-}
 # The running kernel's release, whose modules a healthy root has (tests name
-# the root's own: the container's kernel isn't the unit's)
-KERNEL_RELEASE=${XYLEM_UPDATE_KERNEL_RELEASE:-$(uname -r)}
+# the root's own: the container's kernel isn't the unit's); resolved in healthy()
+KERNEL_RELEASE=${XYLEM_UPDATE_KERNEL_RELEASE:-}
 SCREEN=${XYLEM_UPDATE_SCREEN:-xylem-screen}
 BOARD_FILE=/etc/xylem/board
 VERSION_FILE=/etc/xylem/version
@@ -415,10 +417,11 @@ apply() {
 		done
 	} || { fail "couldn't write slot $X"; return 1; }
 	cut_here written
-	# Read back from the card, not the page cache (skip in simulated boots where
-	# RAM is a test file, or it evicts the entire Docker VM cache each run)
+	# Read back from the card, not the page cache (tests set
+	# XYLEM_UPDATE_NO_DROP_CACHES so they don't evict the Docker VM cache each
+	# run)
 	sync
-	[ -n "$RAM" ] || echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
+	[ -n "$NO_DROP_CACHES" ] || echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
 	got=$({
 		i=0
 		while [ $i -lt $n ]; do
@@ -440,7 +443,7 @@ apply() {
 		{ fail "couldn't write the boot partition"; return 1; }
 	cut_here boot-new
 	sync
-	[ -n "$RAM" ] || echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
+	[ -n "$NO_DROP_CACHES" ] || echo 3 > /proc/sys/vm/drop_caches 2> /dev/null
 	for m in kernel:$KERNEL devicetree:$XYLEM_DTB; do
 		want=$(echo "$M_LIST" | sed -n "s/^${m%%:*} [0-9]* \([0-9a-f]*\)\$/\1/p")
 		[ "$(sha256sum < "$d${m#*:}.new" | cut -c1-64)" = "$want" ] ||
@@ -483,6 +486,7 @@ healthy() {
 	[ -n "$ldso" ] || { WHY="no dynamic loader"; return 1; }
 	# Modules for the kernel that booted it (Eric, 2026-12-11): a root built
 	# with another kernel than the one beside it doesn't confirm
+	[ -n "$KERNEL_RELEASE" ] || KERNEL_RELEASE=$(uname -r)
 	[ -d "/lib/modules/$KERNEL_RELEASE" ] || { WHY="no modules for the kernel it runs ($KERNEL_RELEASE)"; return 1; }
 	for h in $HEALTH; do
 		[ -e "$h" ] || { WHY="no $h"; return 1; }
@@ -615,6 +619,24 @@ apply_from_leaf() {
 }
 
 boot() {
+	# Plain-shell fast path for normal boots: no state file, no *.xup on
+	# LEAF, and not a kernel/DTB trial (xylem.try=1) means nothing to
+	# confirm, recover, roll back, or apply.
+	if [ ! -e "$STATE/state" ]; then
+		_cmdline=
+		[ ! -r "${XYLEM_UPDATE_CMDLINE:-/proc/cmdline}" ] ||
+			read -r _cmdline < "${XYLEM_UPDATE_CMDLINE:-/proc/cmdline}" || :
+		case $_cmdline in
+		*xylem.try=1*) ;;
+		*)
+			have=
+			for f in "$LEAF"/*.[xX][uU][pP]; do
+				[ -f "$f" ] && { have=1; break; }
+			done
+			[ -n "$have" ] || return 0
+			;;
+		esac
+	fi
 	mountpoint -q "$DATA" || return 0
 	read_cmdline
 	[ -n "$SLOT" ] || return 0

@@ -40,7 +40,10 @@
 # (rootfs_b), its kernel and device tree under /b/. /slot-b marks root B as
 # the confirmed slot; /try-X asks for one trial of slot X, which goes ahead
 # only when this script writes /tried-X first. Only in the main run of a
-# boot (run_main): a boot after one that died takes the confirmed slot.
+# boot (run_main): when a previous boot died, boot.scr clears the boot flag
+# and skips to boot.good.scr, which then sees the flag cleared (run_main=1)
+# and boots the confirmed slot (or a pending /try-X that has no /tried-X yet,
+# which the updater asked for).
 setexpr.l bootflag *0x30040000
 setenv run_main 1
 if test "${bootflag}" = 58594c42 && test "${armed}" != 1; then mw.l 0x30040000 0; setenv lastboot unfinished; setenv run_main 0; fi

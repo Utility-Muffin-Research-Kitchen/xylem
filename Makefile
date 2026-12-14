@@ -207,7 +207,8 @@ rebuild: board builder volume
 
 # The update file beside the release card (scripts/update-pack.sh), from the
 # last release build: out/xylem-BOARD-CHAIN-VERSION.xup, checked against the
-# volume's copy as copy-out checks the card. Refuses DEV=1 / version=dev builds.
+# volume's copy as copy-out checks the card. Removes earlier .xup files for the
+# same BOARD and CHAIN from out/ and the volume. Refuses DEV=1 / version=dev builds.
 update: board builder volume
 	@if [ -n "$(DEV)" ]; then \
 		echo "update: DEV=1 builds aren't updates" >&2; exit 1; \

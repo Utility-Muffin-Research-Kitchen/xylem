@@ -2,7 +2,8 @@
 # Makefile's update target, in the build container: the update file for the
 # release card the last image target made (scripts/update-pack.sh), in the
 # volume's updates/ folder, then copied to out/ and checked against that
-# copy, as copy-out does the card.
+# copy, as copy-out does the card. Replaces any earlier
+# xylem-BOARD-CHAIN-*.xup* in /work/updates and out/.
 #
 #   update-out.sh OUTPUT BOARD CHAIN UID:GID
 set -eu
