@@ -34,8 +34,8 @@ reference only; no xylem work happens in it.
 
 It is one distro for the Rockchip RK356x family of handhelds. What every
 board shares is in `buildroot/common`; a board's folder holds only what is its
-own, and `make BOARD=name` builds its image. The RG DS Plus is the first
-board and the default.
+own, and `make BOARD=name DEV=1` (or `make BOARD=name VERSION=X.Y`) builds its
+image. The RG DS Plus is the first board and the default.
 
 ROCKNIX already supports the RG DS Plus (`rk3568-anbernic-rg-ds-plus.dts`, ALSA
 UCM, input and audio configs), so its kernel patches, config and device tree

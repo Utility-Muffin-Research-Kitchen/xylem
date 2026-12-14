@@ -11,6 +11,59 @@
 # Both come from one build folder, so each step here undoes the other
 # variant's: Buildroot never takes a file out of the root by itself.
 set -eu
+
+version=${XYLEM_VERSION:-}
+name=${XYLEM_NAME:-}
+commit=${XYLEM_COMMIT:-unknown}
+
+if [ -n "${XYLEM_DEV:-}" ]; then
+	: "${version:=dev}"
+	[ "$version" = dev ] || {
+		echo "post-build: DEV=1 cannot set VERSION=$version (a development image always has VERSION_ID=dev)" >&2
+		exit 1
+	}
+	[ -z "$name" ] || [ "$name" = dev ] || {
+		echo "post-build: DEV=1 cannot set NAME=$name" >&2
+		exit 1
+	}
+	name=dev
+else
+	case $version in
+	"" | .* | *. | *..* | *[!0123456789.]*)
+		echo "post-build: release requires VERSION=X.Y (digits and dots, got '$version'); run make DEV=1 for a development image" >&2
+		exit 1
+		;;
+	esac
+	case $commit in
+	"" | unknown | unknown-*)
+		echo "post-build: refusing a release build with unknown git commit ($commit); run from a git checkout or use make DEV=1" >&2
+		exit 1
+		;;
+	*-dirty)
+		echo "post-build: refusing a release build from a dirty tree ($commit); commit or stash changes, or run make DEV=1" >&2
+		exit 1
+		;;
+	esac
+	if [ -z "${commit#"${commit%%[![:space:]]*}"}" ]; then
+		echo "post-build: refusing a release build with blank git commit; run from a git checkout or use make DEV=1" >&2
+		exit 1
+	fi
+	: "${name:=$version}"
+	nl='
+'
+	cr=$(printf '\r')
+	case $name in
+	*\"* | *\'* | *\\* | *\$* | *\`* | *"$nl"* | *"$cr"*)
+		echo "post-build: NAME must be a single line without quotes or shell metacharacters" >&2
+		exit 1
+		;;
+	esac
+	if [ -z "${name#"${name%%[![:space:]]*}"}" ]; then
+		echo "post-build: NAME cannot be blank" >&2
+		exit 1
+	fi
+fi
+
 KEYS=$BR2_EXTERNAL_XYLEM_PATH/../local/authorized_keys
 INITD=$TARGET_DIR/etc/init.d
 
@@ -56,19 +109,18 @@ grep -qx "XYLEM_BOARD=$board" "$TARGET_DIR/etc/xylem/board" 2> /dev/null || {
 }
 
 # What this image is, in place of Buildroot's own os-release: xylem, its
-# version (make VERSION=), the commit it was built from and the board. A
-# frontend adds its own name when one is layered on.
-version=${XYLEM_VERSION:-dev}
-commit=${XYLEM_COMMIT:-unknown}
+# version (make VERSION=), its name (make NAME=, defaulting to VERSION), the
+# commit it was built from and the board. A frontend adds its own name when one
+# is layered on.
 rm -f "$TARGET_DIR/etc/os-release"
 cat > "$TARGET_DIR/usr/lib/os-release" <<EOT
 NAME="xylem"
 ID=xylem
 ID_LIKE=buildroot
-VERSION="$version ($commit)"
+VERSION="$name ($commit)"
 VERSION_ID=$version
 BUILD_ID=$commit
-PRETTY_NAME="xylem $version"
+PRETTY_NAME="xylem $name"
 VARIANT_ID=$board
 EOT
 ln -s ../usr/lib/os-release "$TARGET_DIR/etc/os-release"

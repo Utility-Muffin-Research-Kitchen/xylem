@@ -1,15 +1,16 @@
-# xylem builds in Docker. `make` produces out/xylem-BOARD.img, ready to write
-# to a card at sector 0.
+# xylem builds in Docker.
 #
-#   make                    the RG DS Plus's image (BOARD=rgdsplus, the default)
-#   make BOARD=name         another board's: a folder under buildroot/board
 #   make DEV=1              a development image, out/xylem-BOARD-dev.img
+#   make VERSION=0.2        a release image, out/xylem-BOARD.img (clean tree)
+#   make VERSION=0.2 NAME=beta2
+#                           a named release (VERSION_ID=0.2, VERSION="beta2 (...)")
+#   make BOARD=name         another board's: a folder under buildroot/board
 #
-# The default is a release: no SSH key in it, and no SSH at boot, checked or
-# the build stops (buildroot/common/post-build.sh). DEV=1 bakes in
-# local/authorized_keys and starts dropbear, so the unit can be reached over
-# the cable. The root is the same otherwise, and both come from one build
-# folder.
+# The default is a release: VERSION=X.Y is required, the working tree must be
+# clean, and there is no SSH key or SSH at boot (checked by
+# buildroot/common/post-build.sh). DEV=1 bakes in local/authorized_keys,
+# starts dropbear, allows uncommitted changes, and always uses VERSION=dev.
+# The root is the same otherwise, and both come from one build folder.
 #
 # Each board builds into its own folder in the work volume
 # (/work/output-BOARD), from buildroot/common and buildroot/board/BOARD
@@ -24,10 +25,68 @@ ifneq ($(filter-out 0 1,$(DEV)),)
 $(error DEV=$(DEV): DEV=1 for a development image; leave it out, or DEV=0, for a release)
 endif
 override DEV := $(filter 1,$(DEV))
-# What /etc/os-release says: the image's version, and the commit it was built
-# from ("-dirty" with changes that aren't committed)
-VERSION := dev
+# What /etc/os-release says: VERSION_ID (VERSION), the release name in
+# VERSION / PRETTY_NAME (NAME, defaulting to VERSION), and the commit it was
+# built from ("-dirty" with changes that aren't committed).
+VERSION :=
+NAME :=
+ifneq ($(findstring $$,$(value NAME)),)
+$(error NAME=$(value NAME): NAME must be a single line without quotes or shell characters)
+endif
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell test -z "$$(git status --porcelain 2>/dev/null)" || echo -dirty)
+_xylem_sp := $(subst ,, )
+_xylem_tab := $(subst ,,	)
+_xylem_name_raw := $(subst $(_xylem_sp),_,$(subst $(_xylem_tab),_,$(NAME)))
+
+IMAGE_GOALS := all image rebuild linux-rebuild
+BUILDING_IMAGE := $(if $(MAKECMDGOALS),$(filter $(IMAGE_GOALS),$(MAKECMDGOALS)),all)
+
+ifneq ($(DEV),)
+ifneq ($(VERSION),)
+ifneq ($(VERSION),dev)
+$(error VERSION=$(VERSION): cannot set VERSION with DEV=1 (a development image always uses VERSION=dev))
+endif
+endif
+ifneq ($(_xylem_name_raw),)
+$(error NAME=$(NAME): cannot set NAME with DEV=1)
+endif
+override VERSION := dev
+else
+ifneq ($(VERSION),)
+_xylem_bad_ver := $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(subst .,,$(VERSION))))))))))))
+ifneq ($(_xylem_bad_ver)$(filter .%,$(VERSION))$(filter %.,$(VERSION))$(findstring ..,$(VERSION)),)
+$(error VERSION=$(VERSION): release VERSION must be numbers joined by dots (e.g. VERSION=0.2); run make DEV=1 for a development image)
+endif
+endif
+ifneq ($(_xylem_name_raw),)
+define _xylem_nl
+
+
+endef
+_xylem_dq := "
+_xylem_sq := '
+_xylem_bs := $(strip \ )
+_xylem_bt := `
+# '$' is already checked above via $(value NAME) before expansion.
+ifneq ($(findstring $(_xylem_dq),$(NAME))$(findstring $(_xylem_sq),$(NAME))$(findstring $(_xylem_bs),$(NAME))$(findstring $(_xylem_bt),$(NAME))$(findstring $(_xylem_nl),$(NAME)),)
+$(error NAME=$(NAME): NAME must be a single line without quotes or shell characters)
+endif
+ifeq ($(strip $(NAME)),)
+$(error NAME cannot be blank)
+endif
+endif
+ifneq ($(BUILDING_IMAGE),)
+ifeq ($(VERSION),)
+$(error release build requires VERSION=X.Y (e.g. make VERSION=0.2 or make VERSION=0.2 NAME=beta2); run make DEV=1 for a development image)
+endif
+ifneq ($(if $(strip $(COMMIT)),$(filter unknown%,$(COMMIT)),empty),)
+$(error refusing a release build with unknown git commit ($(COMMIT)); run from a git checkout or use make DEV=1)
+endif
+ifneq ($(filter %-dirty,$(COMMIT)),)
+$(error refusing a release build from a dirty working tree ($(COMMIT)); commit or stash changes, or run make DEV=1)
+endif
+endif
+endif
 
 OUTPUT := /work/output-$(BOARD)
 CARD := out/xylem-$(BOARD)$(if $(DEV),-dev).img
@@ -48,7 +107,8 @@ board:
 	@[ -f buildroot/board/$(BOARD)/$(BOARD).config ] || \
 		{ echo "no board '$(BOARD)': buildroot/board has $$(ls buildroot/board | tr '\n' ' ')" >&2; exit 1; }
 
-DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION) -e XYLEM_COMMIT=$(COMMIT) \
+DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION) \
+	-e XYLEM_NAME='$(or $(NAME),$(VERSION))' -e XYLEM_COMMIT=$(COMMIT) \
 	-v $(CURDIR):/src:ro -v $(VOLUME):/work $(IMAGE)
 
 # The card image: the base system, kernel and device tree, with the board's
@@ -104,7 +164,7 @@ copy-out:
 		case $$(cat $(OUTPUT)/images/xylem-variant 2>/dev/null) in \
 		dev) card=out/xylem-$(BOARD)-dev.img ;; \
 		release) card=out/xylem-$(BOARD).img ;; \
-		*) echo "copy-out: $(OUTPUT)/images has no xylem-variant stamp: the last build did not make the card image; build it again (make)" >&2; exit 1 ;; \
+		*) echo "copy-out: $(OUTPUT)/images has no xylem-variant stamp: the last build did not make the card image; build it again (make DEV=1 or make VERSION=X.Y)" >&2; exit 1 ;; \
 		esac; \
 		rm -f /$$card /$$card.part; \
 		cp --sparse=never $(OUTPUT)/images/sdcard.img /$$card.part; sync; \
