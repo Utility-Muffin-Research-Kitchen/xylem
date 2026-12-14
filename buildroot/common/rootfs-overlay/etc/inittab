@@ -19,6 +19,9 @@
 # The card's data and games partitions (the games one made on the first boot),
 # and the second card: after rcS, so SSH doesn't wait for them
 ::sysinit:/etc/init.d/storage start
+# An update file on the LEAF drive (.xup): applied before any frontend starts,
+# or a trial slot confirmed
+::sysinit:/usr/sbin/xylem-update boot
 # The kernel mounts root read-only (ro in boot.cmd), and it stays read-only
 # (Eric and Helaas, 2026-12-08): nothing writes the root in use, so a power
 # cut can't reach it, and an updater can read a root back as it wrote it.

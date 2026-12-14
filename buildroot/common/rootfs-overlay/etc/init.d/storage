@@ -1,20 +1,21 @@
 #!/bin/sh
-# The card's data and games partitions. The image has boot, root and data
-# (the board's genimage.cfg); on the first boot this keeps 1 GiB after data
-# for the second root an update writes (root B, whose entry the updater
-# adds), then makes the games partition over the rest of the card, whatever
-# its size, and formats it exFAT, so a Mac or a PC can read and write it. A
-# card flashed over keeps the games partition it had: it is added back, not
-# formatted, where this layout puts it or where another layout did (the
-# MLP1's two boot chains, the RG DS Plus's lab and release cards). Every boot
-# after that checks it and mounts it.
+# The card's data and games partitions, and root B's place. The image has
+# boot, root and data (the board's genimage.cfg); on the first boot this adds
+# root B's entry in the 1 GiB kept after data, then makes the games partition
+# over the rest of the card, whatever its size, and formats it exFAT, so a Mac
+# or a PC can read and write it. A card flashed over keeps the games partition
+# it had: it is added back, not formatted, where this layout puts it or where
+# another layout did (the MLP1's two boot chains, the RG DS Plus's lab and
+# release cards). Every boot after that checks it and mounts it.
 #
-#   data    ext4, at /data: state that has to outlive the read-only root and
-#           updates (keys, seeds, marks); journaled, so it mounts after a
-#           power loss as it is
-#   games   exFAT, labelled LEAF, at /mnt/sdcard: the frontend, games, saves
-#   roms    the card in the second slot, if the board has one and a card is
-#           in it: its first partition at /roms
+#   data      ext4, at /data: state that has to outlive the read-only root and
+#             updates (keys, seeds, update state); journaled, so it mounts
+#             after a power loss as it is
+#   rootfs_b  root B, the updater's second root: an empty entry, never mounted
+#             here
+#   games     exFAT, labelled LEAF, at /mnt/sdcard: the frontend, games, saves
+#   roms      the card in the second slot, if the board has one and a card is
+#             in it: its first partition at /roms
 #
 # After plastron's datapart (TortOS), changed for a GPT card, the data
 # partition, and finding partitions by their GPT names rather than numbers.
@@ -74,8 +75,11 @@ USB_STORAGE=${XYLEM_STORAGE_USB:-/run/xylem/usb-storage}
 # can't find it by name until then
 ADDED=${XYLEM_STORAGE_ADDED:-/run/xylem/games-added}
 EXFAT_TYPE=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
-# Root B's name: the updater gives it its entry, in the gap after data
+LINUX_TYPE=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+# Root B's name and fixed PARTUUID, which the boot script roots on as it
+# does on root A's: uuid5(NAMESPACE_URL, "green-genes/rootfs_b")
 ROOTB_NAME=rootfs_b
+ROOTB_UUID=d1a638c0-13cc-57e7-bd9c-35d7ee3fd1e0
 # The second card: where it goes, and the board's file naming its slot
 ROMS_MOUNT=${XYLEM_STORAGE_ROMS:-/roms}
 BOARD_FILE=/etc/xylem/board
@@ -103,10 +107,10 @@ root_disk() {
 }
 
 # The partitions by GPT name (PARTNAME in each partition's uevent): data and
-# its end, games and its start, root B and its place, and the end of the last
-# partition that is neither games nor root B
+# its end, games and its start, root A's size, root B and its place, and the
+# end of the last partition that is neither games nor root B
 find_parts() {
-	DATA= DATA_END= GAMES= GAMES_START= ROOTB= ROOTB_START= ROOTB_SIZE= OTHER_END=0
+	DATA= DATA_END= GAMES= GAMES_START= ROOTA_SIZE= ROOTB= ROOTB_START= ROOTB_SIZE= OTHER_END=0
 	for p in /sys/block/"$DISK"/"$DISK"*; do
 		[ -r "$p/partition" ] || continue
 		read -r start < "$p/start"
@@ -120,19 +124,32 @@ find_parts() {
 		games) GAMES=${p##*/} GAMES_START=$start; continue ;;
 		"$ROOTB_NAME") ROOTB=${p##*/} ROOTB_START=$start ROOTB_SIZE=$size; continue ;;
 		data) DATA=${p##*/} DATA_END=$end ;;
+		rootfs) ROOTA_SIZE=$size ;;
 		esac
 		[ "$end" -gt "$OTHER_END" ] && OTHER_END=$end
 	done
 }
 
-# Root B, the updater's second root, in the GAP kept for it right after
-# data, so it ends where the games partition starts. Its entry is the
-# updater's to add, and never genimage.cfg's: genimage ends an image 40
-# sectors after its last partition, so an image ending with root B would
-# write over the first 40 sectors of a games partition kept from an earlier
-# image (below), its boot sector and the backup of it. Here only checked: a
-# card that has it is laid out as this script expects.
+# Root B: the updater's second root, an empty entry right after data in the
+# GAP kept for it, so it ends where the games partition starts; root A's twin,
+# with its type, hidden and no-automount. Only where root A is GAP's size,
+# 1 GiB: a lab card with a 3 GiB root has no twin in the gap. Added here
+# and never by genimage.cfg: genimage ends an image 40 sectors after its last
+# partition, so an image ending with root B would write over the first 40
+# sectors of a games partition kept from an earlier image (below), its boot
+# sector and the backup of it.
+want_rootb() { [ "$ROOTA_SIZE" = "$GAP" ] && [ -z "$ROOTB" ]; }
 rootb_placed() { [ "$ROOTB_START" = "$DATA_END" ] && [ "$ROOTB_SIZE" = "$GAP" ]; }
+
+add_rootb() {
+	want_rootb || return 0
+	echo "start=$DATA_END, size=$GAP, type=$LINUX_TYPE, uuid=$ROOTB_UUID, name=$ROOTB_NAME, attrs=\"GUID:62,63\"" |
+		sfdisk --quiet --no-reread --append "/dev/$DISK" > /dev/null 2>&1 || {
+		log "couldn't add root B"
+		return 1
+	}
+	log "root B added from sector $DATA_END, 1 GiB, empty"
+}
 
 # A number stored little-endian, from its bytes in hex
 le() {
@@ -218,9 +235,9 @@ old_games() {
 #  3. where this layout puts it;
 #  4. without either, a search (below).
 #
-# Root B's entry, before it, is the updater's to add, and only where it
-# starts at least GAP after data (the MLP1's mainline card over a beta 1
-# card: 4 MiB to spare).
+# Root B goes before it when it starts at least GAP after data (with 4 MiB
+# to spare over a card whose LEAF starts sooner, or 0 on this layout); one
+# that starts sooner is kept without root B.
 #
 # Sets KEEP (exFAT or FAT), AT (where), SIZE and UUID (empty: to the card's
 # end, a new PARTUUID). KEEP empty: a new partition is made at AT, this
@@ -360,6 +377,11 @@ create() {
 		log "couldn't move the backup GPT to the end of the card"
 		return 1
 	}
+	if want_rootb && [ "$AT" -lt $((DATA_END + GAP)) ]; then
+		log "no room for root B before it (root B takes sectors $DATA_END to $((DATA_END + GAP))); the card goes without one"
+	else
+		add_rootb || return 1
+	fi
 	echo "start=$AT${SIZE:+, size=$SIZE}, type=$EXFAT_TYPE${UUID:+, uuid=$UUID}, name=games" |
 		sfdisk --quiet --no-reread --append "/dev/$DISK" > /dev/null 2>&1 || {
 		log "couldn't add the games partition"
@@ -574,6 +596,13 @@ start() {
 		# The last boot added an earlier one back and lost power before it
 		# could say it was done
 		[ -z "$data_ok" ] || [ ! -e "$KEEPING" ] || { rm -f "$KEEPING" && sync; }
+		# A card made before root B (a lab card given a new root): root B
+		# goes in the gap, if nothing else is after data and the games
+		# partition starts past it
+		if want_rootb && [ "$OTHER_END" -le "$DATA_END" ] &&
+			[ "$GAMES_START" -ge $((DATA_END + GAP)) ]; then
+			add_rootb
+		fi
 	fi
 	# USB storage mode: the games partition goes to a computer instead
 	if [ -e "$USB_STORAGE" ]; then

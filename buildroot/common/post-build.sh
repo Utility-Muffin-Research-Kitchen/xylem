@@ -142,10 +142,17 @@ grep -qx "XYLEM_BOARD=$board" "$TARGET_DIR/etc/xylem/board" 2> /dev/null || {
 	exit 1
 }
 
-# What this image is, in place of Buildroot's own os-release: xylem, its
-# version (make VERSION=), its name (make NAME=, defaulting to VERSION), the
-# commit it was built from and the board. A frontend adds its own name when one
-# is layered on.
+# What this image is, in /etc/xylem/version (read by /usr/sbin/xylem-update)
+# and in place of Buildroot's own os-release: xylem, its version
+# (make VERSION=), its name (make NAME=, defaulting to VERSION), the commit
+# it was built from and the board. Both come from the same values so
+# os-release and /etc/xylem/version never disagree.
+mkdir -p "$TARGET_DIR/etc/xylem"
+{
+	echo "version $version"
+	echo "build $commit"
+	[ -z "$name" ] || echo "name $name"
+} > "$TARGET_DIR/etc/xylem/version"
 if grep -qx 'BR2_TOOLCHAIN_EXTERNAL=y' "$BR2_CONFIG"; then
 	tc_path=$(sed -n 's/^BR2_TOOLCHAIN_EXTERNAL_PATH="\(.*\)"$/\1/p' "$BR2_CONFIG")
 	toolchain_sdk=${tc_path##*/}
@@ -225,12 +232,14 @@ if [ -z "${XYLEM_DEV:-}" ]; then
 		bad=1
 	fi
 	# The way in a release has: the setup file, the SSH switch, the debug
-	# report, and init running the setup file
-	for f in usr/sbin/xylem-setup usr/sbin/xylem-ssh usr/sbin/xylem-report; do
+	# report, the updater, and init running the setup file and the updater
+	for f in usr/sbin/xylem-setup usr/sbin/xylem-ssh usr/sbin/xylem-report usr/sbin/xylem-update; do
 		[ -x "$TARGET_DIR/$f" ] || { echo "post-build: not in a release's root, or not executable: $f" >&2; bad=1; }
 	done
 	grep -qx '::once:/usr/sbin/xylem-setup boot' "$TARGET_DIR/etc/inittab" ||
 		{ echo "post-build: a release's inittab doesn't run xylem-setup" >&2; bad=1; }
+	grep -qx '::sysinit:/usr/sbin/xylem-update boot' "$TARGET_DIR/etc/inittab" ||
+		{ echo "post-build: a release's inittab doesn't run xylem-update" >&2; bad=1; }
 	# The root stays read-only in use: nothing in init's table may remount it
 	if grep -v '^#' "$TARGET_DIR/etc/inittab" | grep -q 'remount,rw'; then
 		echo "post-build: etc/inittab would remount the root read-write" >&2
