@@ -28,3 +28,10 @@ init=$(sed -n '/^setenv bootargs/s/.*[" ]init=\([^ "]*\).*/\1/p' "$BOARD_DIR/boo
 "$HOST_DIR/bin/lz4" -9 -BI -f -q "$BINARIES_DIR/Image" "$BINARIES_DIR/Image.lz4"
 cp "$BINARIES_DIR/boot.scr" "$BINARIES_DIR/boot.good.scr"
 support/scripts/genimage.sh -c "$BOARD_DIR/genimage.cfg"
+
+# The table's first usable LBA: 34, as stock's cards have, not past u-boot.itb
+# where genimage puts it. With that a card written with Rufus on Windows
+# doesn't boot: its primary header comes out with the entries' LBA at first
+# usable less 32, inside the boot loader (common/gpt-first-usable.py). The
+# build container's own Python.
+/usr/bin/python3 -I "$BOARD_DIR/../../common/gpt-first-usable.py" "$BINARIES_DIR/sdcard.img"
