@@ -146,6 +146,13 @@ grep -qx "XYLEM_BOARD=$board" "$TARGET_DIR/etc/xylem/board" 2> /dev/null || {
 # version (make VERSION=), its name (make NAME=, defaulting to VERSION), the
 # commit it was built from and the board. A frontend adds its own name when one
 # is layered on.
+if grep -qx 'BR2_TOOLCHAIN_EXTERNAL=y' "$BR2_CONFIG"; then
+	tc_path=$(sed -n 's/^BR2_TOOLCHAIN_EXTERNAL_PATH="\(.*\)"$/\1/p' "$BR2_CONFIG")
+	toolchain_sdk=${tc_path##*/}
+	: "${toolchain_sdk:=external}"
+else
+	toolchain_sdk=internal
+fi
 rm -f "$TARGET_DIR/etc/os-release"
 cat > "$TARGET_DIR/usr/lib/os-release" <<EOT
 NAME="xylem"
@@ -156,6 +163,7 @@ VERSION_ID=$version
 BUILD_ID=$commit
 PRETTY_NAME="xylem $name"
 VARIANT_ID=$board
+XYLEM_TOOLCHAIN_SDK=$toolchain_sdk
 EOT
 ln -s ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
 
@@ -178,6 +186,10 @@ install -D -m 0644 "$BR2_EXTERNAL_XYLEM_PATH/../THIRD-PARTY.md" \
 # libstdc++ comes with a helper for a debugger on the build machine. Nothing
 # on the unit reads it.
 rm -f "$TARGET_DIR"/usr/lib/libstdc++.so.*-gdb.py
+
+# The external glibc toolchain sysroot carries obsolete libnsl.so.1; drop it
+# while keeping usr/bin/ldd intact.
+rm -f "$TARGET_DIR/lib/libnsl.so.1"
 
 # tzdata installs each zone twice: posix/ (which the top-level names link to)
 # and right/, the leap-second variants, which nothing here reads. 1.5 MB.

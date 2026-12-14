@@ -48,9 +48,13 @@ VULKAN_WSI_LAYER_XYLEM_POST_EXTRACT_HOOKS += VULKAN_WSI_LAYER_XYLEM_EXTRACT_HEAD
 
 # The layer builds with -Werror, which GCC 15 (Buildroot 2026.02) stops on:
 # 'local_strides[0]' may be used uninitialized in util/wsialloc. Warnings
-# stay warnings here.
+# stay warnings here. Also drop SYSTEM on wayland_wsi's Wayland include dir:
+# host CMake 3.25 emits `-isystem $(STAGING_DIR)/usr/include`, which breaks
+# GCC 15's `#include_next <stdlib.h>` in `<cstdlib>`; `-I` is already passed
+# via WAYLAND_CLIENT_CFLAGS.
 define VULKAN_WSI_LAYER_XYLEM_NO_WERROR
 	$(SED) 's/ -Wall -Werror -Wextra/ -Wall -Wextra/' $(@D)/CMakeLists.txt
+	$(SED) 's/target_include_directories(wayland_wsi SYSTEM PRIVATE/target_include_directories(wayland_wsi PRIVATE/' $(@D)/CMakeLists.txt
 endef
 VULKAN_WSI_LAYER_XYLEM_POST_PATCH_HOOKS += VULKAN_WSI_LAYER_XYLEM_NO_WERROR
 

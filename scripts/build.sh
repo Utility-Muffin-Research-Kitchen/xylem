@@ -49,11 +49,14 @@ done
 mkdir -p /work
 if [ -d /cache ] && [ -w /cache ]; then
 	DL_DIR=/cache/dl
+	CCACHE_DIR=/cache/ccache
 else
 	DL_DIR=/work/dl
+	CCACHE_DIR=/work/ccache
 fi
 export BR2_DL_DIR="$DL_DIR"
-mkdir -p "$DL_DIR"
+export BR2_CCACHE_DIR="$CCACHE_DIR" BR_CACHE_DIR="$CCACHE_DIR" CCACHE_DIR="$CCACHE_DIR"
+mkdir -p "$DL_DIR" "$CCACHE_DIR"
 if [ "$DL_DIR" != "/work/dl" ]; then
 	for d in /work/dl "/work/buildroot-$BUILDROOT_VERSION/dl"; do
 		[ -d "$d" ] && cp -an "$d/." "$DL_DIR/" 2>/dev/null || true
@@ -171,13 +174,13 @@ kfrags=$(setting BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES)
 # shellcheck disable=SC2086
 if changed linux-config "$(cat "$kconf" $kfrags | sha256sum | cut -d' ' -f1)" && built linux; then
 	echo "build: the kernel's config changed; configuring it again"
-	make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" BR2_JLEVEL="$JOBS" linux-reconfigure
+	make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" BR2_JLEVEL="$MAKE_JLEVEL" linux-reconfigure
 fi
 
 # and the board's device tree, which external.mk copies in before each build
 if changed linux-dts "$(hash_of "$X/board/$BOARD/dts")" && built linux; then
 	echo "build: the device tree changed; building the kernel again"
-	make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" BR2_JLEVEL="$JOBS" linux-rebuild
+	make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" BR2_JLEVEL="$MAKE_JLEVEL" linux-rebuild
 fi
 
 # busybox's fragment
@@ -231,8 +234,8 @@ fi
 if [ "$full_build" -eq 1 ] && [ -d "$OUTPUT/per-package" ] && [ -d "$OUTPUT/target" ]; then
 	rm -rf "$OUTPUT/target"
 fi
-make -C "$OUTPUT" -Otarget -j"$PKG_JOBS" -l"$LOAD" \
-	BR2_JLEVEL="$JOBS" NINJA_OPTS="-j$JOBS -l$LOAD" "$@"
+make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" \
+	BR2_JLEVEL="$MAKE_JLEVEL" NINJA_OPTS="-j$NINJA_JOBS -l$LOAD" BR2_CCACHE_DIR="$CCACHE_DIR" "$@"
 # A board's kernel fragments, checked as the Buildroot ones are
 if [ -n "$kfrags" ] && built linux; then
 	kdotconfig=$(ls -d "$OUTPUT"/build/linux-[0-9]*/.config | head -1)

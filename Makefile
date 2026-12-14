@@ -121,7 +121,8 @@ DOCKER_RUN := docker run --rm -t -e XYLEM_DEV=$(DEV) -e XYLEM_VERSION=$(VERSION)
 	-e XYLEM_BUILDER_ID="$$(docker image inspect -f '{{join .RootFS.Layers ","}}' $(IMAGE) 2>/dev/null || true)" \
 	-e BR2_DL_DIR=/cache/dl \
 	-e BR2_CCACHE_DIR=/cache/ccache -e BR_CACHE_DIR=/cache/ccache -e CCACHE_DIR=/cache/ccache \
-	-e "CCACHE_COMPILERCHECK=%compiler% -v" -e CCACHE_NOHASHDIR=1 \
+	-e "CCACHE_COMPILERCHECK=/src/scripts/ccache-compilercheck.sh %compiler%" -e CCACHE_NOHASHDIR=1 \
+	$(if $(DEV),,$(if $(and $(filter-out dev,$(VERSION)),$(strip $(VERSION))),-e CCACHE_RECACHE=1)) \
 	-v $(CURDIR):/src:ro -v $(VOLUME):/work -v $(CACHE_VOLUME):/cache $(IMAGE)
 
 # The card image: the base system, kernel and device tree, with the board's
@@ -203,6 +204,9 @@ rebuild: board builder volume
 	docker run --rm -v $(VOLUME):/work $(IMAGE) rm -rf $(OUTPUT)
 	$(MAKE) image
 
+# Keep $(CACHE_VOLUME) (xylem-cache: downloads, ccache, and prebuilt toolchain)
+# across `make clean` so clean rebuilds stay fast; remove it explicitly with
+# `docker volume rm $(CACHE_VOLUME)` when needed.
 clean:
 	docker volume rm $(VOLUME) 2>/dev/null || true
 	rm -rf out

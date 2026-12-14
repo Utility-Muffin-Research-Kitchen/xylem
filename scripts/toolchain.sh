@@ -115,8 +115,8 @@ if [ ! -f "$dest/.ready" ]; then
 		recipe > "$out/sdk.defconfig"
 		make -C "$BUILDROOT" O="$out" BR2_DL_DIR="$DL_DIR" \
 			BR2_DEFCONFIG="$out/sdk.defconfig" defconfig >&2
-		make -C "$out" -Otarget -j"$PKG_JOBS" -l"$LOAD" \
-			BR2_JLEVEL="$JOBS" NINJA_OPTS="-j$JOBS -l$LOAD" prepare-sdk >&2
+		make -C "$out" -Otarget -j"$JOBS" -l"$LOAD" \
+			BR2_JLEVEL="$MAKE_JLEVEL" NINJA_OPTS="-j$NINJA_JOBS -l$LOAD" prepare-sdk >&2
 		for f in usr/bin/getconf usr/bin/ldd sbin/ldconfig; do
 			[ -e "$out/target/$f" ] || { echo "toolchain: missing $out/target/$f" >&2; exit 1; }
 		done
