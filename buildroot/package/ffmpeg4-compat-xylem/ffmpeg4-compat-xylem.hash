@@ -1,2 +1,5 @@
 # DiscoBoy's scripts/build-mlp1-ffmpeg.sh
 sha256  c73848c4ae283d9eaee7be3b276affbc3543380483555500d0dd2c9b7e1c39c3  ffmpeg-4.4.8.tar.xz
+# Extracted from ffmpeg-4.4.8.tar.xz
+sha256  cb48bf09a11f5fb576cddb0431c8f5ed0a60157a9ec942adffc13907cbe083f2  LICENSE.md
+sha256  246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30  COPYING.LGPLv2.1

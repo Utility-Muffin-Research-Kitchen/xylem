@@ -9,9 +9,10 @@ An image xylem builds carries a great deal that isn't xylem's: the Linux
 kernel, the boot loader, Buildroot's system and the libraries on top of it,
 and closed parts from Rockchip. They keep their own licenses. This file says
 what they are and where they come from, and credits the projects xylem builds
-on, ROCKNIX above all, even where no license asks for it. Buildroot's
-`make legal-info` writes the full package list of a build, with versions,
-licenses and sources (`legal-info/manifest.csv` in the build's output).
+on, ROCKNIX above all, even where no license asks for it. `make BOARD=... legal-info`
+writes the full package list of a build, with versions, licenses and sources,
+into `out/legal-info-BOARD/` (including the toolchain packages when built with
+the prebuilt SDK) and, when `LIB32=1`, `out/legal-info-lib32/`.
 
 In an image, this file is at `/usr/share/licenses/xylem/THIRD-PARTY.md`.
 
@@ -27,6 +28,12 @@ that comes in later brings its line in the same commit.
 - **libstdc++**, GCC 15.2.0's C++ library (GPL-3.0-or-later with the GCC
   Runtime Library Exception), https://gcc.gnu.org: in every image, for the
   programs built with the toolchain's C++.
+- **libgomp**, GCC 15.2.0's OpenMP runtime (`libgomp.so.1`, GPL-3.0-or-later
+  with the GCC Runtime Library Exception), https://gcc.gnu.org: in the image
+  when `PORTMASTER=1` (provided by the toolchain).
+- **DejaVu fonts** 2.37 (Bitstream Vera, Arev, and Public Domain; Buildroot's
+  `legal-info` reports `unknown`), https://dejavu-fonts.github.io: installed
+  when `PORTMASTER=1`.
 - **Linux** 7.1.2 (GPL-2.0), https://kernel.org, with the patches in
   `buildroot/common/linux/patches`. The first is **ROCKNIX's** generic DSI
   panel driver (https://rocknix.org; release 20260901, commit `1ebff24`), as

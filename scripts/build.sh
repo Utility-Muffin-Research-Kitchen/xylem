@@ -365,8 +365,14 @@ fi
 # only by a build that made the image, from the root that went into it (a
 # development root has the SSH key, a release has none: post-build.sh). An
 # image a build didn't make again keeps no stamp, and copy-out refuses it.
+# legal-info preserves the existing variant stamp so make update and make
+# copy-out still work afterward.
+legal_info_only=0
+[ $# -eq 1 ] && [ "$1" = legal-info ] && legal_info_only=1
 variant=$OUTPUT/images/xylem-variant
-rm -f "$variant"
+if [ "$legal_info_only" -eq 0 ]; then
+	rm -f "$variant"
+fi
 touch "$OUTPUT/.xylem-build-start"
 full_build=0
 if [ $# -eq 0 ]; then
@@ -379,8 +385,12 @@ fi
 if [ "$full_build" -eq 1 ] && [ -d "$OUTPUT/per-package" ] && [ -d "$OUTPUT/target" ]; then
 	rm -rf "$OUTPUT/target"
 fi
-make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" \
-	BR2_JLEVEL="$MAKE_JLEVEL" NINJA_OPTS="-j$NINJA_JOBS -l$LOAD" BR2_CCACHE_DIR="$CCACHE_DIR" "$@"
+if [ "$legal_info_only" -eq 1 ]; then
+	make -C "$OUTPUT" -j1 BR2_DL_DIR="$DL_DIR" BR2_CCACHE_DIR="$CCACHE_DIR" "$@"
+else
+	make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" \
+		BR2_JLEVEL="$MAKE_JLEVEL" NINJA_OPTS="-j$NINJA_JOBS -l$LOAD" BR2_CCACHE_DIR="$CCACHE_DIR" "$@"
+fi
 # A board's kernel fragments, checked as the Buildroot ones are
 if [ -n "$kfrags" ] && built linux; then
 	kdotconfig=$(ls -d "$OUTPUT"/build/linux-[0-9]*/.config | head -1)

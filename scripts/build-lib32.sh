@@ -15,20 +15,26 @@
 #
 # Usage:
 #   build-lib32.sh [make targets...]
-#   build-lib32.sh --ensure     (prints cached lib32.tar path on stdout)
-#   build-lib32.sh --print-key  (prints lib32 cache key on stdout)
+#   build-lib32.sh --ensure             (prints cached lib32.tar path on stdout)
+#   build-lib32.sh --ensure-legal-info  (prints cached lib32-legal-info.tar path)
+#   build-lib32.sh --print-key          (prints lib32 cache key on stdout)
 #
 # LIB32_REBUILD=1 (or XYLEM_LIB32_REBUILD=1) and CCACHE_RECACHE=1 bypass any
 # cached /cache/lib32/lib32-<hash>.tar, rebuild /work/output-lib32 fresh, and
-# atomically refresh the cache tarball (so versioned releases recompile every
-# shipped binary and populate /work/output-lib32 for legal-info).
+# atomically refresh both cache tarballs (so versioned releases recompile
+# every shipped binary and populate /work/output-lib32 for legal-info).
 set -eu
 
 ENSURE=0
+ENSURE_LEGAL=0
 PRINT_KEY=0
 case "${1:-}" in
 --ensure)
 	ENSURE=1
+	shift
+	;;
+--ensure-legal-info)
+	ENSURE_LEGAL=1
 	shift
 	;;
 --print-key)
@@ -37,11 +43,11 @@ case "${1:-}" in
 	;;
 esac
 if [ "$PRINT_KEY" -eq 1 ] && [ $# -ne 0 ]; then
-	echo "usage: build-lib32.sh [--ensure|--print-key|make targets...]" >&2
+	echo "usage: build-lib32.sh [--ensure|--ensure-legal-info|--print-key|make targets...]" >&2
 	exit 2
 fi
-if [ "$ENSURE" -eq 1 ] && [ $# -ne 0 ]; then
-	echo "usage: build-lib32.sh [--ensure|--print-key|make targets...]" >&2
+if { [ "$ENSURE" -eq 1 ] || [ "$ENSURE_LEGAL" -eq 1 ]; } && [ $# -ne 0 ]; then
+	echo "usage: build-lib32.sh [--ensure|--ensure-legal-info|--print-key|make targets...]" >&2
 	exit 2
 fi
 
@@ -95,6 +101,7 @@ lib32_hash=$({
 
 key="lib32-$lib32_hash"
 cached_tar="$LIB32_CACHE/$key.tar"
+cached_legal_tar="$LIB32_CACHE/$key-legal-info.tar"
 
 if [ "$PRINT_KEY" -eq 1 ]; then
 	echo "$key"
@@ -103,13 +110,19 @@ fi
 
 # Partial target invocation (e.g. `sdl2-dirclean`) always runs inside $OUTPUT
 # without touching the content-addressed cache tarball.
-if [ $# -eq 0 ] && [ "$FRESH" != 1 ] && [ -s "$cached_tar" ]; then
-	if [ "$ENSURE" -eq 1 ]; then
-		echo "$cached_tar"
-	else
-		echo "build-lib32: cache hit at $cached_tar" >&2
+if [ $# -eq 0 ] && [ "$FRESH" != 1 ]; then
+	if [ "$ENSURE_LEGAL" -eq 1 ] && [ -s "$cached_legal_tar" ]; then
+		echo "$cached_legal_tar"
+		exit 0
 	fi
-	exit 0
+	if [ "$ENSURE_LEGAL" -eq 0 ] && [ -s "$cached_tar" ]; then
+		if [ "$ENSURE" -eq 1 ]; then
+			echo "$cached_tar"
+		else
+			echo "build-lib32: cache hit at $cached_tar" >&2
+		fi
+		exit 0
+	fi
 fi
 
 build_lib32() {
@@ -227,20 +240,32 @@ build_lib32() {
 	mv -f "$tmp_tar" "$cached_tar"
 	cp -f "$cached_tar" "$OUTPUT/images/lib32.tar"
 	echo "$lib32_hash" > "$OUTPUT/images/.xylem-lib32-hash"
+	if [ $# -eq 0 ]; then
+		make -C "$OUTPUT" -j1 \
+			BR2_DL_DIR="$DL_DIR" BR2_CCACHE_DIR="$CCACHE_DIR" legal-info
+		tmp_legal="$LIB32_CACHE/.tmp-$key-legal-$$.tar"
+		rm -f "$tmp_legal"
+		tar -C "$OUTPUT/legal-info" --owner=0 --group=0 --numeric-owner -cf "$tmp_legal" .
+		mv -f "$tmp_legal" "$cached_legal_tar"
+		cp -f "$cached_legal_tar" "$OUTPUT/images/lib32-legal-info.tar"
+	fi
 	echo "build-lib32: $(du -sk "$R" | cut -f1) KB in $(find "$R" -type f | wc -l) files ($cached_tar)"
 }
 
 if [ $# -eq 0 ]; then
 	(
 		flock 9
-		if [ "$FRESH" != 1 ] && [ -s "$cached_tar" ]; then
+		if [ "$FRESH" != 1 ] && [ -s "$cached_tar" ] && { [ "$ENSURE_LEGAL" -eq 0 ] || [ -s "$cached_legal_tar" ]; }; then
 			exit 0
 		fi
 		echo "build-lib32: building 32-bit root ($key)..." >&2
 		build_lib32 >&2
 	) 9>"$LIB32_CACHE/.lock"
 	[ -s "$cached_tar" ] || { echo "build-lib32: failed to prepare $cached_tar" >&2; exit 1; }
-	if [ "$ENSURE" -eq 1 ]; then
+	if [ "$ENSURE_LEGAL" -eq 1 ]; then
+		[ -s "$cached_legal_tar" ] || { echo "build-lib32: failed to prepare $cached_legal_tar" >&2; exit 1; }
+		echo "$cached_legal_tar"
+	elif [ "$ENSURE" -eq 1 ]; then
 		echo "$cached_tar"
 	fi
 else

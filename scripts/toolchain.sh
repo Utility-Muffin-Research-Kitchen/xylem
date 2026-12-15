@@ -90,6 +90,7 @@ builder_identity() {
 
 hash=$({
 	echo "BUILDROOT_VERSION=$BUILDROOT_VERSION"
+	echo "TOOLCHAIN_LEGAL_INFO=1"
 	builder_identity
 	recipe
 	toolchain_patches
@@ -120,12 +121,15 @@ if [ ! -f "$dest/.ready" ]; then
 		for f in usr/bin/getconf usr/bin/ldd sbin/ldconfig; do
 			[ -e "$out/target/$f" ] || { echo "toolchain: missing $out/target/$f" >&2; exit 1; }
 		done
+		make -C "$out" -j1 BR2_DL_DIR="$DL_DIR" legal-info >&2
 		tmp="$TC_ROOT/.tmp-$key-$$"
 		cp -a "$out/host" "$tmp"
 		mkdir -p "$tmp/share"
 		tar -C "$out/target" --owner=0 --group=0 --numeric-owner \
 			-cf "$tmp/share/xylem-glibc-utils.tar" \
 			usr/bin/getconf usr/bin/ldd sbin/ldconfig
+		tar -C "$out/legal-info" --owner=0 --group=0 --numeric-owner \
+			-cf "$tmp/share/xylem-toolchain-legal-info.tar" .
 		mv "$tmp" "$dest"
 		(cd "$dest" && ./relocate-sdk.sh) >&2
 		touch "$dest/.ready"
