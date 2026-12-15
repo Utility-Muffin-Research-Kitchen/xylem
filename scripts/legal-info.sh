@@ -21,7 +21,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-XYLEM_JOBS=1 sh /src/scripts/build.sh "$BOARD" legal-info
+# make VERSION=... legal-info runs after a release build has already refreshed
+# the caches and must not force build-lib32.sh --ensure / --ensure-legal-info
+# to rebuild the 32-bit root from scratch.
+unset CCACHE_RECACHE
+
+sh /src/scripts/build.sh "$BOARD" legal-info
 
 [ -d "$OUTPUT/legal-info" ] || {
 	echo "legal-info: missing $OUTPUT/legal-info" >&2
@@ -45,6 +50,7 @@ if grep -qx 'BR2_TOOLCHAIN_EXTERNAL=y' "$OUTPUT/.config" 2>/dev/null; then
 
 	python3 - "$STAGE" "$SDK_STAGE" <<'PYEOF'
 import csv
+import hashlib
 import os
 import shutil
 import sys
@@ -94,6 +100,32 @@ for sub in ("licenses", "host-licenses", "sources", "host-sources"):
             shutil.copytree(s, d, symlinks=True)
         else:
             shutil.copy2(s, d)
+
+files = []
+for root, _, filenames in os.walk(stage_dir):
+    for name in filenames:
+        full = os.path.join(root, name)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        rel = os.path.relpath(full, stage_dir).replace(os.sep, "/")
+        if rel in ("legal-info.sha256", "legal-info.sha256.tmp"):
+            continue
+        files.append(rel)
+
+files.sort(key=lambda p: p.encode("utf-8"))
+sha_tmp = os.path.join(stage_dir, "legal-info.sha256.tmp")
+sha_out = os.path.join(stage_dir, "legal-info.sha256")
+with open(sha_tmp, "w", newline="\n", encoding="utf-8") as out:
+    for rel in files:
+        h = hashlib.sha256()
+        with open(os.path.join(stage_dir, rel), "rb") as f:
+            while True:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+        out.write(f"{h.hexdigest()}  {rel}\n")
+os.replace(sha_tmp, sha_out)
 PYEOF
 fi
 
