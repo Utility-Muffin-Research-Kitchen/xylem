@@ -147,32 +147,42 @@ repair_screen() {
 	fi
 }
 
-# The power button on the two screens above, which say to turn the device off.
-# With no Leaf running nothing else listens to it, and holding it is the
-# PMIC's own cut, with no shutdown. A press turns the unit off as init does,
-# its shutdown steps first. A watcher keeps the input devices open while one
-# of these screens shows (xylem-key watch, as USB storage mode's), so a short
-# press isn't missed between looks; it ends before Leaf starts or installs,
-# since Leaf's session serves the button then.
-KEYS=$RUN/keys
+# The power button on the two screens above (which say to turn the device off)
+# and when Leaf is turned off (/data/xylem/leaf-off). With no Leaf running
+# nothing else listens to it, and holding it is the PMIC's own cut, with no
+# shutdown. A press turns the unit off as init does, its shutdown steps first.
+# A watcher uses `xylem-key press 116` so the press that wakes a sleeping unit
+# does not count (matching xylem-powerkey); it ends before Leaf starts or
+# installs, since Leaf's session serves the button then.
+KEY_POWER=116
+KEYS=$RUN/power-pressed
+KEYS_PID=$RUN/keys.pid
 watch_keys() {
-	pid=$(cat "$KEYS.pid" 2> /dev/null)
+	[ -e "$KEYS" ] && return 0
+	pid=$(cat "$KEYS_PID" 2> /dev/null)
 	[ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && return 0
 	command -v xylem-key > /dev/null || return 1
-	: > "$KEYS"
-	xylem-key watch >> "$KEYS" &
-	echo $! > "$KEYS.pid"
+	rm -f "$KEYS"
+	(
+		kpid=
+		trap '[ -n "$kpid" ] && { kill "$kpid" 2> /dev/null; wait "$kpid" 2> /dev/null; }; exit 0' TERM INT
+		xylem-key press $KEY_POWER &
+		kpid=$!
+		wait "$kpid" && : > "$KEYS"
+	) &
+	echo $! > "$KEYS_PID"
 }
 unwatch_keys() {
-	pid=$(cat "$KEYS.pid" 2> /dev/null) || return 0
+	pid=$(cat "$KEYS_PID" 2> /dev/null) || { rm -f "$KEYS_PID" "$KEYS"; return 0; }
 	kill "$pid" 2> /dev/null
-	rm -f "$KEYS.pid"
+	wait "$pid" 2> /dev/null
+	rm -f "$KEYS_PID" "$KEYS"
 }
 # Up to 2 s, a look every 0.1 s: true once the power button (116) was pressed
 power_pressed() {
 	n=0
 	while [ "$n" -lt 20 ]; do
-		grep -qx 116 "$KEYS" 2> /dev/null && return 0
+		[ -e "$KEYS" ] && return 0
 		usleep 100000
 		n=$((n + 1))
 	done
