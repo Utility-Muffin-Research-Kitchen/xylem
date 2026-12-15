@@ -5,7 +5,7 @@ config BR2_PACKAGE_PORTMASTER_FLOOR_XYLEM
 	  and libraries common/portmaster.config turns on: pm-floor
 	  (the ports' folders, swap and emulated instructions, set up when
 	  the first port starts and never at boot), a systemctl that has
-	  no services, retroarch on PATH, and /dev/fd links at boot.
+	  no services, and retroarch on PATH.
 
 	  On its own it also moves GNU sed, grep, findutils, tar and
 	  coreutils to /usr/gnu/bin (buildroot/external.mk), so BusyBox

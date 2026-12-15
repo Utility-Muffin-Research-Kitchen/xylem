@@ -145,14 +145,16 @@ build_lib32() {
 		fi
 		echo "$want" > "$OUTPUT/.xylem-patches-$n"
 	done
-	make -s -C "$OUTPUT" libmali-xylem-dirclean
-
-	if [ $# -eq 0 ] && [ -d "$OUTPUT/per-package" ] && [ -d "$OUTPUT/target" ]; then
-		rm -rf "$OUTPUT/target"
+	if [ $# -eq 0 ]; then
+		make -s -C "$OUTPUT" libmali-xylem-dirclean
+		if [ -d "$OUTPUT/per-package" ] && [ -d "$OUTPUT/target" ]; then
+			rm -rf "$OUTPUT/target"
+		fi
 	fi
 	make -C "$OUTPUT" -Otarget -j"$JOBS" -l"$LOAD" \
 		BR2_JLEVEL="$MAKE_JLEVEL" NINJA_OPTS="-j$NINJA_JOBS -l$LOAD" \
 		BR2_CCACHE_DIR="$CCACHE_DIR" "$@"
+	[ $# -eq 0 ] || return 0
 
 	T=$OUTPUT/target
 	R=$OUTPUT/lib32-root
