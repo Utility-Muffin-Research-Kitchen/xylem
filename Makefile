@@ -73,6 +73,17 @@ LEAF_ZIP :=
 ifneq ($(findstring $$,$(value LEAF_ZIP)),)
 $(error LEAF_ZIP=$(value LEAF_ZIP): path must not contain quotes or shell characters)
 endif
+# What /etc/os-release and /etc/xylem/version say: VERSION_ID (VERSION), the
+# release name in VERSION / PRETTY_NAME (NAME, defaulting to VERSION), and the
+# commit it was built from ("-dirty" with changes that aren't committed).
+VERSION :=
+NAME :=
+ifneq ($(findstring $$,$(value VERSION)),)
+$(error VERSION=$(value VERSION): release VERSION must be numbers joined by dots (e.g. VERSION=0.2); run make DEV=1 for a development image)
+endif
+ifneq ($(findstring $$,$(value NAME)),)
+$(error NAME=$(value NAME): NAME must be a single line without quotes or shell characters)
+endif
 _xylem_leaf_zip_rel :=
 ifneq ($(strip $(LEAF_ZIP)),)
 ifneq ($(DEV),)
@@ -99,17 +110,6 @@ ifneq ($(patsubst ok:%,ok,$(_xylem_leaf_zip_check)),ok)
 $(error LEAF_ZIP=$(LEAF_ZIP): could not resolve path inside $(CURDIR))
 endif
 _xylem_leaf_zip_rel := $(patsubst ok:%,%,$(_xylem_leaf_zip_check))
-endif
-# What /etc/os-release and /etc/xylem/version say: VERSION_ID (VERSION), the
-# release name in VERSION / PRETTY_NAME (NAME, defaulting to VERSION), and the
-# commit it was built from ("-dirty" with changes that aren't committed).
-VERSION :=
-NAME :=
-ifneq ($(findstring $$,$(value VERSION)),)
-$(error VERSION=$(value VERSION): release VERSION must be numbers joined by dots (e.g. VERSION=0.2); run make DEV=1 for a development image)
-endif
-ifneq ($(findstring $$,$(value NAME)),)
-$(error NAME=$(value NAME): NAME must be a single line without quotes or shell characters)
 endif
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell test -z "$$(git status --porcelain 2>/dev/null)" || echo -dirty)
 _xylem_sp := $(subst ,, )
