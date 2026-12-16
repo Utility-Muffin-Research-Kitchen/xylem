@@ -1,10 +1,10 @@
 #!/bin/sh
 # Tests the power button on /etc/init.d/leaf's two screens that say to turn
-# the device off ("Leaf isn't installed", "LEAF needs repair"), from the
-# source tree, in a busybox container: LEAF and /data as tmpfs mounts (none
-# at the card's place for the repair screen, whose drive isn't mounted), and
-# stand-ins for xylem-key (presses from a file), xylem-screen, poweroff,
-# leaf-install and leaf-storage-repair.
+# the device off ("Leaf isn't installed", "LEAF needs repair") and when Leaf
+# is turned off (leaf-off), from the source tree, in a busybox container: LEAF
+# and /data as tmpfs mounts (none at the card's place for the repair screen,
+# whose drive isn't mounted), and stand-ins for xylem-key (presses from a
+# file), xylem-screen, poweroff, leaf-install and leaf-storage-repair.
 #
 #   scripts/test-leaf-screens.sh
 set -u
@@ -23,13 +23,18 @@ mkdir -p $T /etc/init.d /usr/local/sbin /usr/sbin /run/xylem /mnt/sdcard
 cp /src/buildroot/common/leaf-overlay/etc/init.d/leaf /etc/init.d/leaf
 cp /src/buildroot/common/rootfs-overlay/etc/init.d/S99bootdone /etc/init.d/S99bootdone
 chmod 755 /etc/init.d/leaf /etc/init.d/S99bootdone
-# Stand-ins, ahead of busybox's in PATH. xylem-key watch prints each code
-# written to $T/press, as the real one prints each press.
+# Stand-ins, ahead of busybox's in PATH. xylem-key press CODE waits until CODE
+# is written to $T/press, ignoring other codes.
 cat > /usr/local/sbin/xylem-key << EOF
 #!/bin/sh
-[ "\$1" = watch ] || exit 2
+[ "\$1" = press ] && [ -n "\${2:-}" ] || exit 2
 while :; do
-	[ -f $T/press ] && { cat $T/press; rm -f $T/press; }
+	if [ -f $T/press ]; then
+		got=0
+		grep -qx "\$2" $T/press && got=1
+		rm -f $T/press
+		[ "\$got" = 1 ] && exit 0
+	fi
 	usleep 50000
 done
 EOF
@@ -40,7 +45,7 @@ echo poweroff >> $T/poweroff" > /usr/local/sbin/poweroff
 echo '#!/bin/sh' > /usr/local/sbin/xylem-mark
 # Whether the key watcher still ran when the installer started
 echo "#!/bin/sh
-if ps | grep -q '[x]ylem-key watch'; then echo running; else echo stopped; fi >> $T/install
+if ps | grep -q '[x]ylem-key press 116'; then echo running; else echo stopped; fi >> $T/install
 exit 1" > /usr/sbin/leaf-install
 echo '#!/bin/sh
 [ "$1" = has-failed-hold ]' > /usr/sbin/leaf-storage-repair
@@ -61,7 +66,7 @@ wait_for() {
 		usleep 100000
 	done
 }
-watchers() { ps | grep -c '[x]ylem-key watch'; }
+watchers() { ps | grep -c '[x]ylem-key press 116'; }
 start() {
 	rm -rf $RUN $T/screens $T/poweroff $T/install $T/press
 	sh /etc/init.d/leaf run &
@@ -69,11 +74,11 @@ start() {
 }
 finish() {
 	kill $LEAF 2> /dev/null
-	pkill -f 'xylem-key watch' 2> /dev/null
+	pkill -f 'xylem-key press 116' 2> /dev/null
 	pkill -f 'sleep 60' 2> /dev/null
 	wait 2> /dev/null
 }
-press() { echo "$1" > $T/press; }
+press() { echo "$1" > $T/press.tmp && mv $T/press.tmp $T/press; }
 powered_off() { [ -s $T/poweroff ]; }
 
 if [ "$2" = mounted ]; then
