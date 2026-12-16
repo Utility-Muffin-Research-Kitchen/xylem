@@ -103,6 +103,8 @@ if [ -n "$missing" ]; then
 	exit 1
 fi
 
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
+
 make -j"$(nproc)" \
 	BL31="$WORK/rkbin/rk3568_bl31_v1.46.elf" \
 	ROCKCHIP_TPL="$WORK/rkbin/rk3568_ddr_1056MHz_v1.26.bin"
