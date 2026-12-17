@@ -1,0 +1,97 @@
+From: xylem
+Subject: [PATCH] usb: dwc3: gadget: wake the USB2 PHY when the gadget won't
+ start
+
+A beta 1.1 tester's MLP1 in USB storage mode gave his Windows 11 PC
+"USB device not recognized" (Unknown USB Device, Device Descriptor Request
+Failed) over an A to C cable and stayed on its "Connect ... to a computer"
+screen (2026-12-17). His debug report has, in the storage boot before:
+
+  2.211 s  xylem: otg (null), bvalid 0, host 0
+  2.400 s  Mass Storage Function, version: 2009/09/11
+  2.410 s  dwc3 fcc00000.usb: failed to enable ep0out
+
+The controller's endpoint commands need the USB2 PHY's clock. On the RK356x
+the PHY's driver suspends the PHY by itself while its port has no VBUS: at
+its first look, about 2 s after boot, and again each time the cable leaves.
+USB storage mode unbinds the gadget, adds the drives and binds it again
+(S55usbstorage); on the tester's unit that came 0.19 s after the first look,
+with no cable in yet. The start failed, and dwc3_gadget_soft_connect() threw
+the error away and set the controller running all the same. The cable going
+in then woke the PHY, the pull-up showed, and nothing answered the computer.
+The UDC stayed "not attached", so the unit's screen never left "Connect".
+
+On the lab MLP1 the same bind comes at 1.7 s, before the first look, which
+is why no cable order showed it there. Made there by hand, cable in: the
+gadget unbound, the PHY suspended through its GRF (word 0 = 0x1d1), bound
+again: the same kernel line, the UDC "not attached" with the PHY back on,
+and the PC listing "Unknown USB Device (Device Descriptor Request Failed)".
+Unbinding and binding again with the PHY awake brought it back.
+
+So when the start fails, the PHY goes off and on through its framework
+(the Rockchip driver's power_on wakes a PHY it suspended itself), and the
+core is reset and started once more. If that fails too, the error is
+returned and the controller isn't run: a port that shows nothing rather
+than one that answers nothing. A start with the PHY awake, every normal
+boot's, costs nothing more. The PHY then stays awake, with no cable, until a
+cable has come and gone.
+
+Run on the lab MLP1 with the PHY suspended by hand as above: the kernel
+logs the failed start and the second one, the UDC goes to "configured" and
+the PC answers over NCM. The tester's unit, updated to a build with this
+(2026-12-17), in USB storage mode with no cable in at boot as before:
+"Connected to a computer" at once with the cable in, the drive on his PC.
+Not run on the RG DS Plus.
+---
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -2772,6 +2772,7 @@
+ static int dwc3_gadget_soft_connect(struct dwc3 *dwc)
+ {
+ 	int ret;
++	int i;
+ 
+ 	/*
+ 	 * In the Synopsys DWC_usb31 1.90a programming guide section
+@@ -2784,7 +2785,40 @@
+ 		return ret;
+ 
+ 	dwc3_event_buffers_setup(dwc);
+-	__dwc3_gadget_start(dwc);
++	ret = __dwc3_gadget_start(dwc);
++	if (ret) {
++		/*
++		 * xylem: the controller's endpoint commands need the USB2
++		 * PHY's clock, and on the RK356x the PHY's driver suspends the
++		 * PHY by itself while its port has no VBUS (b_idle, from its
++		 * first look about 2 s after boot). A gadget started then
++		 * ("failed to enable ep0out") was run all the same: with the
++		 * cable in later, the computer saw a device that answered
++		 * nothing ("Device Descriptor Request Failed" on Windows 11)
++		 * and the UDC stayed "not attached" (a beta 1.1 tester's MLP1
++		 * in USB storage mode, 2026-12-17: its gadget is restarted
++		 * with the drives 2.4 s into the boot). So: the PHY off and on
++		 * through its framework, which wakes it, and the start once
++		 * more; never run without its control endpoint.
++		 */
++		dev_info(dwc->dev,
++			 "xylem: the gadget didn't start (%d); waking the USB2 PHY and starting it again\n",
++			 ret);
++		for (i = 0; i < dwc->num_usb2_ports; i++) {
++			phy_power_off(dwc->usb2_generic_phy[i]);
++			phy_power_on(dwc->usb2_generic_phy[i]);
++		}
++
++		ret = dwc3_core_soft_reset(dwc);
++		if (ret)
++			return ret;
++
++		dwc3_event_buffers_setup(dwc);
++		ret = __dwc3_gadget_start(dwc);
++		if (ret)
++			return ret;
++	}
++
+ 	return dwc3_gadget_run_stop(dwc, true);
+ }
+ 
