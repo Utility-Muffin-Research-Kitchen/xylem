@@ -1,0 +1,15 @@
+# The MLP1 panel's refresh rates, for a frontend's Refresh Rate setting
+# through /usr/sbin/xylem-display. A line per rate: the rate in Hz, then
+# Weston's mode for it, either "panel" (the panel's own preferred mode: the
+# device tree's first, 74.25 MHz, 59.981 Hz) or a modeline (the pixel clock in
+# MHz; hdisplay hsync_start hsync_end htotal; vdisplay vsync_start vsync_end
+# vtotal; the sync flags).
+#
+# Mainline's VOP2 gives the panel 594 MHz divided by a whole number and rounds
+# any other clock down, so these keep the panel's vertical timing (1018 lines)
+# at 118.8 MHz (594/5, the clock of the device tree's own 90.8 Hz mode) and
+# set the rate with the horizontal front porch. Measured on the panel under
+# Weston: 100.000 and 120.061 Hz by vblank timestamps.
+60  panel
+100 118.80 720 1133 1147 1167 960 990 998 1018 -hsync -vsync
+120 118.80 720 938 952 972 960 990 998 1018 -hsync -vsync

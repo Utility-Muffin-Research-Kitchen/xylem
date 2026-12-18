@@ -115,3 +115,27 @@ that comes in later brings its line in the same commit.
   `u-boot.itb` holds U-Boot and rkbin's `rk3568_bl31_v1.46.elf`. rkbin's
   `rk356x_spl_v1.14.bin` is fetched too, for recovery over USB; it is in no
   image.
+
+## The Miniloong Pocket 1
+
+- **Its device tree** (`buildroot/board/mlp1/dts`) is ROCKNIX's
+  `rk3566-miniloong.dtsi` (from `rk3566-miniloong.dts` at `dbe4039d28`,
+  GPL-2.0-or-later or MIT) and `rk3566-miniloong-pocket1.dts` with xylem's
+  changes.
+- **Its boot loader** (`buildroot/board/mlp1/bootloader`): `idbloader.img`
+  holds Rockchip's closed DDR init `rk3566_ddr_1056MHz_v1.21.bin` (rkbin
+  commit `f2f49cc9c4285164a158f63738866fd8cf135628`, checked by SHA-256) and
+  Rockchip's closed SPL `rk356x_spl_v1.14.bin` (rkbin
+  `3e288fe814e059dd06833495f845cab04ac20a5c`, checked by SHA-256), matching
+  stock's first stage for units without an eMMC; `u-boot.itb` holds U-Boot
+  and rkbin's `rk3568_bl31_v1.46.elf`.
+- **The joypad driver** (`buildroot/package/rocknix-joypad-xylem`):
+  **ROCKNIX's** `rocknix-joypad` (GPL-2.0+,
+  https://github.com/ROCKNIX/rocknix-joypad, commit
+  `ac1be0fa0c4e1f7feb9a900fc428d7ac6014029c`).
+- **The RTL8723DS Bluetooth firmware**
+  (`buildroot/package/rtl8723ds-bt-firmware-xylem`): `rtl8723ds_fw.bin` and
+  `rtl8723ds_config.bin` from `christianhaitian/dArkOS` (commit
+  `1dac9ef95e841b0b3027c8b8d81b6674905363ef`, originally from
+  `armbian/firmware`), closed binary firmware checked by SHA-256 and not
+  redistributed apart from the image (`REDISTRIBUTE = NO`).

@@ -1,0 +1,8 @@
+# The MLP1's mixer (S50pulseaudio, once its card is there): the one speaker is
+# fed from the RK817's headphone outputs, so Playback Mux is HP for speaker and
+# headphones alike (SPK gives only hiss; ROCKNIX sets HP for both on the
+# RK3566), the speaker on, the master volume at 150 of 255 (about -39 dB:
+# -20 dB was loud).
+amixer -q -c rk817ext cset name='Playback Mux' HP
+amixer -q -c rk817ext cset name='Internal Speakers Switch' on
+amixer -q -c rk817ext cset name='Master Playback Volume' 150,150

@@ -1,0 +1,108 @@
+From: xylem
+Subject: [PATCH] phy: rockchip: inno-usb2: no ID on a device-only port
+
+Found on a lab MLP1 while looking for why a beta 1.1 tester's Windows 11 PC
+saw nothing of his MLP1 in USB storage mode (2026-12-17). It is one way to
+lose the link without a message, but not his: his debug report reads
+"host 0" on every boot (his was the gadget started with the PHY asleep,
+patch 0033).
+
+The driver follows the PHY's ID input even when the controller is device
+only (dr_mode "peripheral", both boards). A USB-C port has no ID pin, and
+on the MLP1 the input doesn't read the same from one boot to the next: low
+with the cable in on one boot (utmi_id 0, "otg (null), bvalid 1, host 1"),
+high when the cable went in on another ("id irq, id 1"). Low makes the
+port a_host. That works: the PHY stays on, the gadget enumerates, Windows
+mounts LEAF. But the state machine then waits for the ID input alone, and
+when it goes high:
+
+  188.687 s  xylem: id irq, id 1
+  190.691 s  xylem: otg a_host, bvalid 1, host 0
+
+it takes the port to b_idle and suspends the PHY, VBUS or not, and doesn't
+look again. The bvalid interrupt needs a rising edge, and VBUS never
+dropped. So the link is gone until the cable is pulled and put back: the
+PC had no drive and no answer to a ping and showed no message, while the
+UDC still said "configured" and bvalid still read 1. Made here by forcing
+the ID high through the GRF (iddig_en and iddig_output, bits 9 and 10 of
+the PHY's GRF word 0, Rockchip's names); letting go of it brought the link
+back 2 s later, through a_host again. The same end is reached when a cable
+going in raises ID and bvalid in one interrupt, bvalid first; on the boot
+that logged it, ID came 0.4 ms ahead and the port came back 2 s later.
+
+So a device-only port is never a host: the first sync says so whatever the
+input reads, the ID interrupts stay off, and one that comes anyway changes
+nothing. The first sync is kept because it is what schedules the state
+machine's first look, 2 s after probe. A boot then logs what the RG DS
+Plus's good boots always have, "bvalid 1, host 0" and b_peripheral, and
+with no cable the PHY is suspended (b_idle) where a_host kept it on.
+
+Run as a trial kernel on a lab MLP1 against a Windows 11 PC (2026-12-17).
+Boots with the cable in, to Leaf and to USB storage mode, log "otg (null),
+bvalid 1, host 0" and reach b_peripheral while the ID input still reads
+low; the PC mounts LEAF and answers over NCM. Forcing the ID high and low
+through the GRF changes nothing now. Pulling the cable suspends the PHY. A
+boot with no cable, then the cable going in 74 s later, wakes it through
+the bvalid interrupt and the PC mounts LEAF. Not run on the RG DS Plus.
+---
+--- a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
++++ b/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
+@@ -523,15 +523,19 @@
+ 			if (ret)
+ 				goto out;
+ 
++			/*
++			 * xylem: no ID interrupts on a device-only port (see
++			 * rockchip_usb2phy_otg_port_init)
++			 */
+ 			ret = property_enable(rphy->grf,
+ 					      &rport->port_cfg->idfall_det_en,
+-					      true);
++					      rport->mode != USB_DR_MODE_PERIPHERAL);
+ 			if (ret)
+ 				goto out;
+ 
+ 			ret = property_enable(rphy->grf,
+ 					      &rport->port_cfg->idrise_det_en,
+-					      true);
++					      rport->mode != USB_DR_MODE_PERIPHERAL);
+ 			if (ret)
+ 				goto out;
+ 
+@@ -1158,6 +1162,10 @@
+ 	if (property_enabled(rphy->grf, &rport->port_cfg->idrise_det_st))
+ 		property_enable(rphy->grf, &rport->port_cfg->idrise_det_clr, true);
+ 
++	/* xylem: a device-only port has no ID to follow (see port init) */
++	if (rport->mode == USB_DR_MODE_PERIPHERAL)
++		return IRQ_HANDLED;
++
+ 	id = property_enabled(rphy->grf, &rport->port_cfg->utmi_id);
+ 	extcon_set_state_sync(rphy->edev, EXTCON_USB_HOST, !id);
+ 
+@@ -1417,6 +1425,25 @@
+ 		if (!of_property_present(rphy->dev->of_node, "extcon")) {
+ 			/* do initial sync of usb state */
+ 			id = property_enabled(rphy->grf, &rport->port_cfg->utmi_id);
++			/*
++			 * xylem: a device-only port (dr_mode "peripheral") is
++			 * never a host, whatever the ID input reads. A USB-C
++			 * port has no ID pin, and on the MLP1 the input read
++			 * low with the cable in on one boot and went high as
++			 * the cable went in on another. Low here made the port
++			 * a_host, which works (the PHY stays on), until the
++			 * input went high: 2 s later the state machine took
++			 * the port to b_idle and suspended the PHY with VBUS
++			 * still there, and nothing looked again, since the
++			 * bvalid interrupt needs a new rising edge. The
++			 * computer lost the device without a message while the
++			 * gadget still said "configured" (2026-12-17, on
++			 * Windows 11). Still synced, as not a host: the sync
++			 * is what schedules the state machine's first look,
++			 * 2 s from here.
++			 */
++			if (rport->mode == USB_DR_MODE_PERIPHERAL)
++				id = 1;
+ 			extcon_set_state_sync(rphy->edev, EXTCON_USB_HOST, !id);
+ 		}
+ 	}

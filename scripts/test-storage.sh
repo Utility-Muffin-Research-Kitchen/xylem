@@ -65,7 +65,15 @@ if [ "${1:-}" = --cards ]; then
 		mke2fs -q -F -t ext4 root$m.ext4
 	done
 	layout_card() { # layout_card NAME ROOT-MIB
-		sed -n '/^image sdcard.img {/,/^}/p' "/src/buildroot/board/$BOARD/genimage.cfg" > $W/$1.cfg
+		sed -n '/^image sdcard.img {/,/^}/p' "/src/buildroot/board/$BOARD/genimage.cfg" |
+			awk -v m="$2" '
+				/^[[:space:]]*partition rootfs \{/ { in_root = 1 }
+				/^[[:space:]]*partition data \{/ { in_data = 1 }
+				in_root && /^[[:space:]]*size[[:space:]]*=/ { next }
+				in_data && /^[[:space:]]*offset[[:space:]]*=/ { printf "\t\toffset = %dM\n", 80 + m; next }
+				/^[[:space:]]*\}/ { in_root = 0; in_data = 0 }
+				{ print }
+			' > $W/$1.cfg
 		ln -sf root$2.ext4 rootfs.ext4
 		rm -rf $W/tmp $W/out
 		"$G" --config $W/$1.cfg --rootpath $W/root --tmppath $W/tmp --inputpath $W/in \

@@ -1,0 +1,15 @@
+# PulseAudio on the MLP1 (S50pulseaudio): the RK817 card named outright,
+# since the shell mode runs no udevd for module-udev-detect; one socket at
+# a fixed path.
+.fail
+load-module module-device-restore
+load-module module-stream-restore restore_device=false
+load-module module-card-restore
+# Open at 48 kHz: at the 44.1 kHz default, switching to 48 kHz during the 5 s
+# suspend-on-idle window fails and leaves early-started apps (such as RetroArch
+# on Resume Game on Boot) silent or stalled.
+load-module module-alsa-card device_id=0 rate=48000
+load-module module-native-protocol-unix socket=/run/pulse/native auth-anonymous=1
+load-module module-default-device-restore
+load-module module-always-sink
+load-module module-suspend-on-idle

@@ -1,0 +1,23 @@
+# The Miniloong Pocket 1, as the OS's scripts and a frontend need to know it.
+# Read with `.` by common scripts and parsed per XYLEM-OS-1.
+
+# The board's name: its folder under buildroot/board, and the name a frontend's
+# files for this board go under
+XYLEM_BOARD=mlp1
+# The second card slot (sdmmc2), by its controller: mainline's mmcblk numbers
+# aren't the board's
+XYLEM_ROMS_MMC=fe000000.mmc
+# The panel's DRM connector
+XYLEM_TOP_CONNECTOR=DSI-1
+# The sound card S50pulseaudio waits for
+XYLEM_PA_CARDS=rk817ext
+# The boot screen (xylem-splash) a quarter turn on the portrait panel, as the
+# unit is held
+XYLEM_SPLASH_TURN=1
+# The cable network's number: the unit at 10.61.0.1, the computer 10.61.0.2
+XYLEM_CABLE=61
+# The port a cable to a computer goes in, as the OS's screens name it
+XYLEM_USB_PORT="top USB-C port"
+# The device tree's name on the boot partition, which the boot script loads
+# and the updater writes a slot's copy of (/usr/sbin/xylem-update)
+XYLEM_DTB=rk3566-miniloong-pocket1.dtb
