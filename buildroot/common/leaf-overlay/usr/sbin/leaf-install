@@ -14,9 +14,11 @@
 # Leaf-VERSION-xylem-BOARD.zip (anything after BOARD, such as a browser's
 # " (1)", is fine). Its first entry,
 # .system/leaf/platforms/BOARD/launcher/xylem-release, gives its version, its
-# build (a time) and its board. A zip installs when its build is newer than
-# the installed Leaf's, or when the card has no Leaf from a zip (none, or one
-# staged over SSH). With several, the newest.
+# build (a time), its board and, optionally, the oldest xylem it runs on
+# (min_xylem_version). A zip installs when its build is newer than the
+# installed Leaf's, or when the card has no Leaf from a zip (none, or one
+# staged over SSH), and this xylem is new enough for it. With several, the
+# newest.
 #
 # The release-managed tree is replaced, nothing else:
 #
@@ -47,6 +49,12 @@
 #                    of the build already installed (a copy, or one left by a
 #                    cut before its delete) is deleted too.
 #   older            left as it is, and said in xylem.log (once a boot)
+#   for a newer      (its min_xylem_version above /etc/xylem/version's; a
+#   xylem            development xylem, version dev, takes any) left as it
+#                    is, neither unpacked nor renamed, and said on the screen
+#                    and in xylem.log (once a boot). The Leaf installed starts
+#                    as it was (after an OS update that rolled back); with
+#                    none, the screen stays until the power button
 #   damaged          (unzip fails: a CRC error, cut short), or not Leaf for
 #                    this board: renamed to NAME.zip.failed, so it isn't
 #                    tried again; the Leaf installed, if any, stays
@@ -226,6 +234,23 @@ installed_build() {
 	echo "$b"
 }
 
+# Whether this xylem runs a zip that needs xylem $1 (its min_xylem_version):
+# yes without one, and on a development xylem; else /etc/xylem/version's,
+# number by number, a missing number counting as 0. Sets $os.
+numbers() { case $1 in '' | *[!0-9.]* | .* | *. | *..*) return 1 ;; esac; }
+xylem_ok() {
+	[ -n "$1" ] || return 0
+	os=$(sed -n 's/^version //p' /etc/xylem/version 2> /dev/null)
+	[ "$os" != dev ] || return 0
+	numbers "$1" && numbers "$os" || return 1
+	a=$os. b=$1.
+	while [ -n "$b" ]; do
+		x=${a%%.*} y=${b%%.*}
+		a=${a#*.} b=${b#*.}
+		[ "${x:-0}" -eq "$y" ] || { [ "${x:-0}" -gt "$y" ]; return; }
+	done
+}
+
 # The zips at the card's root, newest last: "BUILD NAME" lines
 candidates() {
 	for z in "$CARD/"[Ll]eaf*-xylem-"$PLATFORM"*.zip; do
@@ -253,6 +278,19 @@ candidates() {
 			else
 				refuse "$name" "This zip isn't Leaf for this device" "it has no Leaf for $PLATFORM, or it's damaged"
 			fi
+			continue
+		fi
+		# Newer than the Leaf installed ($have, main's) but not for this
+		# xylem: kept for the xylem it needs. Read as written, so a value
+		# that isn't numbers is never met.
+		min=$(echo "$rel" | sed -n 's/^min_xylem_version=//p' | head -n 1)
+		if [ "$build" -gt "$have" ] && ! xylem_ok "$min"; then
+			skip "$name"
+			: > "$RUN/install-said"
+			log "$name needs xylem $min, this is xylem ${os:-unknown}; left as it is"
+			card_log "$name wasn't installed: it needs xylem $min or newer, and this is xylem ${os:-unknown}. It stays on the LEAF drive."
+			notice "Leaf needs a newer xylem" "$name needs xylem $min or newer. This is xylem ${os:-unknown}." "" "Update xylem first. The zip stays on the LEAF drive."
+			sleep "$HOLD"
 			continue
 		fi
 		echo "$build $name"
