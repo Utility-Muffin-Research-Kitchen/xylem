@@ -102,6 +102,42 @@ if [ "${1:-}" != --inside ]; then
 fi
 
 STORAGE=/src/$SCRIPT
+# The kernel's own /dev. A loop device's partitions can get new numbers when
+# the kernel reads the card's table again, and a node made by hand then names
+# nothing: on OrbStack's kernel (7.2.12) a run stopped at "a second card,
+# exFAT" or lost a score of checks. devtmpfs follows the kernel's numbers.
+mount -t devtmpfs devtmpfs /dev
+
+# settle DISK: wait until every partition of DISK opens, with the same numbers
+# twice running. Gives up after about 3 s.
+settle() {
+	settle_last= settle_tries=0
+	while :; do
+		settle_now=
+		for settle_part in /sys/block/"$1"/"$1"p*; do
+			[ -e "$settle_part/dev" ] || continue
+			if dd if="/dev/${settle_part##*/}" of=/dev/null bs=512 count=1 2> /dev/null; then
+				settle_now="$settle_now$(cat "$settle_part/dev") "
+			else
+				settle_now="$settle_now- "
+			fi
+		done
+		case $settle_now in
+		*-*) ;;
+		*) [ -n "$settle_now" ] && [ "$settle_now" = "$settle_last" ] && return 0 ;;
+		esac
+		settle_last=$settle_now
+		settle_tries=$((settle_tries + 1))
+		if [ $settle_tries -ge 15 ]; then
+			echo "settle: $1 never settled: $settle_now"
+			for settle_part in /sys/block/"$1"/"$1"p*; do
+				echo "  ${settle_part##*/} $(cat "$settle_part/dev") start=$(cat "$settle_part/start") size=$(cat "$settle_part/size")"
+			done
+			return 1
+		fi
+		usleep 200000
+	done
+}
 T=/tmp/storage-test
 GIB=1073741824
 PASS=0 FAIL=0
@@ -146,29 +182,34 @@ card() { # card FILE BYTES [FROM]
 }
 
 attach() { # attach FILE: sets LOOP and DISK, mounts root read-only
-	LOOP=$(losetup -f)
-	losetup -P "$LOOP" "$1"
-	DISK=${LOOP#/dev/}
-	nodes
+	again=0
+	while :; do
+		LOOP=$(losetup -f)
+		losetup -P "$LOOP" "$1"
+		DISK=${LOOP#/dev/}
+		settle "$DISK" > /dev/null 2>&1 && break
+		# Partitions that won't open on this attach: another attach gets them
+		# other numbers.
+		again=$((again + 1))
+		echo "  (attach: the partitions of $LOOP didn't open; attaching again, $again)"
+		losetup -d "$LOOP"
+		[ $again -lt 8 ] || { echo "attach: gave up"; exit 1; }
+		sleep 2
+	done
 	mkdir -p $T/root $T/data $T/sdcard $T/roms
 	mount -t ext4 -o ro "$(part rootfs)" $T/root
 	: > $T/kmsg
 }
 
-# No udev in the container: make the partitions' device nodes by hand
-nodes() {
-	for p in /sys/block/"$DISK"/"$DISK"p*; do
-		[ -e "$p/dev" ] || continue
-		[ -b "/dev/${p##*/}" ] || mknod "/dev/${p##*/}" b $(tr ':' ' ' < "$p/dev")
-	done
-}
+# No udev in the container: devtmpfs makes the nodes, and this waits for them
+nodes() { settle "$DISK"; }
 
 detach() {
 	for m in $T/roms $T/sdcard $T/data $T/root; do
 		grep -q " $m " /proc/mounts && umount "$m"
 	done
 	losetup -d "$LOOP"
-	rm -f /dev/"$DISK"p* $T/games-added
+	rm -f $T/games-added
 }
 
 # usb_storage: a boot in USB storage mode (S55usbstorage's flag there). The
@@ -369,10 +410,18 @@ second() { # second FILE vfat|exfat
 	rm -f "$1"
 	truncate -s 256M "$1"
 	echo 'start=2048, type=c' | sfdisk --quiet "$1" > /dev/null 2>&1
-	SLOOP=$(losetup -f)
-	losetup -P "$SLOOP" "$1"
-	s=${SLOOP#/dev/}
-	[ -b "/dev/${s}p1" ] || mknod "/dev/${s}p1" b $(tr ':' ' ' < "/sys/block/$s/${s}p1/dev")
+	again=0
+	while :; do
+		SLOOP=$(losetup -f)
+		losetup -P "$SLOOP" "$1"
+		s=${SLOOP#/dev/}
+		settle "$s" > /dev/null 2>&1 && break
+		again=$((again + 1))
+		echo "  (second: the partition of $SLOOP didn't open; attaching again, $again)"
+		losetup -d "$SLOOP"
+		[ $again -lt 8 ] || { echo "second: gave up"; exit 1; }
+		sleep 2
+	done
 	ROMS_DEV=/dev/${s}p1
 	case "$2" in
 	vfat) { mkdosfs "$ROMS_DEV" || mkfs.vfat "$ROMS_DEV"; } > /dev/null 2>&1 ;;
@@ -382,7 +431,6 @@ second() { # second FILE vfat|exfat
 second_off() {
 	grep -q " $T/roms " /proc/mounts && umount $T/roms
 	losetup -d "$SLOOP"
-	rm -f "$ROMS_DEV"
 	ROMS_DEV=
 }
 mounted_ro() { grep " $1 " /proc/mounts | grep -q " ro,"; }
