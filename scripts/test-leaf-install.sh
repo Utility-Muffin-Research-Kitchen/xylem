@@ -15,7 +15,10 @@
 # pak; an older zip, a copy of the installed one, a damaged one, a cut-short
 # one, one for another board; the newest of two; release.json; a full card; a zip
 # still being copied; another run holding the lock; a power cut at each point
-# of the install, followed by the next boot's run; and /etc/xylem/board.
+# of the install, followed by the next boot's run; one for a newer xylem than
+# /etc/xylem/version (kept as it is), with or without a Leaf installed, beside
+# one that fits, on a dev xylem, and a zip that names no xylem; and
+# /etc/xylem/board.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,13 +27,14 @@ busybox=${1:-}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/xylem-leaf-install.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# A Leaf tree and its zip: NAME VERSION BUILD [PLATFORM]
+# A Leaf tree and its zip: NAME VERSION BUILD [PLATFORM] [MIN_XYLEM_VERSION]
 mkzip() {
-	name=$1 version=$2 build=$3 platform=${4:-mlp1}
+	name=$1 version=$2 build=$3 platform=${4:-mlp1} min=${5:-}
 	t=$tmp/tree-$version-$platform
 	p=$t/.system/leaf/platforms/$platform
 	mkdir -p "$p/launcher/bin" "$p/cores" "$t/Apps/$platform/Bundled.pak" "$t/Themes/Bundled" "$t/Roms" "$t/Saves"
 	printf 'version=%s\nbuild=%s\nplatform=%s\n' "$version" "$build" "$platform" > "$p/launcher/xylem-release"
+	[ -z "$min" ] || echo "min_xylem_version=$min" >> "$p/launcher/xylem-release"
 	echo "session $version" > "$p/launcher/leaf-xylem-session"
 	for i in 0 1 2 3 4 5 6 7 8 9; do
 		head -c 300000 /dev/urandom > "$p/launcher/bin/jawaka-$i"
@@ -48,6 +52,11 @@ mkzip Leaf-3-xylem-mlp1.zip 3 300
 mkzip Leaf-4-xylem-mlp1.zip 4 400
 mkzip Leaf-5-xylem-mlp1.zip 5 500
 mkzip Leaf-6-xylem-mlp1.zip 6 600 rgdsplus
+mkzip Leaf-7-xylem-mlp1.zip 7 700 mlp1 0.2.1
+mkzip Leaf-8-xylem-mlp1.zip 8 800 mlp1 0.3
+mkzip Leaf-9-xylem-mlp1.zip 9 900
+mkzip Leaf-10-xylem-mlp1.zip 10 1000 mlp1 0.9
+mkzip Leaf-11-xylem-mlp1.zip 11 1100 mlp1 "0.2 "
 # Damaged: one byte flipped in the middle; cut short
 cp "$tmp/zips/Leaf-3-xylem-mlp1.zip" "$tmp/zips/damaged.zip"
 printf '\377' | dd of="$tmp/zips/damaged.zip" bs=1 seek=1500000 conv=notrunc 2> /dev/null
@@ -216,6 +225,71 @@ check "the screen says how much room" has /tmp/notices "Not enough space for Lea
 inst_with LEAF_CARD=/small
 check "the same boot: still said (2)" [ "$rc" = 2 ]
 check "nothing left over" [ ! -e /small/.system/leaf/install ]
+
+echo "# for a newer xylem"
+# From Leaf 5, on xylem 0.2.1; Leaf 8 needs 0.3
+mkdir -p /etc/xylem
+osv() { printf 'version %s\nbuild abc1234\n' "$1" > /etc/xylem/version; }
+osv 0.2.1
+cp /z/Leaf-8-xylem-mlp1.zip /card/
+boot; inst
+check "not installed: 2" [ "$rc" = 2 ]
+check "Leaf 5 stays" installed 5
+check "the zip stays as it is" [ -e /card/Leaf-8-xylem-mlp1.zip ]
+check "not renamed .failed" [ ! -e /card/Leaf-8-xylem-mlp1.zip.failed ]
+check "nothing unpacked" clean
+check "the screen says which xylem" has /tmp/notices "needs xylem 0.3 or newer. This is xylem 0.2.1"
+check "xylem.log says so" has /card/xylem.log "Leaf-8-xylem-mlp1.zip wasn't installed: it needs xylem 0.3 or newer"
+inst
+check "the same boot: still said (2)" [ "$rc" = 2 ]
+check "on the screen once a boot" [ "$(grep -c "Leaf needs a newer xylem" /tmp/notices)" = 1 ]
+# With no Leaf on the card at all
+mkdir -p /fresh
+cp /z/Leaf-8-xylem-mlp1.zip /fresh/
+boot; inst_with LEAF_CARD=/fresh
+check "no Leaf installed: 2" [ "$rc" = 2 ]
+check "no Leaf installed: the zip stays as it is" sh -c '[ -e /fresh/Leaf-8-xylem-mlp1.zip ] && [ ! -e /fresh/Leaf-8-xylem-mlp1.zip.failed ]'
+check "no Leaf installed: nothing unpacked" [ ! -e /fresh/.system ]
+rm -rf /fresh
+# Beside one that fits (0.2.1, the same): that one installs
+cp /z/Leaf-7-xylem-mlp1.zip /card/
+boot; inst
+check "the newest that fits: 0" [ "$rc" = 0 ]
+check "Leaf 7 is on the card" installed 7
+check "Leaf 8's zip stays" [ -e /card/Leaf-8-xylem-mlp1.zip ]
+check "nothing left over" clean
+# A dev xylem takes any
+osv dev
+boot; inst
+check "on a dev xylem: 0" [ "$rc" = 0 ]
+check "Leaf 8 is on the card" installed 8
+check "its zip is deleted" [ ! -e /card/Leaf-8-xylem-mlp1.zip ]
+# No min_xylem_version: any xylem
+osv 0.2.1
+cp /z/Leaf-9-xylem-mlp1.zip /card/
+boot; inst
+check "a zip naming no xylem: 0" [ "$rc" = 0 ]
+check "Leaf 9 is on the card" installed 9
+# Older than the Leaf installed: said as older, not as for a newer xylem
+cp /z/Leaf-8-xylem-mlp1.zip /card/
+boot; inst
+check "an older one for a newer xylem: 1" [ "$rc" = 1 ]
+check "nothing on the screen" [ ! -s /tmp/notices ]
+rm /card/Leaf-8-xylem-mlp1.zip
+# Number by number, not as text: 0.10 is newer than 0.9
+osv 0.10
+cp /z/Leaf-10-xylem-mlp1.zip /card/
+boot; inst
+check "xylem 0.10 takes one for 0.9: 0" [ "$rc" = 0 ]
+check "Leaf 10 is on the card" installed 10
+# One that isn't numbers ("0.2 ") is never met
+cp /z/Leaf-11-xylem-mlp1.zip /card/
+boot; inst
+check "a min_xylem_version that isn't numbers: 2" [ "$rc" = 2 ]
+check "its zip stays as it is" [ -e /card/Leaf-11-xylem-mlp1.zip ]
+check "Leaf 10 stays" installed 10
+rm /card/Leaf-11-xylem-mlp1.zip
+rm -f /etc/xylem/version
 
 echo "# board file (/etc/xylem/board)"
 mkdir -p /etc/xylem
