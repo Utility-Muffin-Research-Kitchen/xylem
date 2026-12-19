@@ -27,8 +27,10 @@ DEV :=
 CHAIN := mainline
 # The channel xylem-update.json names for a release: stable or beta
 CHANNEL := stable
-ifeq ($(filter $(CHANNEL),stable beta),)
+ifneq ($(CHANNEL),stable)
+ifneq ($(CHANNEL),beta)
 $(error CHANNEL=$(CHANNEL): stable or beta)
+endif
 endif
 # DEV=1 is a development image; left out, or DEV=0, a release. Anything else
 # stops here rather than counting as set.

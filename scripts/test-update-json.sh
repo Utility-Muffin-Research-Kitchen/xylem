@@ -72,20 +72,26 @@ check "written" 'run $M stable'
 check "no name field" 'j "\"name\" not in d"'
 
 echo "== 5. refused, with no manifest written"
-refused() { # refused WHAT ARGS...
+refused() { # refused WHAT PATTERN ARGS...
 	what=$1
-	shift
-	check "$what" '! run "$@" && [ ! -e "$O/xylem-update.json" ]'
+	pat=$2
+	shift 2
+	rm -f "${O:?}/xylem-update.json"
+	if ! run "$@" && [ ! -e "$O/xylem-update.json" ] && grep -q -- "$pat" "$T/log"; then
+		pass=$((pass + 1)); echo "ok   $what"
+	else
+		fail=$((fail + 1)); echo "FAIL $what"
+	fi
 }
 new_out bad
 pack mlp1 mainline 0.2 a1b2c3d ""
-refused "a channel that isn't one" $M nightly
+refused "a channel that isn't one" "CHANNEL=nightly: stable or beta" "$M" nightly
 echo 1.0 > "$T/bad-leaf"
-refused "a bad min-leaf-version" $M stable "$T/bad-leaf"
+refused "a bad min-leaf-version" "holds '1\.0', not one Leaf version" "$M" stable "$T/bad-leaf"
 mv "$O/$M" "$O/xylem-rgdsplus-mainline-0.2.xup"
-refused "a file named for another board" xylem-rgdsplus-mainline-0.2.xup stable
+refused "a file named for another board" "its manifest is for mlp1 mainline 0\.2" xylem-rgdsplus-mainline-0.2.xup stable
 echo junk > "$O/xylem-rgdsplus-mainline-0.2.xup"
-refused "a file that isn't an update" xylem-rgdsplus-mainline-0.2.xup stable
+refused "a file that isn't an update" "not an update file" xylem-rgdsplus-mainline-0.2.xup stable
 
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]
