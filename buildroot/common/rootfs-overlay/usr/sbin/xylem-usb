@@ -63,7 +63,8 @@ alive() {
 }
 dead() { ! alive "$1"; }
 bound() { [ -n "$(cat "$GADGET/UDC" 2> /dev/null)" ]; }
-attached() { [ -e "$LINK" ] && bound; }
+# ep1 goes with the daemon, where the link and the binding outlive it
+attached() { [ -e "$LINK" ] && [ -e "$FFS/ep1" ] && bound; }
 no_ewdbd() { ! pidof ewdbd > /dev/null; }
 # Until $2... is true, or $1 tenths of a second
 wait_for() {
@@ -111,14 +112,20 @@ attach() (
 	}
 ) 9> "$LOCK"
 
+# ADB out of the gadget: always (stop), only if it is unbound (run, after a
+# daemon's end), or, with run's PID, as that run's last act: the PID file goes
+# under the same lock, so a newer run isn't taken apart
 detach() (
 	flock 9
-	if [ "${1:-}" = unbound ]; then
-		! bound || exit 0
-	else
-		[ -e "$LINK" ] || ! bound || exit 0
-	fi
-	without_adb
+	case ${1:-} in
+	'') ;;
+	unbound) ! bound || exit 0 ;;
+	*)
+		[ "$(cat "$PID" 2> /dev/null)" = "$1" ] || exit 0
+		rm -f "$PID"
+		;;
+	esac
+	[ ! -e "$LINK" ] || without_adb
 ) 9> "$LOCK"
 
 # An input device's name, from the start of it
@@ -227,8 +234,7 @@ run() {
 		if [ $(($(uptime_s) - began)) -ge "$SHORT_S" ]; then short=0; else short=$((short + 1)); fi
 		if [ "$short" -ge "$MAX_SHORT" ]; then
 			log "$short short runs in a row: no ADB until the next start, or 'xylem-usb adb on'"
-			rm -f "$PID"
-			detach
+			detach $$
 			exit 1
 		fi
 		sleep 1
@@ -248,6 +254,12 @@ stop() {
 			wait_for 20 no_ewdbd || rc=1
 		fi
 	fi
+	# A daemon that was just opening FunctionFS unbinds the gadget late,
+	# after detach has put the network back
+	(
+		flock 9
+		[ ! -e "$GADGET/configs/c.1/ncm.usb0" ] || bound || bind
+	) 9> "$LOCK" || rc=1
 	if mountpoint -q "$FFS"; then
 		umount "$FFS" || rc=1
 	fi
@@ -269,7 +281,11 @@ on)
 			stop
 			fail "ADB didn't start (see the kernel log)"
 		}
-		{ mkdir -p "${CHOICE%/*}" && : > "$CHOICE"; } || fail "couldn't write $CHOICE"
+		# touch: a failed redirection of ":" would end the shell here
+		{ mkdir -p "${CHOICE%/*}" && touch "$CHOICE"; } || {
+			stop
+			fail "couldn't write $CHOICE"
+		}
 		sync
 		log "ADB on"
 	) 8> "$ADB_LOCK"
