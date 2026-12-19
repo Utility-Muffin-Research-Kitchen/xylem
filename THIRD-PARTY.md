@@ -89,6 +89,11 @@ that comes in later brings its line in the same commit.
 - **SDL2** (zlib), Buildroot's, with gl4es workarounds in
   `buildroot/common/patches-portmaster/sdl2` from PortMaster-mlp1 when
   `PORTMASTER=1` or `LIB32=1`.
+- **ewdb** (Apache-2.0), https://github.com/BrandonKowalski/ewdb at commit
+  `d093294`, with three patches of xylem's (`buildroot/package/ewdb-xylem`):
+  the ADB daemon, `/usr/sbin/ewdbd`, which
+  runs only once ADB is turned on. Linked into it: Go's standard library and
+  `golang.org/x/sys` (BSD-3-Clause), and `github.com/creack/pty` (MIT).
 - **Realtek's Wi-Fi and Bluetooth firmware** from linux-firmware (rtw88's,
   and the rtl_bt files), under the terms linux-firmware carries them with.
 - **Rockchip's rkbin**, https://github.com/rockchip-linux/rkbin, at commit

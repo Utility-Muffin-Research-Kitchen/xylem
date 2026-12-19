@@ -236,6 +236,7 @@ report() {
 	else
 		echo "Cable network: not up"
 	fi
+	command -v xylem-usb > /dev/null && echo "ADB: $(xylem-usb adb status)"
 	w=$(ls -d /sys/class/net/wlan* 2> /dev/null | head -n1)
 	if [ -n "$w" ]; then
 		case $(cat "$w/operstate" 2> /dev/null) in

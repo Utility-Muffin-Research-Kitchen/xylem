@@ -1,0 +1,163 @@
+From 384be722df4bcaffeaa5b325afe113a2b13e029d Mon Sep 17 00:00:00 2001
+From: Kevin Vranken <29517264+Helaas@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 21:22:02 +0100
+Subject: [PATCH 1/3] Give the adb interface WinUSB on Windows
+
+Windows loads no driver for the adb interface of a gadget whose vendor and
+product IDs aren't in Google's INF, so adb.exe sees nothing until someone
+installs WinUSB by hand. Send Microsoft OS descriptors with the v2
+descriptors, as AOSP's adbd does: the WINUSB compatible ID, and the interface
+GUID adb.exe looks devices up by. They are used when the gadget turns them on
+(os_desc/use and the configuration linked under os_desc).
+
+A kernel that refuses them gets the v2 descriptors as before, then v1.
+---
+ internal/usb/descriptors.go | 55 ++++++++++++++++++++++++++++++++++++-
+ internal/usb/ffs_linux.go   |  8 +++++-
+ internal/usb/usb_test.go    | 18 ++++++++++++
+ 3 files changed, 79 insertions(+), 2 deletions(-)
+
+diff --git a/internal/usb/descriptors.go b/internal/usb/descriptors.go
+index 385979b..d9d48e7 100644
+--- a/internal/usb/descriptors.go
++++ b/internal/usb/descriptors.go
+@@ -10,6 +10,7 @@ const (
+ 	hasFSDesc = 1
+ 	hasHSDesc = 2
+ 	hasSSDesc = 4
++	hasOSDesc = 8
+ 
+ 	dtInterface    = 0x04
+ 	dtEndpoint     = 0x05
+@@ -29,6 +30,17 @@ const (
+ 
+ 	langEnUS       = 0x0409
+ 	interfaceLabel = "ADB Interface"
++
++	osDescVersion    = 1
++	osDescCompatID   = 4
++	osDescProperties = 5
++	osPropString     = 1
++
++	// Windows loads WinUSB for this compatible ID, and adb.exe finds devices
++	// by this interface GUID. Both as in AOSP's adbd.
++	winUSB       = "WINUSB"
++	guidProperty = "DeviceInterfaceGUID"
++	adbGUID      = "{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}"
+ )
+ 
+ func interfaceDescriptor() []byte {
+@@ -59,6 +71,32 @@ func superSpeedDescriptors() []byte {
+ 	return append(b, ssCompanionDescriptor()...)
+ }
+ 
++func osDescHeader(index uint16, body []byte) []byte {
++	b := []byte{0}
++	b = binary.LittleEndian.AppendUint32(b, uint32(11+len(body)))
++	b = binary.LittleEndian.AppendUint16(b, osDescVersion)
++	b = binary.LittleEndian.AppendUint16(b, index)
++	b = binary.LittleEndian.AppendUint16(b, 1)
++	return append(b, body...)
++}
++
++// The kernel takes the property as NUL-terminated ASCII and sends UTF-16.
++func osDescriptors() []byte {
++	compat := make([]byte, 24)
++	compat[1] = 1
++	copy(compat[2:10], winUSB)
++
++	name, value := guidProperty+"\x00", adbGUID+"\x00"
++	prop := binary.LittleEndian.AppendUint32(nil, uint32(14+len(name)+len(value)))
++	prop = binary.LittleEndian.AppendUint32(prop, osPropString)
++	prop = binary.LittleEndian.AppendUint16(prop, uint16(len(name)))
++	prop = append(prop, name...)
++	prop = binary.LittleEndian.AppendUint32(prop, uint32(len(value)))
++	prop = append(prop, value...)
++
++	return append(osDescHeader(osDescCompatID, compat), osDescHeader(osDescProperties, prop)...)
++}
++
+ func withHeader(magic uint32, body []byte) []byte {
+ 	b := binary.LittleEndian.AppendUint32(nil, magic)
+ 	b = binary.LittleEndian.AppendUint32(b, uint32(8+len(body)))
+@@ -66,13 +104,28 @@ func withHeader(magic uint32, body []byte) []byte {
+ }
+ 
+ func DescriptorsV2() []byte {
+-	b := binary.LittleEndian.AppendUint32(nil, hasFSDesc|hasHSDesc|hasSSDesc)
++	return descriptorsV2(hasFSDesc | hasHSDesc | hasSSDesc)
++}
++
++// DescriptorsV2Windows is DescriptorsV2 with Microsoft OS descriptors.
++func DescriptorsV2Windows() []byte {
++	return descriptorsV2(hasFSDesc | hasHSDesc | hasSSDesc | hasOSDesc)
++}
++
++func descriptorsV2(flags uint32) []byte {
++	b := binary.LittleEndian.AppendUint32(nil, flags)
+ 	b = binary.LittleEndian.AppendUint32(b, 3)
+ 	b = binary.LittleEndian.AppendUint32(b, 3)
+ 	b = binary.LittleEndian.AppendUint32(b, 5)
++	if flags&hasOSDesc != 0 {
++		b = binary.LittleEndian.AppendUint32(b, 2)
++	}
+ 	b = append(b, functionDescriptors(maxPacketFS)...)
+ 	b = append(b, functionDescriptors(maxPacketHS)...)
+ 	b = append(b, superSpeedDescriptors()...)
++	if flags&hasOSDesc != 0 {
++		b = append(b, osDescriptors()...)
++	}
+ 	return withHeader(descriptorsMagicV2, b)
+ }
+ 
+diff --git a/internal/usb/ffs_linux.go b/internal/usb/ffs_linux.go
+index e7c39c0..462b1ab 100644
+--- a/internal/usb/ffs_linux.go
++++ b/internal/usb/ffs_linux.go
+@@ -106,7 +106,13 @@ func newFFSEndpoint(dir string, ep0, devnull int) *ffsEndpoint {
+ func (e *ffsEndpoint) paused() bool { return e.suspended.Load() }
+ 
+ func writeDescriptors(ep0 int) error {
+-	if _, err := writeRetry(ep0, DescriptorsV2()); err != nil {
++	_, err := writeRetry(ep0, DescriptorsV2Windows())
++	if err == unix.EINVAL || err == unix.ENOSYS {
++		if _, err = writeRetry(ep0, DescriptorsV2()); err == nil {
++			log.Print("usb: kernel refused OS descriptors; Windows needs a driver installed by hand")
++		}
++	}
++	if err != nil {
+ 		if err != unix.EINVAL {
+ 			return fmt.Errorf("write v2 descriptors: %w", err)
+ 		}
+diff --git a/internal/usb/usb_test.go b/internal/usb/usb_test.go
+index d0ad8dd..b7e6524 100644
+--- a/internal/usb/usb_test.go
++++ b/internal/usb/usb_test.go
+@@ -44,6 +44,24 @@ func TestDescriptorsV2Bytes(t *testing.T) {
+ 	}
+ }
+ 
++func TestDescriptorsV2WindowsBytes(t *testing.T) {
++	ss := cat(intfBytes(), epBytes(0x01, 1024), ssCompBytes(), epBytes(0x82, 1024), ssCompBytes())
++	compat := cat([]byte{0}, le32(35), le16(1), le16(4), []byte{1, 0},
++		[]byte{0, 1}, []byte("WINUSB\x00\x00"), make([]byte, 8), make([]byte, 6))
++	prop := cat([]byte{0}, le32(84), le16(1), le16(5), le16(1),
++		le32(73), le32(1), le16(20), []byte("DeviceInterfaceGUID\x00"),
++		le32(39), []byte("{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}\x00"))
++	body := cat(le32(15), le32(3), le32(3), le32(5), le32(2), speedBytes(64), speedBytes(512), ss, compat, prop)
++	want := cat(le32(3), le32(uint32(8+len(body))), body)
++	got := DescriptorsV2Windows()
++	if !bytes.Equal(got, want) {
++		t.Fatalf("DescriptorsV2Windows\n got %x\nwant %x", got, want)
++	}
++	if len(got) != 228 {
++		t.Fatalf("DescriptorsV2Windows length %d, want 228", len(got))
++	}
++}
++
+ func TestDescriptorsV1Bytes(t *testing.T) {
+ 	body := cat(le32(3), le32(3), speedBytes(64), speedBytes(512))
+ 	want := cat(le32(1), le32(uint32(8+len(body))), body)
+-- 
+2.56.1
+

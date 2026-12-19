@@ -1,0 +1,176 @@
+From 9f6ece518ecb3f093b1562960b7ee5f36222c75c Mon Sep 17 00:00:00 2001
+From: Kevin Vranken <29517264+Helaas@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:03:30 +0100
+Subject: [PATCH 3/3] Add keep_bus, for a gadget that carries more than adb
+
+When a host goes quiet, ewdbd cycles the UDC so that it enumerates the
+device and starts over, and it does so once on its own five seconds after
+the first host that hasn't spoken. In a gadget that also carries a network
+or drives, that takes those off the computer too, which can cost someone an
+SSH session or a half-written file.
+
+keep_bus = true in [device] leaves the bus alone: the endpoints are opened
+again and wait for the host.
+---
+ cmd/ewdbd/listen_default.go    |  1 +
+ docs/distributions/README.md   |  1 +
+ internal/config/config.go      |  9 +++++++++
+ internal/config/config_test.go | 12 ++++++++++++
+ internal/usb/ffs_linux.go      |  8 +++++---
+ internal/usb/ffs_linux_test.go | 23 +++++++++++++++++++++++
+ internal/usb/usb.go            |  4 ++++
+ 7 files changed, 55 insertions(+), 3 deletions(-)
+
+diff --git a/cmd/ewdbd/listen_default.go b/cmd/ewdbd/listen_default.go
+index f77fcce..2f250cb 100644
+--- a/cmd/ewdbd/listen_default.go
++++ b/cmd/ewdbd/listen_default.go
+@@ -57,6 +57,7 @@ func openUSB(ctx context.Context, spec string, open func(string) (usb.Endpoint,
+ }
+ 
+ func run(ctx context.Context, cfg *config.Config, reg *session.Registry) int {
++	usb.KeepBus = cfg.KeepBus
+ 	ep, spec, err := openUSB(ctx, cfg.USB, usb.Open)
+ 	if err != nil {
+ 		if ctx.Err() != nil {
+diff --git a/docs/distributions/README.md b/docs/distributions/README.md
+index 78bdff0..5887602 100644
+--- a/docs/distributions/README.md
++++ b/docs/distributions/README.md
+@@ -97,6 +97,7 @@ Input device names under `[keys]` are what the kernel calls them. Check `/proc/b
+ | `serial_file`                                     |                  | First line is `ro.serialno`.                                                                                 |
+ | `shell`                                           | `/bin/sh`        | Shell for `adb shell`, `exec:` and mapped actions.                                                           |
+ | `maxdata`                                         | `32768`          | Largest adb payload the host may send, 4096 to 1048576. Each is one USB request.                             |
++| `keep_bus`                                        | `false`          | `true` when the gadget carries more than adb, such as a network. `ewdbd` otherwise takes the whole gadget off the bus when a host goes quiet, so that it starts over. With `true`, run `adb reconnect` if that ever happens. |
+ 
+ The `*_command` keys are for images that run on more than one device.
+ 
+diff --git a/internal/config/config.go b/internal/config/config.go
+index a3026ac..074725a 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -25,6 +25,7 @@ type Config struct {
+ 	State, USB          string
+ 	SerialFile, Shell   string
+ 	MaxData             uint32
++	KeepBus             bool
+ 	Props               []KV
+ 	Commands            map[string]string
+ 	Sections            map[string][]KV
+@@ -127,6 +128,14 @@ func parse(r io.Reader, run bool) (*Config, error) {
+ 	if v := device["shell"]; v != "" {
+ 		c.Shell = v
+ 	}
++	if v := device["keep_bus"]; v != "" {
++		on, err := strconv.ParseBool(v)
++		if err != nil {
++			c.Warnings = append(c.Warnings, fmt.Sprintf("keep_bus %q is not true or false; using %v", v, c.KeepBus))
++		} else {
++			c.KeepBus = on
++		}
++	}
+ 	if v := device["maxdata"]; v != "" {
+ 		n, err := strconv.ParseUint(v, 10, 32)
+ 		if err != nil || n < minMaxData || n > maxMaxData {
+diff --git a/internal/config/config_test.go b/internal/config/config_test.go
+index 056d286..1d6f317 100644
+--- a/internal/config/config_test.go
++++ b/internal/config/config_test.go
+@@ -169,3 +169,15 @@ func TestMaxData(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestKeepBus(t *testing.T) {
++	for in, want := range map[string]bool{"": false, "keep_bus = true\n": true, "keep_bus = false\n": false, "keep_bus = maybe\n": false} {
++		c, err := Parse(strings.NewReader("[device]\n" + in))
++		if err != nil {
++			t.Fatal(err)
++		}
++		if c.KeepBus != want || (len(c.Warnings) > 0) != strings.Contains(in, "maybe") {
++			t.Errorf("%q: KeepBus %v, warnings %v", in, c.KeepBus, c.Warnings)
++		}
++	}
++}
+diff --git a/internal/usb/ffs_linux.go b/internal/usb/ffs_linux.go
+index 462b1ab..1ad2d84 100644
+--- a/internal/usb/ffs_linux.go
++++ b/internal/usb/ffs_linux.go
+@@ -99,7 +99,9 @@ func openFFS(dir string) (*ffsEndpoint, error) {
+ func newFFSEndpoint(dir string, ep0, devnull int) *ffsEndpoint {
+ 	e := &ffsEndpoint{dir: dir, ep0: ep0, devnull: devnull, changed: make(chan struct{}), helloWait: helloWait, firstHelloWait: firstHelloWait}
+ 	e.open = e.openTransport
+-	e.reconnect = e.softReconnect
++	if !KeepBus {
++		e.reconnect = e.softReconnect
++	}
+ 	return e
+ }
+ 
+@@ -258,7 +260,7 @@ func (e *ffsEndpoint) Next(ctx context.Context) (session.Transport, error) {
+ 					if e.register(t) {
+ 						t.watch(writeStall, e.paused)
+ 						switch {
+-						case reconnected:
++						case reconnected, e.reconnect == nil:
+ 						case hadPrev && prevSpoke:
+ 							t.expectHello(e.helloWait, nil)
+ 						case !e.heard && !e.rescued:
+@@ -277,7 +279,7 @@ func (e *ffsEndpoint) Next(ctx context.Context) (session.Transport, error) {
+ 			case !reconnected:
+ 				reconnected = true
+ 				fallback = time.Now()
+-				if e.reconnect(ctx) {
++				if e.reconnect != nil && e.reconnect(ctx) {
+ 					fallback = time.Now().Add(reconnectWait)
+ 				}
+ 				continue
+diff --git a/internal/usb/ffs_linux_test.go b/internal/usb/ffs_linux_test.go
+index bda455f..4f6e7d8 100644
+--- a/internal/usb/ffs_linux_test.go
++++ b/internal/usb/ffs_linux_test.go
+@@ -390,3 +390,26 @@ func TestFFSSuspendPausesStallWatchdog(t *testing.T) {
+ 		t.Fatal("paused after DISABLE")
+ 	}
+ }
++
++func TestFFSKeepBusOpensAgainWithoutReconnect(t *testing.T) {
++	KeepBus = true
++	t.Cleanup(func() { KeepBus = false })
++	if e := newFFSEndpoint("/nonexistent", -1, devNull(t)); e.reconnect != nil {
++		t.Fatal("KeepBus left a reconnect")
++	}
++	f := newFakeFFS(t)
++	f.e.reconnect = nil
++	f.e.firstHelloWait = 20 * time.Millisecond
++	f.send(evBind)
++	f.send(evEnable)
++	t1 := f.next(context.Background())
++	time.Sleep(100 * time.Millisecond)
++	if t1.isClosed() {
++		t.Fatal("gave up on a host that has not spoken")
++	}
++	t1.Close()
++	t2 := f.next(context.Background())
++	if reconnects, opens := f.counts(); reconnects != 0 || t2.gen != 1 || len(opens) != 2 {
++		t.Fatalf("reconnects %d, gen %d, opens %v", reconnects, t2.gen, opens)
++	}
++}
+diff --git a/internal/usb/usb.go b/internal/usb/usb.go
+index 344fa3b..26084e4 100644
+--- a/internal/usb/usb.go
++++ b/internal/usb/usb.go
+@@ -9,6 +9,10 @@ import (
+ 	"ewdb/internal/session"
+ )
+ 
++// KeepBus stops a FunctionFS endpoint from taking the gadget off the bus to
++// make the host start over. Set it before Open.
++var KeepBus bool
++
+ type Endpoint interface {
+ 	Next(ctx context.Context) (session.Transport, error)
+ }
+-- 
+2.56.1
+

@@ -102,7 +102,8 @@ start() {
 	echo 0x1d6b > idVendor               # Linux Foundation
 	echo 0x0104 > idProduct              # Multifunction Composite Gadget
 	echo 0x0200 > bcdUSB
-	echo 0x0100 > bcdDevice
+	# xylem-usb's number while ADB is in the gadget
+	if [ -e configs/c.1/ffs.adb ]; then echo 0x0101 > bcdDevice; else echo 0x0100 > bcdDevice; fi
 	mkdir -p strings/0x409
 	echo "xylem" > strings/0x409/manufacturer
 	# read drops the model's closing NUL
@@ -126,7 +127,14 @@ start() {
 	echo MSFT100 > os_desc/qw_sign
 	echo WINNCM > functions/ncm.usb0/os_desc/interface.ncm/compatible_id
 	[ -e os_desc/c.1 ] || ln -s "$GADGET/configs/c.1" os_desc/
-	echo "$udc" > UDC
+	# If ADB is linked without a ready daemon, binding fails; fall back to
+	# NCM alone (xylem-usb links ADB again once its daemon is ready)
+	if ! echo "$udc" > UDC && [ -e configs/c.1/ffs.adb ]; then
+		log "the gadget didn't bind with ADB; starting the cable network alone"
+		rm -f configs/c.1/ffs.adb
+		echo 0x0100 > bcdDevice
+		echo "$udc" > UDC
+	fi
 	[ -d "$RUN" ] || mkdir -p "$RUN"
 	dhcp_config > "$RUN/udhcpd.conf"
 	echo "10.$CABLE.0.1" > "$RUN/cable"
@@ -155,6 +163,17 @@ stop() {
 	rm -f "$GADGET/configs/c.1/ncm.usb0"
 }
 
+# Not while xylem-usb is changing the gadget for ADB. The lock isn't for
+# udhcpd, which would keep it.
+restart() {
+	[ -d "$RUN" ] || mkdir -p "$RUN"
+	(
+		flock 9
+		stop 9>&-
+		start kept 9>&-
+	) 9> "$RUN/gadget.lock"
+}
+
 # After dropbear: the data partition, and a restart when the number kept on it
 # isn't the one the gadget has
 cable() {
@@ -164,13 +183,12 @@ cable() {
 	kept_number
 	[ "$(cat "$RUN/cable" 2> /dev/null)" != "10.$CABLE.0.1" ] || return 0
 	log "the data partition keeps cable number $CABLE; restarting the gadget with it"
-	stop
-	start kept
+	restart
 }
 
 case "$1" in
 start) start ;;
 stop) stop ;;
-restart) stop; start kept ;;
+restart) restart ;;
 cable) cable ;;
 esac
