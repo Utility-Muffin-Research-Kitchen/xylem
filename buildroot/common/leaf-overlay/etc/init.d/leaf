@@ -57,16 +57,18 @@ OFF=/data/xylem/leaf-off
 RUN=/run/xylem/leaf
 READY=$RUN/ready
 SHORT_S=30
-# USB storage mode: this boot is one (S55usbstorage), and the one-shot mark
-# Leaf's "Connect to a computer" creates for the next boot
+# USB storage mode: this boot is one (S55usbstorage), and the one-shot marks
+# Leaf's "Connect to a computer" and "Pick Update" create for the next boot
 USB_STORAGE=/run/xylem/usb-storage
 USB_STORAGE_MARK=/data/xylem/usb-storage
+INSTALL_REQUEST=/data/xylem/leaf-install-request
 
 log() { echo "xylem-leaf: $*" > /dev/kmsg; }
 
-# A Leaf zip on the card, or an install a cut stopped (leaf-install)
+# A Leaf zip on the card, an explicit install request, or an install a cut stopped (leaf-install)
 installable() {
 	[ -d "$CARD/.system/leaf/install" ] && return 0
+	[ -f "$INSTALL_REQUEST" ] && return 0
 	for z in "$CARD/"[Ll]eaf*-xylem-"$PLATFORM"*.zip; do
 		[ -f "$z" ] && return 0
 	done
@@ -352,11 +354,12 @@ Leaf isn't on the card: copy a Leaf zip to the LEAF drive and restart (or stage 
 	export XDG_RUNTIME_DIR=/run/xylem/xdg
 	export WAYLAND_DISPLAY=wayland-1
 	export LEAF_XYLEM_READY_FILE=$READY
-	unset LEAF_XYLEM_USB_STORAGE_MARK
-	# Where "Connect to a computer" puts its mark, when the data partition is
-	# there to hold it (S55usbstorage reads it at the next boot)
+	unset LEAF_XYLEM_USB_STORAGE_MARK LEAF_XYLEM_INSTALL_REQUEST
+	# Where "Connect to a computer" and "Pick Update" put their one-shot marks,
+	# when the data partition is there to hold them
 	if mountpoint -q /data && mkdir -p "${USB_STORAGE_MARK%/*}"; then
 		export LEAF_XYLEM_USB_STORAGE_MARK=$USB_STORAGE_MARK
+		export LEAF_XYLEM_INSTALL_REQUEST=$INSTALL_REQUEST
 	fi
 	xylem-mark leaf-start > /dev/null
 	log "starting $ENTRY"
