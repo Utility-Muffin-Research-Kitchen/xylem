@@ -25,6 +25,11 @@ LIB32_REBUILD :=
 BOARD := rgdsplus
 DEV :=
 CHAIN := mainline
+# The channel xylem-update.json names for a release: stable or beta
+CHANNEL := stable
+ifeq ($(filter $(CHANNEL),stable beta),)
+$(error CHANNEL=$(CHANNEL): stable or beta)
+endif
 # DEV=1 is a development image; left out, or DEV=0, a release. Anything else
 # stops here rather than counting as set.
 ifneq ($(filter-out 0 1,$(DEV)),)
@@ -303,6 +308,13 @@ rebuild: board builder volume
 # volume's copy as copy-out checks the card. Removes earlier .xup files for the
 # same BOARD and CHAIN from out/ and the volume. Refuses DEV=1 / version=dev builds
 # and images carrying a Leaf zip (run make update before building with LEAF_ZIP).
+#
+# Beside it, out/xylem-update.json: the release manifest a frontend looks for on
+# GitHub (scripts/update-json.py), over every update file of this version, build
+# and name in out/. So run it for each board and CHAIN of a release, from one
+# checkout and with the same CHANNEL, then attach the .xup files and the JSON.
+# When this OS needs a newer Leaf, commit that version, alone on one line, as
+# buildroot/common/min-leaf-version.
 update: board builder volume
 	@if [ -n "$(DEV)" ]; then \
 		echo "update: DEV=1 builds aren't updates" >&2; exit 1; \
@@ -310,7 +322,7 @@ update: board builder volume
 	mkdir -p out
 	docker run --rm -e XYLEM_VERSION=$(VERSION) \
 		-v $(CURDIR):/src:ro -v $(VOLUME):/work -v $(CURDIR)/out:/out --user root $(IMAGE) \
-		sh /src/scripts/update-out.sh $(OUTPUT) $(BOARD) $(CHAIN) $(shell id -u):$(shell id -g)
+		sh /src/scripts/update-out.sh $(OUTPUT) $(BOARD) $(CHAIN) $(shell id -u):$(shell id -g) $(CHANNEL)
 
 # The card in out/ read back as the boot will read it, with the build's own
 # tools (scripts/card-check.py): the partition table, the boot loader, the
