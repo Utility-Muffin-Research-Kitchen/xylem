@@ -37,9 +37,10 @@ that comes in later brings its line in the same commit.
 - **Linux** 7.1.2 (GPL-2.0), https://kernel.org, with the patches in
   `buildroot/common/linux/patches`. The first is **ROCKNIX's** generic DSI
   panel driver (https://rocknix.org; release 20260901, commit `1ebff24`), as
-  plastron carries it. Three are mainline's, taken back to 7.1.2 with their
+  plastron carries it. Four are mainline's, taken back to 7.1.2 with their
   authors and sign-offs: two fixes to the USB gadget's NCM function (`0024`,
-  `0025`) and Rockchip's IOMMU fix (`0027`, by Simon Xue). The GPU node for
+  `0025`), Rockchip's IOMMU fix (`0027`, by Simon Xue) and one to FunctionFS
+  (`0034`, by Tyler Baker). The GPU node for
   Arm's Mali driver (`0023`) follows ROCKNIX's RK3566 patch for it, by Danil
   Zagoskin. Two are **ROCKNIX's** for the AW88166 speaker amplifiers, by
   Noxwell (https://github.com/ROCKNIX/distribution, `next` at `0f4806b59b`,
