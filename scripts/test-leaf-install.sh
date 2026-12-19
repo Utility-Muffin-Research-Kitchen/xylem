@@ -16,9 +16,11 @@
 # one, one for another board; the newest of two; release.json; a full card; a zip
 # still being copied; another run holding the lock; a power cut at each point
 # of the install, followed by the next boot's run; one for a newer xylem than
-# /etc/xylem/version (kept as it is), with or without a Leaf installed, beside
-# one that fits, on a dev xylem, and a zip that names no xylem; and
-# /etc/xylem/board.
+# /etc/xylem/version (kept as it is, screen shown once per zip on /data, later
+# boots log only), with or without a Leaf installed, beside one that fits, on a
+# dev xylem, after an OS upgrade, with an unreadable version file, and a zip
+# that names no xylem; an explicit install request (downgrade, reinstall,
+# missing, invalid, wrong board, newer xylem, damaged); and /etc/xylem/board.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -65,7 +67,7 @@ cp "$installer" "$tmp/leaf-install"
 
 cat > "$tmp/cases.sh" << 'EOF'
 set -u
-export LEAF_CARD=/card LEAF_PLATFORM=mlp1 LEAF_NOTICE=/tmp/notice LEAF_HOLD=0 LEAF_RUN=/tmp/run LEAF_POLL_US=2000
+export LEAF_CARD=/card LEAF_PLATFORM=mlp1 LEAF_NOTICE=/tmp/notice LEAF_HOLD=0 LEAF_RUN=/tmp/run LEAF_DATA=/tmp/data LEAF_POLL_US=2000
 printf '#!/bin/sh\necho "$*" >> /tmp/notices\n' > /tmp/notice
 chmod 755 /tmp/notice
 A=/card/.system/leaf/platforms/mlp1
@@ -243,13 +245,36 @@ check "xylem.log says so" has /card/xylem.log "Leaf-8-xylem-mlp1.zip wasn't inst
 inst
 check "the same boot: still said (2)" [ "$rc" = 2 ]
 check "on the screen once a boot" [ "$(grep -c "Leaf needs a newer xylem" /tmp/notices)" = 1 ]
-# With no Leaf on the card at all
+# Next boot on the same xylem: remembered on /data, so no screen and Leaf starts
+: > /card/xylem.log
+boot; inst
+check "next boot, same xylem and zip: 1" [ "$rc" = 1 ]
+check "next boot: nothing on the screen" [ ! -s /tmp/notices ]
+check "next boot: logged in xylem.log" has /card/xylem.log "Leaf-8-xylem-mlp1.zip still needs a newer xylem"
+inst
+check "next boot, second run: still 1" [ "$rc" = 1 ]
+check "next boot, second run: logged once" [ "$(grep -c "still needs a newer xylem" /card/xylem.log)" = 1 ]
+# Different size under the same name: notice comes back
+cp /z/Leaf-8-xylem-mlp1.zip /card/Leaf-8-xylem-mlp1.zip
+printf '\0' >> /card/Leaf-8-xylem-mlp1.zip
+boot; inst
+check "different size, same name: 2" [ "$rc" = 2 ]
+check "different size: shown on the screen again" has /tmp/notices "Leaf needs a newer xylem"
+cp /z/Leaf-8-xylem-mlp1.zip /card/Leaf-8-xylem-mlp1.zip
+# Without /data mounted: falls back to showing again on the next boot
+boot; inst_with LEAF_DATA=
+check "without /data: 2" [ "$rc" = 2 ]
+check "without /data: shown on the screen" has /tmp/notices "Leaf needs a newer xylem"
+# With no Leaf on the card at all: screen stays across boots
 mkdir -p /fresh
 cp /z/Leaf-8-xylem-mlp1.zip /fresh/
 boot; inst_with LEAF_CARD=/fresh
 check "no Leaf installed: 2" [ "$rc" = 2 ]
 check "no Leaf installed: the zip stays as it is" sh -c '[ -e /fresh/Leaf-8-xylem-mlp1.zip ] && [ ! -e /fresh/Leaf-8-xylem-mlp1.zip.failed ]'
 check "no Leaf installed: nothing unpacked" [ ! -e /fresh/.system ]
+boot; inst_with LEAF_CARD=/fresh
+check "no Leaf installed, next boot: still 2" [ "$rc" = 2 ]
+check "no Leaf installed, next boot: screen still shown" has /tmp/notices "Leaf needs a newer xylem"
 rm -rf /fresh
 # Beside one that fits (0.2.1, the same): that one installs
 cp /z/Leaf-7-xylem-mlp1.zip /card/
@@ -258,12 +283,24 @@ check "the newest that fits: 0" [ "$rc" = 0 ]
 check "Leaf 7 is on the card" installed 7
 check "Leaf 8's zip stays" [ -e /card/Leaf-8-xylem-mlp1.zip ]
 check "nothing left over" clean
-# A dev xylem takes any
+# After an OS upgrade to 0.3, the remembered zip now installs
+osv 0.3
+boot; inst
+check "after OS upgrade to 0.3: 0" [ "$rc" = 0 ]
+check "Leaf 8 is on the card" installed 8
+check "its zip is deleted" [ ! -e /card/Leaf-8-xylem-mlp1.zip ]
+check "forgotten from /data cache" sh -c '! grep -q "Leaf-8-xylem-mlp1.zip" /tmp/data/leaf-needs-xylem 2>/dev/null'
+# A dev xylem takes any (even above 0.3: put Leaf 7 back first, test Leaf 8 on dev)
+rm -rf "$A"
+cp /z/Leaf-7-xylem-mlp1.zip /card/
+osv 0.2.1
+boot; inst
+cp /z/Leaf-8-xylem-mlp1.zip /card/
 osv dev
 boot; inst
 check "on a dev xylem: 0" [ "$rc" = 0 ]
-check "Leaf 8 is on the card" installed 8
-check "its zip is deleted" [ ! -e /card/Leaf-8-xylem-mlp1.zip ]
+check "Leaf 8 is on the card (dev)" installed 8
+check "its zip is deleted (dev)" [ ! -e /card/Leaf-8-xylem-mlp1.zip ]
 # No min_xylem_version: any xylem
 osv 0.2.1
 cp /z/Leaf-9-xylem-mlp1.zip /card/
@@ -289,7 +326,82 @@ check "a min_xylem_version that isn't numbers: 2" [ "$rc" = 2 ]
 check "its zip stays as it is" [ -e /card/Leaf-11-xylem-mlp1.zip ]
 check "Leaf 10 stays" installed 10
 rm /card/Leaf-11-xylem-mlp1.zip
+# Unreadable /etc/xylem/version: refuses a zip with min_xylem_version
 rm -f /etc/xylem/version
+cp /z/Leaf-10-xylem-mlp1.zip /card/Leaf-12-xylem-mlp1.zip
+rm -rf "$A"
+boot; inst
+check "missing /etc/xylem/version refuses min_xylem_version: 2" [ "$rc" = 2 ]
+check "missing version: zip stays as it is" [ -e /card/Leaf-12-xylem-mlp1.zip ]
+rm -f /card/Leaf-12-xylem-mlp1.zip /tmp/data/leaf-needs-xylem
+
+echo "# explicit install request (Pick Update)"
+osv 0.10
+cp /z/Leaf-4-xylem-mlp1.zip /card/
+boot; inst
+installed 4 || no "request setup: Leaf 4"
+# Downgrade (build 200 < 400), even with a newer zip (build 500) beside it
+cp /z/Leaf-2-xylem-mlp1.zip /z/Leaf-5-xylem-mlp1.zip /card/
+mkdir -p /tmp/data
+echo "Leaf-2-xylem-mlp1.zip" > /tmp/data/leaf-install-request
+boot; inst
+check "requested downgrade: 0" [ "$rc" = 0 ]
+check "requested downgrade: Leaf 2 installed" installed 2
+check "requested downgrade: requested zip deleted" [ ! -e /card/Leaf-2-xylem-mlp1.zip ]
+check "requested downgrade: marker removed" [ ! -e /tmp/data/leaf-install-request ]
+check "requested downgrade: other zip left alone" [ -e /card/Leaf-5-xylem-mlp1.zip ]
+check "requested downgrade: release.json says Leaf 2" grep -q '"version": "2"' /card/.umrk/mlp1/release.json
+rm -f /card/Leaf-5-xylem-mlp1.zip
+# Reinstall same build (build 200 == 200)
+echo "edited" > "$A/cores/only-in-2.so"
+cp /z/Leaf-2-xylem-mlp1.zip /card/
+echo "Leaf-2-xylem-mlp1.zip" > /tmp/data/leaf-install-request
+boot; inst
+check "requested reinstall: 0" [ "$rc" = 0 ]
+check "requested reinstall: files restored" has "$A/cores/only-in-2.so" "core 2"
+check "requested reinstall: zip deleted" [ ! -e /card/Leaf-2-xylem-mlp1.zip ]
+check "requested reinstall: marker removed" [ ! -e /tmp/data/leaf-install-request ]
+# Missing zip: marker removed and ignored (normal newer zip still installs)
+cp /z/Leaf-3-xylem-mlp1.zip /card/
+echo "Leaf-missing-xylem-mlp1.zip" > /tmp/data/leaf-install-request
+boot; inst
+check "request for missing zip ignored, newer installs: 0" [ "$rc" = 0 ]
+check "missing zip: Leaf 3 installed" installed 3
+check "missing zip: marker removed" [ ! -e /tmp/data/leaf-install-request ]
+# Invalid name (path traversal): marker removed and ignored
+echo "../etc/passwd" > /tmp/data/leaf-install-request
+boot; inst
+check "invalid request name ignored: 1" [ "$rc" = 1 ]
+check "invalid request: marker removed" [ ! -e /tmp/data/leaf-install-request ]
+# Wrong board still refused, marker removed
+cp /z/Leaf-6-xylem-mlp1.zip /card/
+echo "Leaf-6-xylem-mlp1.zip" > /tmp/data/leaf-install-request
+boot; inst
+check "requested wrong board refused: 2" [ "$rc" = 2 ]
+check "requested wrong board: renamed .failed" [ -e /card/Leaf-6-xylem-mlp1.zip.failed ]
+check "requested wrong board: marker removed" [ ! -e /tmp/data/leaf-install-request ]
+rm -f /card/Leaf-6-xylem-mlp1.zip.failed
+# min_xylem_version still enforced on explicit request, and screen shown even if seen before
+osv 0.2.1
+cp /z/Leaf-8-xylem-mlp1.zip /card/
+boot; inst
+check "pre-seed /data seen cache: 2" [ "$rc" = 2 ]
+echo "Leaf-8-xylem-mlp1.zip" > /tmp/data/leaf-install-request
+boot; inst
+check "requested zip for newer xylem refused: 2" [ "$rc" = 2 ]
+check "requested newer xylem: zip stays as it is" [ -e /card/Leaf-8-xylem-mlp1.zip ]
+check "requested newer xylem: screen shown" has /tmp/notices "Leaf needs a newer xylem"
+check "requested newer xylem: marker removed" [ ! -e /tmp/data/leaf-install-request ]
+rm -f /card/Leaf-8-xylem-mlp1.zip /tmp/data/leaf-needs-xylem
+# Damaged requested zip: refused, marker removed, no loop
+cp /z/damaged.zip /card/Leaf-2-xylem-mlp1.zip
+echo "Leaf-2-xylem-mlp1.zip" > /tmp/data/leaf-install-request
+boot; inst
+check "requested damaged zip refused: 2" [ "$rc" = 2 ]
+check "requested damaged zip: renamed .failed" [ -e /card/Leaf-2-xylem-mlp1.zip.failed ]
+check "requested damaged zip: marker removed" [ ! -e /tmp/data/leaf-install-request ]
+check "requested damaged zip: Leaf 3 stays" installed 3
+rm -f /card/Leaf-2-xylem-mlp1.zip.failed /etc/xylem/version
 
 echo "# board file (/etc/xylem/board)"
 mkdir -p /etc/xylem
