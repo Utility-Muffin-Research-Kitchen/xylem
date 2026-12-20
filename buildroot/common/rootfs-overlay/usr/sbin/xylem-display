@@ -19,23 +19,43 @@
 #                              another Weston takes it at its next start. Its
 #                              clients lose it: the frontend starts its own
 #                              again.
+#   xylem-display temperature  the panel's colour temperature chosen, in
+#                              kelvin; 6500, no correction, until one is
+#   xylem-display temperature K
+#                              choose K, 4000 to 10000 (6500: no correction):
+#                              kept on the data partition and put on the
+#                              panel at once by the running Weston's module
+#                              (xylem-outputs.so), its clients untouched; the
+#                              next Weston takes it at its start
 #   xylem-display info         key=value lines, for an app: rates, rate (the
 #                              choice), running (the rate the running Weston
-#                              was started at; empty before one was)
+#                              was started at; empty before one was),
+#                              temperature (the choice) and temperature-applied
+#                              (what the running Weston's panel shows; empty
+#                              when it has corrected nothing)
 #   xylem-display weston-ini   Weston's configuration at the chosen rate:
 #                              writes /run/xylem/weston.ini and prints its
 #                              path, and puts the rate in
 #                              /run/xylem/display-rate
 #
 # `rate HZ` exits 1 with a message when HZ isn't offered, the choice couldn't
-# be kept, or Weston didn't come back at HZ; the others always answer.
+# be kept, or Weston didn't come back at HZ; `temperature K` when K is out of
+# range, the choice couldn't be kept, or a running Weston didn't put it on the
+# panel within a second. The others always answer.
+#
+# Only the panel Weston draws on (XYLEM_TOP_CONNECTOR) is corrected: the
+# RK356x has one gamma table, for one display at a time. Screenshots (kmsgrab)
+# are read before it, so they stay uncorrected.
 #
 # A program that asks often (a frontend's daemon, at each status) reads the rate
 # the running Weston was started at from /run/xylem/display-rate, one line.
 #
 # The choice is /data/xylem/display/rate. One the table doesn't offer (an
-# older image's, another board's) reads as the panel's own rate. Messages go
-# to the kernel log.
+# older image's, another board's) reads as the panel's own rate. The
+# temperature's is /data/xylem/display/temperature, absent for 6500; this
+# boot's goes in /run/xylem/display/temperature, which the module watches, and
+# the module answers in /run/xylem/display/temperature-applied. Messages go to
+# the kernel log.
 
 TABLE=/etc/xylem/display-rates
 BASE=/etc/xylem/weston.ini
@@ -44,6 +64,12 @@ STATE=$DIR/rate
 RUNDIR=/run/xylem
 RUNNING=$RUNDIR/display-rate
 INI=$RUNDIR/weston.ini
+TEMP_STATE=$DIR/temperature
+TEMP_RUN=$RUNDIR/display/temperature
+TEMP_APPLIED=$RUNDIR/display/temperature-applied
+TEMP_MIN=4000
+TEMP_MAX=10000
+TEMP_NEUTRAL=6500
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 log() { echo "xylem-display: $*" > /dev/kmsg; }
@@ -134,7 +160,61 @@ set_rate() {
 	[ "$now" = "$hz" ] || fail "Weston runs at ${now:-an unknown rate}, not $hz Hz"
 }
 
+# The temperature chosen; 6500 when none is, or the file holds anything else
+temperature() {
+	t=
+	[ -f "$TEMP_STATE" ] && read -r t < "$TEMP_STATE"
+	case $t in
+	"" | *[!0-9]*) t=$TEMP_NEUTRAL ;;
+	esac
+	[ "$t" -ge $TEMP_MIN ] && [ "$t" -le $TEMP_MAX ] || t=$TEMP_NEUTRAL
+	echo "$t"
+}
+
+# What the running Weston's panel shows, or nothing
+temperature_applied() {
+	a=
+	[ -f "$TEMP_APPLIED" ] && read -r a < "$TEMP_APPLIED"
+	echo "$a"
+}
+
+set_temperature() {
+	k=$1
+	case $k in
+	"" | *[!0-9]*) fail "not a temperature: $k" ;;
+	esac
+	[ "$k" -ge $TEMP_MIN ] && [ "$k" -le $TEMP_MAX ] ||
+		fail "$k K is out of range ($TEMP_MIN to $TEMP_MAX)"
+	mountpoint -q /data || fail "no data partition at /data: the temperature can't be kept"
+	if [ "$k" -eq $TEMP_NEUTRAL ]; then
+		rm -f "$TEMP_STATE" || fail "couldn't remove $TEMP_STATE"
+	else
+		{ mkdir -p "$DIR" && echo "$k" > "$TEMP_STATE.new" && mv "$TEMP_STATE.new" "$TEMP_STATE"; } ||
+			fail "couldn't write $TEMP_STATE"
+	fi
+	# The running Weston's module watches this folder and answers in
+	# temperature-applied once the panel shows it
+	{ mkdir -p "${TEMP_RUN%/*}" && rm -f "$TEMP_APPLIED" &&
+		echo "$k" > "$TEMP_RUN.new" && mv "$TEMP_RUN.new" "$TEMP_RUN"; } ||
+		fail "couldn't write $TEMP_RUN"
+	pidof weston > /dev/null || return 0 # the next Weston takes it at its start
+	n=0
+	while [ $n -lt 20 ]; do
+		[ "$(temperature_applied)" = "$k" ] && return 0
+		usleep 50000
+		n=$((n + 1))
+	done
+	fail "Weston didn't put $k K on the panel"
+}
+
 case "${1:-}" in
+temperature)
+	if [ $# -ge 2 ]; then
+		set_temperature "$2"
+	else
+		temperature
+	fi
+	;;
 rates)
 	rates
 	;;
@@ -149,12 +229,14 @@ info)
 	echo "rates=$(rates)"
 	echo "rate=$(chosen)"
 	echo "running=$(cat "$RUNNING" 2> /dev/null)"
+	echo "temperature=$(temperature)"
+	echo "temperature-applied=$(temperature_applied)"
 	;;
 weston-ini)
 	weston_ini || fail "couldn't write $INI"
 	;;
 *)
-	echo "usage: xylem-display rates|rate [HZ]|info|weston-ini" >&2
+	echo "usage: xylem-display rates|rate [HZ]|temperature [K]|info|weston-ini" >&2
 	exit 2
 	;;
 esac
