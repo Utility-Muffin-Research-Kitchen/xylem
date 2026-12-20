@@ -51,10 +51,18 @@
 #   older            left as it is, and said in xylem.log (once a boot)
 #   for a newer      (its min_xylem_version above /etc/xylem/version's; a
 #   xylem            development xylem, version dev, takes any) left as it
-#                    is, neither unpacked nor renamed, and said on the screen
-#                    and in xylem.log (once a boot). The Leaf installed starts
-#                    as it was (after an OS update that rolled back); with
-#                    none, the screen stays until the power button
+#                    is, neither unpacked nor renamed. The screen says so
+#                    once per zip (name and size, remembered on /data for
+#                    this xylem); later boots log it and start the installed
+#                    Leaf without waiting. With no Leaf installed, the screen
+#                    stays until the power button
+#   requested        when /data/xylem/leaf-install-request names a Leaf zip
+#                    for this board (by its name, as above) at the card's
+#                    root, that zip installs even if its build isn't newer
+#                    (reinstall or downgrade), after passing the board and
+#                    min_xylem_version checks. The request file is removed
+#                    after one try, whether it works or not, and ignored if
+#                    it names anything else or the zip isn't there
 #   damaged          (unzip fails: a CRC error, cut short), or not Leaf for
 #                    this board: renamed to NAME.zip.failed, so it isn't
 #                    tried again; the Leaf installed, if any, stays
@@ -68,9 +76,10 @@
 #
 # LEAF_CARD, LEAF_PLATFORM, LEAF_NOTICE (the screen's command; empty for
 # none), LEAF_HOLD (how long a failure stays on the screen), LEAF_POLL_US
-# (how often the bar moves) and LEAF_CUT (a point at which to die, as a power
-# cut would: scripts/test-leaf-install.sh) are for tests; /run/xylem/leaf
-# holds this boot's state.
+# (how often the bar moves), LEAF_DATA (where persistent state and the
+# request mark live, by default /data/xylem) and LEAF_CUT (a point at which
+# to die, as a power cut would: scripts/test-leaf-install.sh) are for tests;
+# /run/xylem/leaf holds this boot's state.
 
 CARD=${LEAF_CARD:-/mnt/sdcard}
 PLATFORM=${LEAF_PLATFORM:-}
@@ -80,6 +89,9 @@ if [ -z "$PLATFORM" ]; then
 fi
 NOTICE=${LEAF_NOTICE-xylem-screen}
 RUN=${LEAF_RUN:-/run/xylem/leaf}
+DATA=${LEAF_DATA:-/data/xylem}
+REQUEST=$DATA/leaf-install-request
+SEEN_XYLEM=$DATA/leaf-needs-xylem
 LEAF=$CARD/.system/leaf
 ACTIVE=$LEAF/platforms/$PLATFORM
 RELEASE=.system/leaf/platforms/$PLATFORM/launcher/xylem-release
@@ -234,13 +246,49 @@ installed_build() {
 	echo "$b"
 }
 
+# Whether /data is available to persist state across boots
+have_data() { [ -n "${LEAF_DATA:-}" ] || mountpoint -q /data 2> /dev/null; }
+has_leaf() { [ -f "$ACTIVE/launcher/leaf-xylem-session" ]; }
+xylem_os() { sed -n 's/^version //p' /etc/xylem/version 2> /dev/null; }
+
+# Whether a zip's min_xylem_version notice has already been shown for this
+# xylem, size and name (remembered on /data so later boots skip the wait).
+# Always false with no Leaf installed, so the notice stays on the screen.
+seen_xylem() {
+	[ -f "$SEEN_XYLEM" ] && has_leaf || return 1
+	os=$(xylem_os)
+	grep -qxF "${os:-unknown} $2 $1" "$SEEN_XYLEM" 2> /dev/null
+}
+remember_xylem() {
+	have_data || return 0
+	mkdir -p "$DATA" || return 0
+	line="${os:-unknown} $2 $1"
+	grep -qxF "$line" "$SEEN_XYLEM" 2> /dev/null && return 0
+	echo "$line" >> "$SEEN_XYLEM"
+}
+forget_xylem() {
+	[ -f "$SEEN_XYLEM" ] && have_data || return 0
+	cur=$(xylem_os)
+	awk -v os="${cur:-unknown}" -v n="$1" '
+		{
+			i = index($0, " ")
+			o = substr($0, 1, i - 1)
+			r = substr($0, i + 1)
+			j = index(r, " ")
+			name = substr(r, j + 1)
+			if (o == os && name != n) print
+		}
+	' "$SEEN_XYLEM" > "$SEEN_XYLEM.tmp" 2> /dev/null && mv -f "$SEEN_XYLEM.tmp" "$SEEN_XYLEM"
+	[ -s "$SEEN_XYLEM" ] || rm -f "$SEEN_XYLEM"
+}
+
 # Whether this xylem runs a zip that needs xylem $1 (its min_xylem_version):
 # yes without one, and on a development xylem; else /etc/xylem/version's,
 # number by number, a missing number counting as 0. Sets $os.
 numbers() { case $1 in '' | *[!0-9.]* | .* | *. | *..*) return 1 ;; esac; }
 xylem_ok() {
 	[ -n "$1" ] || return 0
-	os=$(sed -n 's/^version //p' /etc/xylem/version 2> /dev/null)
+	os=$(xylem_os)
 	[ "$os" != dev ] || return 0
 	numbers "$1" && numbers "$os" || return 1
 	a=$os. b=$1.
@@ -249,6 +297,74 @@ xylem_ok() {
 		a=${a#*.} b=${b#*.}
 		[ "${x:-0}" -eq "$y" ] || { [ "${x:-0}" -gt "$y" ]; return; }
 	done
+}
+
+# Validate one zip's release file: sets $build, $zplatform, $min. Returns 0 on
+# a well-formed Leaf zip for this board, 1 after refusing it.
+check_zip() {
+	z=$CARD/$1
+	rel=$(unzip -p "$z" "$RELEASE" 2> /dev/null)
+	build=$(echo "$rel" | field build)
+	zplatform=$(echo "$rel" | field platform)
+	case $build in *[!0-9]*) build= ;; esac
+	if [ -z "$build" ] || [ "$zplatform" != "$PLATFORM" ]; then
+		other=$(unzip -l "$z" 2> /dev/null | sed -n 's#.*\.system/leaf/platforms/\([a-z0-9]*\)/launcher/xylem-release$#\1#p' | head -n 1)
+		if [ -n "$other" ] && [ "$other" != "$PLATFORM" ]; then
+			refuse "$1" "This Leaf zip is for another device" "it's Leaf for $other"
+		else
+			refuse "$1" "This zip isn't Leaf for this device" "it has no Leaf for $PLATFORM, or it's damaged"
+		fi
+		return 1
+	fi
+	min=
+	case $rel in
+	*min_xylem_version=*) min=$(echo "$rel" | sed -n 's/^min_xylem_version=//p' | head -n 1) ;;
+	esac
+	return 0
+}
+
+# An explicit install request (LEAF_XYLEM_INSTALL_REQUEST): names one zip at
+# the top of the card to install even when its build isn't newer (reinstall
+# or downgrade). Removed after one try, whether it works or not. Ignored if it
+# isn't named as candidates() takes them, so nothing else on the card is ever
+# renamed, or if it isn't there (returns 4 so normal candidates run).
+requested() {
+	[ -f "$REQUEST" ] || return 4
+	req=$(head -n 1 "$REQUEST" 2> /dev/null | tr -d '\r')
+	rm -f "$REQUEST"
+	sync
+	named=
+	case $req in
+	*/*) ;;
+	[Ll]eaf*-xylem-"$PLATFORM"*.zip) named=1 ;;
+	esac
+	if [ -z "$named" ]; then
+		log "ignoring an install request that names no Leaf zip for $PLATFORM"
+		return 4
+	fi
+	z=$CARD/$req
+	if [ ! -f "$z" ]; then
+		log "install request for $req ignored: not on the card"
+		return 4
+	fi
+	s1=$(size_of "$z")
+	sleep 1
+	if [ "$(size_of "$z")" != "$s1" ]; then
+		log "$req is still being copied"
+		return 1
+	fi
+	check_zip "$req" || return 2
+	if ! xylem_ok "$min"; then
+		skip "$req"
+		remember_xylem "$req" "$s1"
+		: > "$RUN/install-said"
+		log "$req needs xylem $min, this is xylem ${os:-unknown}; left as it is"
+		card_log "$req wasn't installed: it needs xylem $min or newer, and this is xylem ${os:-unknown}. It stays on the LEAF drive."
+		notice "Leaf needs a newer xylem" "$req needs xylem $min or newer. This is xylem ${os:-unknown}." "" "Update xylem first. The zip stays on the LEAF drive."
+		sleep "$HOLD"
+		return 2
+	fi
+	install "$build" "$req"
 }
 
 # The zips at the card's root, newest last: "BUILD NAME" lines
@@ -262,30 +378,28 @@ candidates() {
 			continue
 		fi
 		s1=$(size_of "$z")
+		# Already shown on an earlier boot for this xylem, size and name:
+		# log once this boot and let the installed Leaf start without waiting.
+		if seen_xylem "$name" "$s1"; then
+			if ! grep -qxF "$name $s1" "$RUN/install-logged" 2> /dev/null; then
+				mkdir -p "$RUN" && echo "$name $s1" >> "$RUN/install-logged"
+				log "$name still needs a newer xylem (this is xylem ${os:-unknown}); left as it is"
+				card_log "$name still needs a newer xylem (this is xylem ${os:-unknown}); left as it is."
+			fi
+			continue
+		fi
 		sleep 1
 		if [ "$(size_of "$z")" != "$s1" ]; then
 			log "$name is still being copied"
 			continue
 		fi
-		rel=$(unzip -p "$z" "$RELEASE" 2> /dev/null)
-		build=$(echo "$rel" | field build)
-		zplatform=$(echo "$rel" | field platform)
-		case $build in *[!0-9]*) build= ;; esac
-		if [ -z "$build" ] || [ "$zplatform" != "$PLATFORM" ]; then
-			other=$(unzip -l "$z" 2> /dev/null | sed -n 's#.*\.system/leaf/platforms/\([a-z0-9]*\)/launcher/xylem-release$#\1#p' | head -n 1)
-			if [ -n "$other" ] && [ "$other" != "$PLATFORM" ]; then
-				refuse "$name" "This Leaf zip is for another device" "it's Leaf for $other"
-			else
-				refuse "$name" "This zip isn't Leaf for this device" "it has no Leaf for $PLATFORM, or it's damaged"
-			fi
-			continue
-		fi
+		check_zip "$name" || continue
 		# Newer than the Leaf installed ($have, main's) but not for this
 		# xylem: kept for the xylem it needs. Read as written, so a value
 		# that isn't numbers is never met.
-		min=$(echo "$rel" | sed -n 's/^min_xylem_version=//p' | head -n 1)
 		if [ "$build" -gt "$have" ] && ! xylem_ok "$min"; then
 			skip "$name"
+			remember_xylem "$name" "$s1"
 			: > "$RUN/install-said"
 			log "$name needs xylem $min, this is xylem ${os:-unknown}; left as it is"
 			card_log "$name wasn't installed: it needs xylem $min or newer, and this is xylem ${os:-unknown}. It stays on the LEAF drive."
@@ -382,6 +496,7 @@ install() {
 	power_cut complete
 	notice -p 100 -f "$label" "Installing Leaf..." "This takes a minute or two. Leave the device on."
 	commit || { log "couldn't swap in $name; the next start tries again"; return 3; }
+	forget_xylem "$name"
 	log "installed $label from $name in $(( $(cut -d. -f1 /proc/uptime) - t0 )) s"
 	card_log "Installed $label from $name; the zip is deleted."
 	return 0
@@ -394,6 +509,9 @@ main() {
 	[ "${1:-}" != recover ] || return 0
 	have=$(installed_build)
 	rm -f "$RUN/install-said"
+	req_rc=0
+	requested || req_rc=$?
+	[ "$req_rc" = 4 ] || return "$req_rc"
 	list=$(candidates)
 	if [ -z "$list" ]; then
 		[ -e "$RUN/install-said" ] && return 2
