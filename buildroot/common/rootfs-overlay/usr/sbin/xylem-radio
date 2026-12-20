@@ -132,11 +132,16 @@ bt_status() {
 	if pidof bluetoothd > /dev/null && bt_powered; then echo on; else echo off; fi
 }
 
+# No A2DP sink endpoints (enable_a2dp_sink, the PulseAudio patch): a handheld
+# only plays to a headset, and a headset offered one took it and became the
+# source
 pulse_bluetooth() {
 	for m in module-bluetooth-policy module-bluetooth-discover; do
 		have=$(pactl list short modules 2> /dev/null | awk -v m="$m" '$2 == m { print $1 }')
+		args=
+		[ "$m" = module-bluetooth-discover ] && args=enable_a2dp_sink=false
 		case "$1:$have" in
-		on:) pactl load-module "$m" > /dev/null 2>&1 || log "PulseAudio didn't load $m" ;;
+		on:) pactl load-module "$m" $args > /dev/null 2>&1 || log "PulseAudio didn't load $m" ;;
 		off:?*) pactl unload-module "$have" > /dev/null 2>&1 ;;
 		esac
 	done
