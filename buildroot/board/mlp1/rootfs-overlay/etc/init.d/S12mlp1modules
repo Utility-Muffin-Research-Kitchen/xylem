@@ -11,10 +11,16 @@
 # failed to resume with UART2 unbound (kept here until tested without on the
 # mainline chain). Bluetooth also loads 8250_dw for UART1 later.
 #
+# Before them, RCU's fast (expedited) grace periods until the boot is through
+# (S99bootdone ends them). Closing an input device waits for one, 4 to 9 ms
+# each, and every program of a frontend's start opens and closes them all: the
+# vibrator's alone put Leaf's launcher back by 0.19 s.
+#
 # Right after the USB gadget (S10), in the background so rcS goes on; stamped
 # modules-loaded (xylem-mark) for scripts/boots.sh.
 case "$1" in
 start)
+	echo 1 > /sys/kernel/rcu_expedited
 	{
 		modprobe rocknix-joypad || echo "mlp1modules: rocknix-joypad didn't load: no controls" > /dev/kmsg
 		modprobe 8250_dw

@@ -39,6 +39,26 @@
 	hdmi-con {
 		status = "disabled";
 	};
+
+	/*
+	 * The rumble motor, as a force feedback input device ("pwm-vibrator"), as
+	 * on the RG DS Plus. 1 ms is ROCKNIX's period for it, and stock Leaf's.
+	 */
+	vibrator: pwm-vibrator {
+		compatible = "pwm-vibrator";
+		pwm-names = "enable";
+		pwms = <&pwm2 0 1000000 0>;
+		vcc-supply = <&vcc_sys>;
+	};
+};
+
+/*
+ * ROCKNIX's tree gives the motor's PWM to the joypad, whose driver (the build
+ * of it here, rocknix-joypad.ko) has no force feedback and never takes it.
+ */
+&joypad {
+	/delete-property/ pwms;
+	/delete-property/ pwm-names;
 };
 
 /*
