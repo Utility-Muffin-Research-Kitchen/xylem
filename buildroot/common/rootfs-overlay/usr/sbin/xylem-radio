@@ -132,19 +132,39 @@ bt_status() {
 	if pidof bluetoothd > /dev/null && bt_powered; then echo on; else echo off; fi
 }
 
-# No A2DP sink endpoints (enable_a2dp_sink, the PulseAudio patch): a handheld
-# only plays to a headset, and a headset offered one took it and became the
-# source
+# PulseAudio, with a deadline: one that doesn't answer in 3 s is stuck. KILL,
+# since pactl takes a TERM as Ctrl-C and exits 0 with nothing done
+pa() { timeout -s KILL 3 pactl "$@" 2> /dev/null; }
+pa_up() { pa info > /dev/null; }
+
+# A PulseAudio that doesn't answer: killed (a stuck one doesn't read its
+# SIGTERM) and started again, 5 s at most
+pulse_restart() {
+	log "PulseAudio doesn't answer: starting it again"
+	p=$(pidof pulseaudio) && kill -9 $p
+	wait_for 20 sh -c '! pidof pulseaudio > /dev/null'
+	/etc/init.d/S50pulseaudio start 9>&-
+	wait_for 50 pa_up || { log "PulseAudio didn't come back"; return 1; }
+}
+
+# PulseAudio's Bluetooth modules, loaded the first time Bluetooth comes on and
+# then left in: PulseAudio follows bluetoothd going and coming back by itself.
+# Taking them out hung it (2026-12-20): a headset's card outlives them, and
+# when the headset then goes, its module lets go of the last hold on the
+# D-Bus connection from inside that connection's own message handler, and
+# closing the connection there waits for itself forever. No A2DP sink
+# endpoints (the PulseAudio patch): a handheld only plays to a headset, and
+# a headset offered one took it and became the source.
 pulse_bluetooth() {
-	for m in module-bluetooth-policy module-bluetooth-discover; do
-		have=$(pactl list short modules 2> /dev/null | awk -v m="$m" '$2 == m { print $1 }')
-		args=
-		[ "$m" = module-bluetooth-discover ] && args=enable_a2dp_sink=false
-		case "$1:$have" in
-		on:) pactl load-module "$m" $args > /dev/null 2>&1 || log "PulseAudio didn't load $m" ;;
-		off:?*) pactl unload-module "$have" > /dev/null 2>&1 ;;
-		esac
+	mods=$(pa list short modules) || {
+		pulse_restart || return 1
+		mods=$(pa list short modules) || return 1
+	}
+	for m in module-bluetooth-policy "module-bluetooth-discover enable_a2dp_sink=false"; do
+		echo "$mods" | awk -v m="${m%% *}" '$2 == m { f = 1 } END { exit !f }' && continue
+		pa load-module $m > /dev/null || log "PulseAudio didn't load ${m%% *}"
 	done
+	return 0
 }
 
 bt_up() {
@@ -173,12 +193,13 @@ bt_up() {
 	wait_for 50 sh -c 'bluetoothctl show 2> /dev/null | grep -q "^Controller"' || { log "bluetoothd has no controller"; return 1; }
 	bt_powered || bluetoothctl power on > /dev/null 2>&1
 	wait_for 50 bt_powered || { log "the controller didn't power on"; return 1; }
-	[ -S /run/pulse/native ] && pulse_bluetooth on
+	[ -S /run/pulse/native ] && pulse_bluetooth
 	return 0
 }
 
+# PulseAudio's modules stay (pulse_bluetooth): the headset goes with the
+# power, and bluetoothd after it
 bt_down() {
-	[ -S /run/pulse/native ] && pulse_bluetooth off
 	pidof bluetoothd > /dev/null && timeout 3 bluetoothctl power off > /dev/null 2>&1
 	p=$(pidof bluetoothd) && kill $p
 	wait_for 20 sh -c '! pidof bluetoothd > /dev/null' || kill -9 $(pidof bluetoothd) 2> /dev/null

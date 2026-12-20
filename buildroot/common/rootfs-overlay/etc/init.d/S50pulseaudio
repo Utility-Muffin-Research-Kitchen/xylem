@@ -50,13 +50,22 @@ start)
 stop)
 	# Waits up to 5 s for it to go, so nothing holds the sound card or files
 	# when init unmounts the cards and remounts the root read-only next at
-	# shutdown
+	# shutdown. One still there is stuck (it reads its signals in the loop
+	# that is stuck) and is killed.
 	kill $(pidof pulseaudio) 2> /dev/null
 	n=0
 	while pidof pulseaudio > /dev/null && [ "$n" -lt 50 ]; do
 		usleep 100000
 		n=$((n + 1))
 	done
+	if pidof pulseaudio > /dev/null; then
+		kill -9 $(pidof pulseaudio) 2> /dev/null
+		n=0
+		while pidof pulseaudio > /dev/null && [ "$n" -lt 20 ]; do
+			usleep 100000
+			n=$((n + 1))
+		done
+	fi
 	;;
 restart)
 	"$0" stop; sleep 1; "$0" start
