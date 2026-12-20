@@ -212,6 +212,9 @@ uptime_s() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
 ready_or_dead() { [ -e "$FFS/ep1" ] || dead "$daemon"; }
 
 run() {
+	# Not in the caller's folder: Leaf's is on the card, which couldn't be
+	# unmounted while this or the daemon stays there
+	cd /
 	echo $$ > "$PID"
 	short=0
 	while :; do
