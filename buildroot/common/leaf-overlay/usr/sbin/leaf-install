@@ -56,12 +56,13 @@
 #                    this xylem); later boots log it and start the installed
 #                    Leaf without waiting. With no Leaf installed, the screen
 #                    stays until the power button
-#   requested        when /data/xylem/leaf-install-request names a zip at the
-#                    card's root, that zip installs even if its build isn't
-#                    newer (reinstall or downgrade), after passing the board
-#                    and min_xylem_version checks. The request file is
-#                    removed after one try, whether it works or not, and
-#                    ignored if the named zip isn't there
+#   requested        when /data/xylem/leaf-install-request names a Leaf zip
+#                    for this board (by its name, as above) at the card's
+#                    root, that zip installs even if its build isn't newer
+#                    (reinstall or downgrade), after passing the board and
+#                    min_xylem_version checks. The request file is removed
+#                    after one try, whether it works or not, and ignored if
+#                    it names anything else or the zip isn't there
 #   damaged          (unzip fails: a CRC error, cut short), or not Leaf for
 #                    this board: renamed to NAME.zip.failed, so it isn't
 #                    tried again; the Leaf installed, if any, stays
@@ -324,19 +325,23 @@ check_zip() {
 
 # An explicit install request (LEAF_XYLEM_INSTALL_REQUEST): names one zip at
 # the top of the card to install even when its build isn't newer (reinstall
-# or downgrade). Removed after one try, whether it works or not; ignored if
-# the named zip isn't there (returns 4 so normal candidates run).
+# or downgrade). Removed after one try, whether it works or not. Ignored if it
+# isn't named as candidates() takes them, so nothing else on the card is ever
+# renamed, or if it isn't there (returns 4 so normal candidates run).
 requested() {
 	[ -f "$REQUEST" ] || return 4
 	req=$(head -n 1 "$REQUEST" 2> /dev/null | tr -d '\r')
 	rm -f "$REQUEST"
 	sync
+	named=
 	case $req in
-	""|*/*|.|..)
-		log "ignoring invalid install request"
-		return 4
-		;;
+	*/*) ;;
+	[Ll]eaf*-xylem-"$PLATFORM"*.zip) named=1 ;;
 	esac
+	if [ -z "$named" ]; then
+		log "ignoring an install request that names no Leaf zip for $PLATFORM"
+		return 4
+	fi
 	z=$CARD/$req
 	if [ ! -f "$z" ]; then
 		log "install request for $req ignored: not on the card"

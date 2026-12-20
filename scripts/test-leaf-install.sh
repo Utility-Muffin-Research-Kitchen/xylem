@@ -20,7 +20,8 @@
 # boots log only), with or without a Leaf installed, beside one that fits, on a
 # dev xylem, after an OS upgrade, with an unreadable version file, and a zip
 # that names no xylem; an explicit install request (downgrade, reinstall,
-# missing, invalid, wrong board, newer xylem, damaged); and /etc/xylem/board.
+# missing, invalid, not a Leaf zip's name, wrong board, newer xylem, damaged);
+# and /etc/xylem/board.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -373,6 +374,31 @@ echo "../etc/passwd" > /tmp/data/leaf-install-request
 boot; inst
 check "invalid request name ignored: 1" [ "$rc" = 1 ]
 check "invalid request: marker removed" [ ! -e /tmp/data/leaf-install-request ]
+# Not a Leaf zip's name for this board: ignored, and the file stays as it is
+echo notes > /card/notes.txt
+echo appledouble > /card/._Leaf-2-xylem-mlp1.zip
+cp /z/Leaf-6-xylem-mlp1.zip /card/Leaf-6-xylem-rgdsplus.zip
+for req in notes.txt ._Leaf-2-xylem-mlp1.zip Leaf-6-xylem-rgdsplus.zip ""; do
+	echo "$req" > /tmp/data/leaf-install-request
+	boot; inst
+	check "request for '$req' ignored: 1" [ "$rc" = 1 ]
+	check "'$req': marker removed" [ ! -e /tmp/data/leaf-install-request ]
+	check "'$req': nothing on the screen" [ ! -s /tmp/notices ]
+done
+check "nothing was renamed" sh -c '! ls /card/*.failed /card/._*.failed 2> /dev/null | grep -q .'
+check "notes.txt stays as it is" has /card/notes.txt notes
+# and the real zip beside it still installs on that run
+cp /z/Leaf-4-xylem-mlp1.zip /card/
+echo notes.txt > /tmp/data/leaf-install-request
+boot; inst
+check "a newer zip beside an ignored request installs: 0" [ "$rc" = 0 ]
+check "ignored request: Leaf 4 installed" installed 4
+# Back to Leaf 3 for what follows
+cp /z/Leaf-3-xylem-mlp1.zip /card/
+echo Leaf-3-xylem-mlp1.zip > /tmp/data/leaf-install-request
+boot; inst
+installed 3 || no "request setup: Leaf 3"
+rm -f /card/notes.txt /card/._Leaf-2-xylem-mlp1.zip /card/Leaf-6-xylem-rgdsplus.zip
 # Wrong board still refused, marker removed
 cp /z/Leaf-6-xylem-mlp1.zip /card/
 echo "Leaf-6-xylem-mlp1.zip" > /tmp/data/leaf-install-request
