@@ -10,7 +10,8 @@
 #
 # on and off exit 1 with a message when they fail. Either one takes the cable
 # off the computer and puts it back (a second or so), since a gadget's
-# functions can't change while it is bound; an SSH session over it lives on.
+# functions can't change while it is bound. An SSH session over it lives on
+# with macOS; Windows ends it, as its network adapter goes away for that long.
 #
 # The choice is the file /data/xylem/adb: there, or not. S10usbgadget knows
 # nothing of it and starts the cable network as ever; ADB joins the gadget
