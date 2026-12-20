@@ -7,9 +7,9 @@
 # out/xylem-update.json, the release manifest, over every update file in out/
 # of this release (scripts/update-json.py).
 #
-#   update-out.sh OUTPUT BOARD CHAIN UID:GID [CHANNEL]
+#   update-out.sh OUTPUT BOARD CHAIN UID:GID CHANNEL
 set -eu
-OUTPUT=$1 BOARD=$2 CHAIN=$3 OWNER=$4 CHANNEL=${5:-stable}
+OUTPUT=$1 BOARD=$2 CHAIN=$3 OWNER=$4 CHANNEL=$5
 I=$OUTPUT/images
 
 case $(cat "$I/xylem-variant" 2> /dev/null) in

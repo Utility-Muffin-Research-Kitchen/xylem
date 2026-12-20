@@ -3,7 +3,7 @@
 # scripts/update-pack.sh makes: both boards in one manifest, sizes and hashes
 # as the files have them, the manifest's hash as the updater reckons it
 # (xylem-update: the SHA-256 of the manifest member), and what is refused or
-# left out. No build and no Docker.
+# left out, and that CHANNEL has no default. No build and no Docker.
 #
 #   scripts/test-update-json.sh
 set -u
@@ -92,6 +92,16 @@ mv "$O/$M" "$O/xylem-rgdsplus-mainline-0.2.xup"
 refused "a file named for another board" "its manifest is for mlp1 mainline 0\.2" xylem-rgdsplus-mainline-0.2.xup stable
 echo junk > "$O/xylem-rgdsplus-mainline-0.2.xup"
 refused "a file that isn't an update" "not an update file" xylem-rgdsplus-mainline-0.2.xup stable
+
+echo "== 6. make update's CHANNEL has no default"
+channel() { make -s channel "$@" > "$T/log" 2>&1; }
+check "none: stops" '! channel && grep -q "CHANNEL=stable or CHANNEL=beta" "$T/log"'
+check "empty: stops" '! channel CHANNEL='
+check "another one: stops" '! channel CHANNEL=nightly'
+check "two: stops" '! channel "CHANNEL=stable beta"'
+check "stable" 'channel CHANNEL=stable'
+check "beta" 'channel CHANNEL=beta'
+check "update asks first" 'grep -q "^update: channel " Makefile'
 
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

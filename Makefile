@@ -25,13 +25,10 @@ LIB32_REBUILD :=
 BOARD := rgdsplus
 DEV :=
 CHAIN := mainline
-# The channel xylem-update.json names for a release: stable or beta
-CHANNEL := stable
-ifneq ($(CHANNEL),stable)
-ifneq ($(CHANNEL),beta)
-$(error CHANNEL=$(CHANNEL): stable or beta)
-endif
-endif
+# The channel xylem-update.json names for a release: stable or beta. Only
+# `make update` reads it, and it has no default there: a beta made with a
+# forgotten CHANNEL=beta would be offered to everyone on stable.
+CHANNEL :=
 # DEV=1 is a development image; left out, or DEV=0, a release. Anything else
 # stops here rather than counting as set.
 ifneq ($(filter-out 0 1,$(DEV)),)
@@ -168,7 +165,7 @@ endif
 OUTPUT := /work/output-$(BOARD)
 CARD := out/xylem-$(BOARD)$(if $(DEV),-dev,$(if $(strip $(LEAF_ZIP)),-leaf)).img
 
-.PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader lib32 legal-info shell clean copy-out update card-check
+.PHONY: all builder volume board image rebuild toolchain ccache-stats linux-rebuild bootloader lib32 legal-info shell clean copy-out update channel card-check
 
 all: image
 
@@ -314,10 +311,11 @@ rebuild: board builder volume
 # Beside it, out/xylem-update.json: the release manifest a frontend looks for on
 # GitHub (scripts/update-json.py), over every update file of this version, build
 # and name in out/. So run it for each board and CHAIN of a release, from one
-# checkout and with the same CHANNEL, then attach the .xup files and the JSON.
+# checkout and with the same CHANNEL (stable or beta; it stops without one),
+# then attach the .xup files and the JSON.
 # When this OS needs a newer Leaf, commit that version, alone on one line, as
 # buildroot/common/min-leaf-version.
-update: board builder volume
+update: channel board builder volume
 	@if [ -n "$(DEV)" ]; then \
 		echo "update: DEV=1 builds aren't updates" >&2; exit 1; \
 	fi
@@ -325,6 +323,12 @@ update: board builder volume
 	docker run --rm -e XYLEM_VERSION=$(VERSION) \
 		-v $(CURDIR):/src:ro -v $(VOLUME):/work -v $(CURDIR)/out:/out --user root $(IMAGE) \
 		sh /src/scripts/update-out.sh $(OUTPUT) $(BOARD) $(CHAIN) $(shell id -u):$(shell id -g) $(CHANNEL)
+
+channel:
+	@case '$(CHANNEL)' in \
+	stable|beta) ;; \
+	*) echo "update: CHANNEL=$(CHANNEL): say CHANNEL=stable or CHANNEL=beta" >&2; exit 1 ;; \
+	esac
 
 # The card in out/ read back as the boot will read it, with the build's own
 # tools (scripts/card-check.py): the partition table, the boot loader, the
