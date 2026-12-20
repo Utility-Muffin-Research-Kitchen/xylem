@@ -1,0 +1,336 @@
+#!/bin/sh
+# ADB over the USB cable, beside the cable network: off out of the box. It has
+# no login of any kind: whoever holds the other end of the cable is root, so
+# only the person using the unit turns it on.
+#
+#   xylem-usb adb on       ADB on, now and at every start
+#   xylem-usb adb off      ADB off, now and from the next start
+#   xylem-usb adb status   on or off: what was chosen
+#   xylem-usb adb boot     S55usbstorage's, on a normal boot with ADB on
+#
+# on and off exit 1 with a message when they fail. Either one takes the cable
+# off the computer and puts it back (a second or so), since a gadget's
+# functions can't change while it is bound. An SSH session over it lives on
+# with macOS; Windows ends it, as its network adapter goes away for that long.
+#
+# The choice is the file /data/xylem/adb: there, or not. S10usbgadget knows
+# nothing of it and starts the cable network as ever; ADB joins the gadget
+# once its daemon is ready, so neither waits for the other.
+#
+# The daemon is ewdbd (package/ewdb-xylem), which gives the gadget its adb
+# interface through FunctionFS. `run`, this script's own, keeps it going. When
+# it dies the gadget stays up, network and all (no_disconnect); the next one
+# opening FunctionFS unbinds the gadget, and `run` binds it again. A daemon
+# that keeps dying would keep taking the network away, so after MAX_SHORT
+# short runs in a row `run` leaves ADB out and the network alone.
+#
+# Its config is written at every start, from the system's own files, to
+# /run/xylem/ewdbd.conf. A /data/xylem/ewdb/ewdbd.conf takes its place
+# (ewdbd's `state`), which an OS update leaves alone. It replaces the whole
+# file, not only the lines it has, so start one from a copy of
+# /run/xylem/ewdbd.conf: without keep_bus = true every restart of the daemon
+# takes the cable network down, and without the usb line ADB may never attach.
+#
+# Not in USB storage mode: a daemon started again takes the gadget off the bus
+# for a moment, and would pull the drives out of the computer with it. So that
+# boot is also the way back in, should ADB ever break the cable network.
+# Messages go to the kernel log.
+
+CHOICE=/data/xylem/adb
+GADGET=/sys/kernel/config/usb_gadget/xylem
+FUNCTION=$GADGET/functions/ffs.adb
+LINK=$GADGET/configs/c.1/ffs.adb
+FFS=/dev/usb-ffs/adb
+RUN=/run/xylem
+PID=$RUN/adb.pid
+CONF=$RUN/ewdbd.conf
+LOCK=$RUN/gadget.lock
+ADB_LOCK=$RUN/adb.lock
+MAX_SHORT=5
+SHORT_S=30
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+umask 022
+
+log() { echo "xylem-usb: $*" > /dev/kmsg; }
+fail() {
+	log "$*"
+	echo "xylem-usb: $*" >&2
+	exit 1
+}
+
+running() { [ -s "$PID" ] && kill -0 "$(cat "$PID")" 2> /dev/null; }
+# kill -0 still succeeds on an unreaped zombie child
+alive() {
+	kill -0 "$1" 2> /dev/null || return 1
+	{ read -r st < "/proc/$1/stat"; } 2> /dev/null || return 1
+	case "${st##*) }" in Z* | X*) return 1 ;; esac
+}
+dead() { ! alive "$1"; }
+bound() { [ -n "$(cat "$GADGET/UDC" 2> /dev/null)" ]; }
+# ep1 goes with the daemon, where the link and the binding outlive it
+attached() { [ -e "$LINK" ] && [ -e "$FFS/ep1" ] && bound; }
+no_ewdbd() { ! pidof ewdbd > /dev/null; }
+# Until $2... is true, or $1 tenths of a second
+wait_for() {
+	n=$1
+	shift
+	until "$@"; do
+		[ "$n" -gt 0 ] || return 1
+		n=$((n - 1))
+		usleep 100000
+	done
+}
+
+unbind() { ! bound || echo "" > "$GADGET/UDC"; }
+bind() {
+	for u in /sys/class/udc/*; do
+		[ -e "$u" ] || return 1
+		echo "${u##*/}" > "$GADGET/UDC"
+		return
+	done
+}
+# The network alone again. Windows keeps what it learned about a device by its
+# bcdDevice, so a gadget with ADB in it has a number of its own.
+without_adb() {
+	unbind
+	rm -f "$LINK"
+	echo 0x0100 > "$GADGET/bcdDevice"
+	bind
+}
+
+# ADB into the gadget, once the daemon has given FunctionFS its descriptors.
+# $1 is the calling run's PID: if stop killed it while we waited on the lock,
+# don't put ADB back.
+attach() (
+	flock 9
+	[ -n "${1:-}" ] && [ "$(cat "$PID" 2> /dev/null)" = "$1" ] || exit 1
+	if [ ! -e "$LINK" ]; then
+		unbind
+		echo 0x0101 > "$GADGET/bcdDevice"
+		ln -s "$FUNCTION" "$LINK"
+	fi
+	bound || bind || {
+		log "the gadget doesn't start with ADB in it; the cable network alone"
+		without_adb
+		exit 1
+	}
+) 9> "$LOCK"
+
+# ADB out of the gadget: always (stop), only if it is unbound (run, after a
+# daemon's end), or, with run's PID, as that run's last act: the PID file goes
+# under the same lock, so a newer run isn't taken apart
+detach() (
+	flock 9
+	case ${1:-} in
+	'') ;;
+	unbound) ! bound || exit 0 ;;
+	*)
+		[ "$(cat "$PID" 2> /dev/null)" = "$1" ] || exit 0
+		rm -f "$PID"
+		;;
+	esac
+	[ ! -e "$LINK" ] || without_adb
+) 9> "$LOCK"
+
+# An input device's name, from the start of it
+input() { sed -n "s/^N: Name=\"\($1.*\)\"\$/\1/p" /proc/bus/input/devices | head -n1; }
+
+config() {
+	. /etc/xylem/board
+	. /etc/os-release
+	model=$(tr -d '\0' < /proc/device-tree/model)
+	volume=$(input gpio-keys-vol)
+	touch=$(input Goodix)
+	cat <<-EOF
+		[device]
+		name = xylem
+		model = $model
+		device = $XYLEM_BOARD
+		state = /data/xylem/ewdb
+		usb = ffs:$FFS
+		keep_bus = true
+		serial_file = $GADGET/strings/0x409/serialnumber
+
+		[props]
+		ro.product.manufacturer = ${model%% *}
+		ro.build.version.release = $VERSION_ID
+		ro.build.version.sdk = 0
+		ro.build.display.id = $PRETTY_NAME
+
+		[commands]
+		getprop = ewdbd getprop
+		logcat = ewdbd logcat
+		input = ewdbd input
+		screencap = ewdbd screencap
+		bugreportz = ewdbd bugreportz
+
+		[bugreport]
+		os-release = cat /etc/os-release
+		dmesg = dmesg
+		processes = ps
+		mounts = mount
+
+		[input]
+		${touch:+touch = $touch}
+
+		[keys]
+		DPAD_UP = Leaf Gamepad ABS_HAT0Y -1
+		DPAD_DOWN = Leaf Gamepad ABS_HAT0Y 1
+		DPAD_LEFT = Leaf Gamepad ABS_HAT0X -1
+		DPAD_RIGHT = Leaf Gamepad ABS_HAT0X 1
+		BUTTON_A = Leaf Gamepad BTN_EAST
+		BUTTON_B = Leaf Gamepad BTN_SOUTH
+		BUTTON_X = Leaf Gamepad BTN_NORTH
+		BUTTON_Y = Leaf Gamepad BTN_WEST
+		BUTTON_L1 = Leaf Gamepad BTN_TL
+		BUTTON_R1 = Leaf Gamepad BTN_TR
+		BUTTON_L2 = Leaf Gamepad BTN_TL2
+		BUTTON_R2 = Leaf Gamepad BTN_TR2
+		BUTTON_SELECT = Leaf Gamepad BTN_SELECT
+		BUTTON_START = Leaf Gamepad BTN_START
+		BUTTON_MODE = Leaf Gamepad BTN_MODE
+		BUTTON_THUMBL = Leaf Gamepad BTN_THUMBL
+		HOME = Leaf Gamepad BTN_MODE
+		POWER = rk805 pwrkey KEY_POWER
+		${volume:+VOLUME_UP = $volume KEY_VOLUMEUP}
+		${volume:+VOLUME_DOWN = $volume KEY_VOLUMEDOWN}
+	EOF
+}
+
+start() {
+	if running; then
+		! attached || return 0
+		stop || return 1
+	fi
+	mkdir -p "$FUNCTION" 2> /dev/null ||
+		{ log "no FunctionFS in this kernel (USB_CONFIGFS_F_FS)"; return 1; }
+	mkdir -p "$FFS"
+	mountpoint -q "$FFS" || mount -t functionfs -o no_disconnect=1 adb "$FFS" || return 1
+	config > "$CONF"
+	rm -f "$PID"
+	setsid "$0" adb run < /dev/null > /dev/null 2>&1 8>&- 9>&- &
+	wait_for 50 [ -s "$PID" ] && wait_for 50 attached
+}
+
+uptime_s() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
+ready_or_dead() { [ -e "$FFS/ep1" ] || dead "$daemon"; }
+
+run() {
+	# Not in the caller's folder: Leaf's is on the card, which couldn't be
+	# unmounted while this or the daemon stays there
+	cd /
+	echo $$ > "$PID"
+	short=0
+	while :; do
+		began=$(uptime_s)
+		ewdbd -c "$CONF" -launchers "$RUN/ewdbd-bin" < /dev/null > /dev/kmsg 2>&1 8>&- 9>&- &
+		daemon=$!
+		# ep1 is there once the descriptors are in, and goes with the daemon
+		wait_for 50 ready_or_dead
+		if [ ! -e "$FFS/ep1" ] || ! attach $$; then
+			if alive "$daemon"; then
+				kill "$daemon" 2> /dev/null
+				wait_for 20 dead "$daemon" || kill -9 "$daemon" 2> /dev/null
+			fi
+		fi
+		wait "$daemon"
+		log "ewdbd ended ($?)"
+		# With no_disconnect a dead daemon leaves the gadget bound, so leave
+		# ffs.adb in place; only restore NCM alone when it ended up unbound
+		bound || detach unbound
+		if [ $(($(uptime_s) - began)) -ge "$SHORT_S" ]; then short=0; else short=$((short + 1)); fi
+		if [ "$short" -ge "$MAX_SHORT" ]; then
+			log "$short short runs in a row: no ADB until the next start, or 'xylem-usb adb on'"
+			detach $$
+			exit 1
+		fi
+		sleep 1
+	done
+}
+
+stop() {
+	rc=0
+	pid=$(cat "$PID" 2> /dev/null)
+	[ -z "$pid" ] || kill -9 "$pid" 2> /dev/null
+	rm -f "$PID"
+	detach || rc=1
+	if ! no_ewdbd; then
+		killall ewdbd
+		if ! wait_for 30 no_ewdbd; then
+			killall -9 ewdbd
+			wait_for 20 no_ewdbd || rc=1
+		fi
+	fi
+	# A daemon that was just opening FunctionFS unbinds the gadget late,
+	# after detach has put the network back
+	(
+		flock 9
+		[ ! -e "$GADGET/configs/c.1/ncm.usb0" ] || bound || bind
+	) 9> "$LOCK" || rc=1
+	if mountpoint -q "$FFS"; then
+		umount "$FFS" || rc=1
+	fi
+	if [ -e "$FUNCTION" ]; then
+		rmdir "$FUNCTION" || rc=1
+	fi
+	return $rc
+} > /dev/kmsg 2>&1
+
+[ -d "$RUN" ] || mkdir -p "$RUN"
+[ "${1:-}" = adb ] || set -- ''
+case "${2:-}" in
+on)
+	(
+		flock 8
+		mountpoint -q /data || fail "no data partition at /data: ADB can't be turned on"
+		[ ! -e "$RUN/usb-storage" ] || fail "no ADB in USB storage mode"
+		start || {
+			stop
+			fail "ADB didn't start (see the kernel log)"
+		}
+		# touch: a failed redirection of ":" would end the shell here
+		{ mkdir -p "${CHOICE%/*}" && touch "$CHOICE"; } || {
+			stop
+			fail "couldn't write $CHOICE"
+		}
+		sync
+		log "ADB on"
+	) 8> "$ADB_LOCK"
+	;;
+off)
+	# Separate session so an adb shell dying with ewdbd doesn't take this
+	# down; exit $? keeps ash from exec-ing setsid as a pgrp leader (which
+	# would make it fork and return without waiting)
+	setsid "$0" adb _off < /dev/null
+	exit $?
+	;;
+_off)
+	(
+		flock 8
+		if [ -e "$CHOICE" ]; then
+			rm -f "$CHOICE" || fail "couldn't remove $CHOICE"
+			sync
+		fi
+		stop || fail "ADB didn't stop (see the kernel log)"
+		log "ADB off"
+	) 8> "$ADB_LOCK"
+	;;
+status)
+	if [ -e "$CHOICE" ]; then echo on; else echo off; fi
+	;;
+boot)
+	(
+		flock 8
+		[ -e "$CHOICE" ] || exit 0
+		start || {
+			stop
+			log "ADB didn't start"
+		}
+	) 8> "$ADB_LOCK"
+	;;
+run) run ;;
+*)
+	echo "usage: xylem-usb adb on|off|status|boot" >&2
+	exit 2
+	;;
+esac

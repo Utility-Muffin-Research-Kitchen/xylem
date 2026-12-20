@@ -1,0 +1,10 @@
+config BR2_PACKAGE_EWDB_XYLEM
+	bool "ewdb-xylem"
+	depends on BR2_PACKAGE_HOST_GO_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_GO
+	help
+	  ewdbd (/usr/sbin/ewdbd), an adb daemon for Linux handhelds, in one
+	  static Go program. /usr/sbin/xylem-usb runs it when ADB is turned
+	  on; off, the default, nothing of it starts.
+
+	  https://github.com/BrandonKowalski/ewdb

@@ -22,7 +22,8 @@
 # With $FLAG there: storage start leaves the games partition and the second
 # card unmounted, and a frontend doesn't start. `run` adds a mass_storage
 # function to the cable's gadget (S10usbgadget) beside its NCM, so SSH stays
-# up, with the games partition (LEAF) as the first drive and the whole card
+# up (and no ADB: if its daemon died, the drives would go with it),
+# with the games partition (LEAF) as the first drive and the whole card
 # in the second slot, when one is in, as the second. Never the boot card
 # whole, never anything mounted, and nothing written to either. The screen
 # says what to do; a button, or the cable pulled once a computer had the
@@ -61,7 +62,15 @@ start() {
 	elif xylem-key held $KEY_VOLUMEUP 100; then
 		why=key
 	fi
-	[ -n "$why" ] || return 0
+	if [ -z "$why" ]; then
+		# A normal boot: ADB, if it was turned on (xylem-usb), in the
+		# background. From here because storage mode goes without it, and
+		# as a test of the shell's own, so a boot with ADB off pays nothing
+		if [ -e /data/xylem/adb ]; then
+			setsid /usr/sbin/xylem-usb adb boot < /dev/null > /dev/null 2>&1 &
+		fi
+		return 0
+	fi
 	mkdir -p "${FLAG%/*}"
 	echo "$why" > "$FLAG"
 	xylem-mark usb-storage-start > /dev/null
