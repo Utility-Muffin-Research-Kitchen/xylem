@@ -4,9 +4,10 @@
 #
 ################################################################################
 
-# main on 2026-12-19. Upstream has no version tags: its one tag, ci-builds,
+# main on 2026-12-20, with the changes the cable network needs (upstream's
+# pull request 2). Upstream has no version tags: its one tag, ci-builds,
 # moves with every push.
-EWDB_XYLEM_VERSION = d093294b176ad017a7ba5c80c083cffb27cb39b9
+EWDB_XYLEM_VERSION = ac38e29634d40a32fbd25dd09eb7ec9a9515439f
 EWDB_XYLEM_SITE = $(call github,BrandonKowalski,ewdb,$(EWDB_XYLEM_VERSION))
 EWDB_XYLEM_LICENSE = Apache-2.0
 EWDB_XYLEM_LICENSE_FILES = LICENSE NOTICE
