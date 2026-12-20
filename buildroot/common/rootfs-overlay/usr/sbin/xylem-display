@@ -198,10 +198,12 @@ set_temperature() {
 		echo "$k" > "$TEMP_RUN.new" && mv "$TEMP_RUN.new" "$TEMP_RUN"; } ||
 		fail "couldn't write $TEMP_RUN"
 	pidof weston > /dev/null || return 0 # the next Weston takes it at its start
+	# A change takes a frame or two (the table can only be rewritten while
+	# it is off): look every 10 ms, for up to a second
 	n=0
-	while [ $n -lt 20 ]; do
+	while [ $n -lt 100 ]; do
 		[ "$(temperature_applied)" = "$k" ] && return 0
-		usleep 50000
+		usleep 10000
 		n=$((n + 1))
 	done
 	fail "Weston didn't put $k K on the panel"
