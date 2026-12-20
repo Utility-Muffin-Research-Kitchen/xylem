@@ -3,11 +3,13 @@
 # release card the last image target made (scripts/update-pack.sh), in the
 # volume's updates/ folder, then copied to out/ and checked against that
 # copy, as copy-out does the card. Replaces any earlier
-# xylem-BOARD-CHAIN-*.xup* in /work/updates and out/.
+# xylem-BOARD-CHAIN-*.xup* in /work/updates and out/. Then writes
+# out/xylem-update.json, the release manifest, over every update file in out/
+# of this release (scripts/update-json.py).
 #
-#   update-out.sh OUTPUT BOARD CHAIN UID:GID
+#   update-out.sh OUTPUT BOARD CHAIN UID:GID CHANNEL
 set -eu
-OUTPUT=$1 BOARD=$2 CHAIN=$3 OWNER=$4
+OUTPUT=$1 BOARD=$2 CHAIN=$3 OWNER=$4 CHANNEL=$5
 I=$OUTPUT/images
 
 case $(cat "$I/xylem-variant" 2> /dev/null) in
@@ -47,6 +49,8 @@ esac
 file=xylem-$BOARD-$CHAIN-$number.xup
 mkdir -p /work/updates
 find /work/updates /out -maxdepth 1 -name "xylem-$BOARD-$CHAIN-*.xup*" -delete
+# It names the file that just went; written again below
+rm -f /out/xylem-update.json
 sh /src/scripts/update-pack.sh "/work/updates/$file" "$I/rootfs.ext4" "$I/$kernel" "$I/$XYLEM_DTB" \
 	"$I/$script" "$BOARD" "$CHAIN" "$number" "$build" "$name"
 cp "/work/updates/$file" "/out/$file.part"
@@ -56,3 +60,5 @@ sync
 chown "$OWNER" "/out/$file.part"
 mv "/out/$file.part" "/out/$file"
 ls -l "/out/$file"
+python3 -I /src/scripts/update-json.py /out "$file" "$CHANNEL" /src/buildroot/common/min-leaf-version
+chown "$OWNER" /out/xylem-update.json
