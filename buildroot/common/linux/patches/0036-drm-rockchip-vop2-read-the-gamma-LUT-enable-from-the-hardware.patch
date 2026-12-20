@@ -1,0 +1,44 @@
+From: xylem
+Subject: [PATCH] drm/rockchip: vop2: read the gamma LUT's enable from the
+ hardware
+
+On the RK3568 (and the RK3566) a new gamma table goes in by turning the
+port's LUT off, waiting until that has taken effect, writing the LUT RAM and
+turning it on again (vop2_crtc_atomic_set_gamma_rk356x()). The wait,
+vop2_vp_dsp_lut_poll_disabled(), reads DSP_CTRL through the regmap, and the
+video port registers are in the cache since "make vp registers nonvolatile":
+the read gives back the 0 just written, the wait ends at once, and the RAM
+is written while the hardware still has the LUT on. The new table then shows
+only when a frame boundary happens to fall inside that window. The first
+table always lands (the LUT starts off); later ones mostly don't.
+
+Read DSP_CTRL past the cache here, where the hardware's value is the point.
+The writers keep using the cache for their read-modify-write, as before.
+Seen with xylem's colour temperature (a new table each step of a slider):
+steps showed at random moments, not at each press.
+---
+--- a/drivers/gpu/drm/rockchip/rockchip_drm_vop2.c
++++ b/drivers/gpu/drm/rockchip/rockchip_drm_vop2.c
+@@ -861,9 +861,21 @@
+ 	clk_disable_unprepare(vop2->hclk);
+ }
+ 
++/*
++ * Whether the port's display LUT is on in the hardware, for the frame being
++ * scanned out. The port's registers are cached (vop2_nonvolatile_range), and
++ * the cache holds what was last written, before config done applies it, while
++ * the hardware reads back the old value until then. The RK3568's LUT RAM can
++ * only be written while the LUT is off, and vop2_vp_dsp_lut_poll_disabled()
++ * waits on this for that, so it has to read the hardware: from the cache it
++ * returned at once, and the RAM was written while the LUT was still on.
++ */
+ static bool vop2_vp_dsp_lut_is_enabled(struct vop2_video_port *vp)
+ {
+-	u32 dsp_ctrl = vop2_vp_read(vp, RK3568_VP_DSP_CTRL);
++	u32 dsp_ctrl = 0;
++
++	regmap_read_bypassed(vp->vop2->map, vp->data->offset + RK3568_VP_DSP_CTRL,
++			     &dsp_ctrl);
+ 
+ 	return dsp_ctrl & RK3568_VP_DSP_CTRL__DSP_LUT_EN;
+ }
