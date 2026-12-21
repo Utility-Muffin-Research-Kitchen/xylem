@@ -31,13 +31,18 @@
 #                              choice), running (the rate the running Weston
 #                              was started at; empty before one was),
 #                              temperature (the choice) and temperature-applied
-#                              (what the running Weston's panel shows; empty
-#                              when it has corrected nothing)
+#                              (what the running Weston's panel shows; empty or
+#                              6500 when it has corrected nothing, empty while
+#                              no Weston runs)
 #   xylem-display weston-ini   Weston's configuration at the chosen rate:
 #                              writes /run/xylem/weston.ini and prints its
 #                              path, and puts the rate in
-#                              /run/xylem/display-rate
+#                              /run/xylem/display-rate. It names the colour
+#                              temperature's module in [core] when the image
+#                              has the module: Weston doesn't start when a
+#                              module it is given fails to load.
 #
+# HZ and K are plain numbers, with no leading zero.
 # `rate HZ` exits 1 with a message when HZ isn't offered, the choice couldn't
 # be kept, or Weston didn't come back at HZ; `temperature K` when K is out of
 # range, the choice couldn't be kept, or a running Weston didn't put it on the
@@ -70,6 +75,7 @@ TEMP_APPLIED=$RUNDIR/display/temperature-applied
 TEMP_MIN=4000
 TEMP_MAX=10000
 TEMP_NEUTRAL=6500
+MODULE=/usr/lib/weston/xylem-outputs.so
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 log() { echo "xylem-display: $*" > /dev/kmsg; }
@@ -91,7 +97,7 @@ own_rate() { table | awk '$2 == "panel" { print $1; exit }'; }
 chosen() {
 	r=$(cat "$STATE" 2> /dev/null)
 	case $r in
-	"" | *[!0-9]*) r= ;;
+	"" | *[!0-9]* | 0*) r= ;;
 	esac
 	if [ -n "$r" ] && [ -n "$(mode_of "$r")" ]; then
 		echo "$r"
@@ -104,16 +110,25 @@ chosen() {
 # 2026-12-06): the table, then the board's file copied with mode= put in
 # [output] after its name= (the board's file has one output). A choice the
 # table doesn't offer, or a file with no name= there, gives the panel's own.
+# The module goes in [core] (a [core] of its own at the end when the board's
+# file has none), and only when the image has it, so the line and the file
+# can't part.
 weston_ini() {
 	[ -d "$RUNDIR" ] || mkdir -p "$RUNDIR" || return 1
+	mod=
+	[ -f "$MODULE" ] && mod=${MODULE##*/}
 	if [ ! -s "$TABLE" ]; then
 		rm -f "$RUNNING"
-		cp "$BASE" "$INI.new" && mv "$INI.new" "$INI" && echo "$INI"
+		awk -v mod="$mod" '
+			{ print }
+			$0 == "[core]" && mod != "" && !c { print "modules=" mod; c = 1 }
+			END { if (mod != "" && !c) printf "[core]\nmodules=%s\n", mod }
+		' "$BASE" > "$INI.new" && mv "$INI.new" "$INI" && echo "$INI"
 		return
 	fi
 	want=
 	[ -f "$STATE" ] && read -r want < "$STATE"
-	awk -v want="$want" -v out="$INI.new" -v rate="$RUNNING" '
+	awk -v want="$want" -v out="$INI.new" -v rate="$RUNNING" -v mod="$mod" '
 		FNR == NR {
 			if ($1 ~ /^[0-9]+$/ && NF >= 2) {
 				m = $0
@@ -128,9 +143,11 @@ weston_ini() {
 			m = (r != "" && mode[r] != "panel") ? mode[r] : ""
 		}
 		{ print > out }
+		$0 == "[core]" && mod != "" && !c { print "modules=" mod > out; c = 1 }
 		/^\[/ { o = ($0 == "[output]") }
 		o && /^name=/ && m != "" && !done { print "mode=" m > out; done = 1 }
 		END {
+			if (mod != "" && !c) printf "[core]\nmodules=%s\n", mod > out
 			if (m != "" && !done) r = own
 			print r > rate
 		}
@@ -141,7 +158,7 @@ weston_ini() {
 set_rate() {
 	hz=$1
 	case $hz in
-	"" | *[!0-9]*) fail "not a rate: $hz" ;;
+	"" | *[!0-9]* | 0*) fail "not a rate: $hz" ;;
 	esac
 	[ -n "$(mode_of "$hz")" ] || fail "$hz Hz isn't offered here (rates: $(rates))"
 	mountpoint -q /data || fail "no data partition at /data: the rate can't be kept"
@@ -167,6 +184,9 @@ temperature() {
 	case $t in
 	"" | *[!0-9]*) t=$TEMP_NEUTRAL ;;
 	esac
+	# Leading zeros, from a hand edit, read as the module reads them: 04500
+	# is 4500
+	while [ "${t#0}" != "$t" ] && [ -n "${t#0}" ]; do t=${t#0}; done
 	[ "$t" -ge $TEMP_MIN ] && [ "$t" -le $TEMP_MAX ] || t=$TEMP_NEUTRAL
 	echo "$t"
 }
@@ -181,7 +201,7 @@ temperature_applied() {
 set_temperature() {
 	k=$1
 	case $k in
-	"" | *[!0-9]*) fail "not a temperature: $k" ;;
+	"" | *[!0-9]* | 0*) fail "not a temperature: $k" ;;
 	esac
 	[ "$k" -ge $TEMP_MIN ] && [ "$k" -le $TEMP_MAX ] ||
 		fail "$k K is out of range ($TEMP_MIN to $TEMP_MAX)"
@@ -232,7 +252,8 @@ info)
 	echo "rate=$(chosen)"
 	echo "running=$(cat "$RUNNING" 2> /dev/null)"
 	echo "temperature=$(temperature)"
-	echo "temperature-applied=$(temperature_applied)"
+	# A Weston that ended leaves its answer behind
+	echo "temperature-applied=$(pidof weston > /dev/null && temperature_applied)"
 	;;
 weston-ini)
 	weston_ini || fail "couldn't write $INI"
