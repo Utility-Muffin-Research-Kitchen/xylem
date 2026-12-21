@@ -14,8 +14,8 @@
 #
 #   scripts/test-radio-sound.sh host
 #
-# It restarts PulseAudio twice, so it refuses to run while a game or app
-# plays (RetroArch, an emulator). Bluetooth is left as it was. SSH as root
+# It restarts PulseAudio twice, so it refuses to run while a game plays
+# (RetroArch, Yabadabadoo's included, or a standalone emulator). Bluetooth is left as it was. SSH as root
 # with the key in XYLEM_SSH_KEY if set, else ssh's own choice. What a real
 # headset does is checked by hand: a headset that connects by itself has to
 # come up as bluez_sink.*, and Bluetooth off with it connected must leave
@@ -35,8 +35,32 @@ ssh_() {
 	fi
 }
 
-if ssh_ 'pidof retroarch flycast drastic mupen64plus ppsspp ppsspp-sdl yabasanshiro' > /dev/null; then
-	echo "$host: a game is running; quit it first" >&2
+# Leaf's own check (xylem/stage-xylem.sh), kept in step with it. Yabadabadoo's
+# 32-bit RetroArch runs via ld-linux-armhf.so.3 --argv0 retroarch, so BusyBox
+# pidof sees only ld-linux-armhf.so.3: /proc/*/cmdline is read for it.
+# shellcheck disable=SC2016 # the unit's shell expands it
+running=$(ssh_ '
+	pids=$(pidof retroarch PPSSPPSDL flycast dsperate drastic64 mupen64plus yabasanshiro 2>/dev/null || true)
+	nl="
+"
+	for c in /proc/[0-9]*/cmdline; do
+		[ -r "$c" ] || continue
+		args=$(tr "\0" "\n" < "$c" 2>/dev/null) || continue
+		a0=${args%%"$nl"*}
+		case $a0 in
+		*ld-linux-armhf.so.3)
+			case "$nl$args$nl" in
+			*"${nl}retroarch${nl}"*|*"/retroarch${nl}"*)
+				p=${c#/proc/}; pids="$pids ${p%/cmdline}"
+				;;
+			esac
+			;;
+		esac
+	done
+	echo $pids
+')
+if [ -n "$running" ]; then
+	echo "$host: a game is running (pid $running); quit it first" >&2
 	exit 1
 fi
 
