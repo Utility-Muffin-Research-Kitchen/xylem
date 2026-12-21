@@ -1,0 +1,11 @@
+config BR2_PACKAGE_XYLEM_OUTPUTS
+	bool "xylem-outputs"
+	depends on BR2_PACKAGE_WESTON
+	help
+	  xylem's Weston module: the panel's colour temperature in the
+	  CRTC's gamma table, live, for `xylem-display temperature`.
+	  xylem-display names it in Weston's configuration when it is
+	  installed.
+
+comment "xylem-outputs needs Weston"
+	depends on !BR2_PACKAGE_WESTON

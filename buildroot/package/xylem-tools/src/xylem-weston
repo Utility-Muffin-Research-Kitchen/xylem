@@ -37,6 +37,9 @@ export LIBSEAT_BACKEND=builtin
 
 config=$(/usr/sbin/xylem-display weston-ini 2> /dev/null)
 [ -f "$config" ] || config=/etc/xylem/weston.ini
+# The colour temperature the last Weston put on the panel: this one's module
+# answers anew (xylem-display info)
+rm -f /run/xylem/display/temperature-applied
 
 xylem-frame first-frame
 weston --backend=drm --drm-device=card0 --shell=kiosk-shell.so \
