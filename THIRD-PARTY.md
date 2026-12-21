@@ -57,6 +57,9 @@ that comes in later brings its line in the same commit.
   shell, and Weston merge request 2314 by KeremSoke
   (https://gitlab.freedesktop.org/wayland/weston/-/merge_requests/2314),
   taken back to 14.0.2.
+- **PulseAudio** 17.0 (LGPL-2.1-or-later), Buildroot's, with one patch of
+  xylem's in `buildroot/common/patches/pulseaudio`: an option for no A2DP sink
+  endpoints.
 - **Mesa** 25.0.7 (MIT and others): its EGL, GLES and GBM headers and link
   libraries, built and not in the image. The recipe is **plastron's**
   `mesa3d-px2`.
