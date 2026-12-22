@@ -195,18 +195,20 @@ def read_state(work):
     boot["chain"] = "mainline"
     with open(os.path.join(work, "device.state")) as f:
         for line in f:
-            parts = line.rstrip("\n").split(" ", 3)
+            line = line.rstrip("\n")
+            parts = line.split(" ", 3)
             kind = parts[0]
+            # A path may have spaces: "f PATH HASH MODE" splits from the right,
+            # "D PATH" and "- PATH" take the rest of the line.
             if kind == "f":
-                files[parts[1]] = parts[2]
-                if len(parts) > 3 and parts[3] != "-":
-                    modes[parts[1]] = int(parts[3], 8)
+                path, digest, mode = line[2:].rsplit(" ", 2)
+                files[path] = digest
+                if mode != "-":
+                    modes[path] = int(mode, 8)
+            elif kind in ("D", "-"):
+                (dirs.add if kind == "D" else missing.add)(line[2:])
             elif kind == "l":
                 links[parts[1]] = parts[2] if len(parts) > 2 else ""
-            elif kind == "D":
-                dirs.add(parts[1])
-            elif kind == "-":
-                missing.add(parts[1])
             elif kind == "b":
                 boot[parts[1]] = parts[2]
             elif kind == "c" and parts[1] in CHAINS:
