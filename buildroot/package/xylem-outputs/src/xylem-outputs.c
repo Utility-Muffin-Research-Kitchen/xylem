@@ -86,6 +86,10 @@
 #define MIN_K 4000
 #define MAX_K 10000
 
+/* How long before a refresh Weston starts drawing, with the panel and a TV both
+ * on (its own default is 7 ms). See settle(). */
+#define BOTH_REPAINT_MS 13
+
 enum hdmi_choice { HDMI_OFF, HDMI_TV, HDMI_BOTH };
 static const char *const hdmi_names[] = { "off", "tv", "both" };
 
@@ -96,6 +100,7 @@ struct xylem_outputs {
 	enum hdmi_choice choice;
 	bool drawn;		/* Weston has drawn: the connector may be used */
 	const char *switched;	/* what the connector's status was last given */
+	int32_t repaint_msec;	/* Weston's own, for one screen */
 	struct wl_event_source *settle_source;
 	struct weston_output *frame_output; /* panel_frame listens to it */
 	struct wl_listener panel_frame;
@@ -419,6 +424,15 @@ settle(struct xylem_outputs *xo)
 	bool dark = xo->drawn && tv && xo->choice == HDMI_TV;
 	char line[64];
 
+	/* The panel's and the TV's refreshes drift past each other, in about 53 s
+	 * at 60 Hz. While they are close Weston draws both in one go, 8 to 10 ms
+	 * on the MLP1: started 7 ms ahead, every frame came one refresh late and
+	 * games fell to 30 a second. The program on screen has as long for its
+	 * frame as before; it shows 6 ms later. */
+	xo->compositor->repaint_msec = tv && xo->choice == HDMI_BOTH &&
+				       xo->repaint_msec < BOTH_REPAINT_MS ?
+				       BOTH_REPAINT_MS : xo->repaint_msec;
+
 	if (panel && dark && panel->power_state != WESTON_OUTPUT_POWER_FORCED_OFF) {
 		weston_output_power_off(panel);
 	} else if (panel && !dark &&
@@ -609,6 +623,7 @@ wet_module_init(struct weston_compositor *compositor, int *argc, char *argv[])
 	if (!xo)
 		return -1;
 	xo->compositor = compositor;
+	xo->repaint_msec = compositor->repaint_msec;
 	xo->inotify_fd = -1;
 	read_board("XYLEM_TOP_CONNECTOR=", xo->panel, sizeof(xo->panel));
 	read_board("XYLEM_HDMI_CONNECTOR=", xo->hdmi, sizeof(xo->hdmi));
