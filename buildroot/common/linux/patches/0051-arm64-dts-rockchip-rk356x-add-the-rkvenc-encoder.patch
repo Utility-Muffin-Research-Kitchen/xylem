@@ -1,0 +1,60 @@
+From: xylem
+Subject: [PATCH] arm64: dts: rockchip: rk356x: add the RKVENC encoder
+
+The H.264 encoder of the RK3566 and RK3568 and its IOMMU. The addresses and
+interrupts are the vendor kernel's; as there, the IOMMU is never reset on its
+own.
+
+The vendor runs the encoder at 297 MHz. Asked for that, the core clock takes
+the VPLL as its parent, which also makes a panel's pixel clock and may change
+with it. 250 MHz comes from the CPLL, which stays at 1 GHz, and still encodes
+960x720 at over 190 frames per second.
+
+Both nodes are off, on every board: each IOMMU that registers at boot looks at
+every device, about 2 ms of kernel time on the MLP1, and nothing needs the
+encoder at boot. The driver turns them on when its module loads (next patch).
+---
+ arch/arm64/boot/dts/rockchip/rk356x-base.dtsi | 30 +++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
+index 5026349..66fadfa 100644
+--- a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
++++ b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
+@@ -664,6 +664,36 @@
+ 		#iommu-cells = <0>;
+ 	};
+ 
++	rkvenc: video-codec@fdf40000 {
++		compatible = "rockchip,rk3568-rkvenc";
++		reg = <0x0 0xfdf40000 0x0 0x400>;
++		interrupts = <GIC_SPI 140 IRQ_TYPE_LEVEL_HIGH>;
++		assigned-clocks = <&cru ACLK_RKVENC_PRE>, <&cru CLK_RKVENC_CORE>;
++		assigned-clock-rates = <250000000>, <250000000>;
++		clocks = <&cru ACLK_RKVENC>, <&cru HCLK_RKVENC>,
++			 <&cru CLK_RKVENC_CORE>;
++		clock-names = "axi", "ahb", "core";
++		iommus = <&rkvenc_mmu>;
++		power-domains = <&power RK3568_PD_RKVENC>;
++		resets = <&cru SRST_A_RKVENC>, <&cru SRST_H_RKVENC>,
++			 <&cru SRST_RKVENC_CORE>;
++		reset-names = "axi", "ahb", "core";
++		status = "disabled";
++	};
++
++	rkvenc_mmu: iommu@fdf40f00 {
++		compatible = "rockchip,rk3568-iommu";
++		reg = <0x0 0xfdf40f00 0x0 0x40>, <0x0 0xfdf40f40 0x0 0x40>;
++		interrupts = <GIC_SPI 141 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 142 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&cru ACLK_RKVENC>, <&cru HCLK_RKVENC>;
++		clock-names = "aclk", "iface";
++		power-domains = <&power RK3568_PD_RKVENC>;
++		rockchip,disable-mmu-reset;
++		#iommu-cells = <0>;
++		status = "disabled";
++	};
++
+ 	vdec: video-codec@fdf80100 {
+ 		compatible = "rockchip,rk3568-vdec";
+ 		reg = <0x0 0xfdf80100 0x0 0x100>,
