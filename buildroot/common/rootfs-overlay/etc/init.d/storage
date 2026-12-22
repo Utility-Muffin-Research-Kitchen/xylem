@@ -15,7 +15,8 @@
 #             here
 #   games     exFAT, labelled LEAF, at /mnt/sdcard: the frontend, games, saves
 #   roms      the card in the second slot, if the board has one and a card is
-#             in it: its first partition at /roms
+#             in it: its first partition, or the whole card if it has none, at
+#             /roms
 #
 # After plastron's datapart (TortOS), changed for a GPT card, the data
 # partition, and finding partitions by their GPT names rather than numbers.
@@ -51,7 +52,8 @@
 # For tests (scripts/test-storage.sh), XYLEM_STORAGE_DISK names the disk
 # instead of the one root is on, and the mount points and the log can be
 # moved; XYLEM_STORAGE_ROMS_DEV names the second card's partition instead of
-# the board's slot (or "none"), and XYLEM_STORAGE_ROMS its mount point.
+# the board's slot (or "none"), XYLEM_STORAGE_ROMS_SLOT the folder its slot is
+# looked for in, and XYLEM_STORAGE_ROMS its mount point.
 
 LABEL=LEAF
 DISK=${XYLEM_STORAGE_DISK:-}
@@ -158,14 +160,15 @@ le() {
 	echo $((0x${r:-0}))
 }
 
-# The file system whose boot sector is at sector $1 of the card: sets VOL
+# The file system whose boot sector is at sector $1 of the card, or of the
+# disk $2 (roms_dev, for the second card): sets VOL
 # (exFAT, FAT, NTFS), VOL_LEN, its length in sectors, and VOL_AT, the
 # partition start it records (0: none recorded). Fails when there is none.
 # One process: BusyBox's hexdump seeks to the sector (its od reads its way
 # there), which keeps the search below quick.
 volume() {
 	VOL= VOL_LEN=0 VOL_AT=0
-	s=$(hexdump -s $(($1 * 512)) -n 512 -v -e '512/1 "%02x"' "/dev/$DISK" 2>/dev/null)
+	s=$(hexdump -s $(($1 * 512)) -n 512 -v -e '512/1 "%02x"' "/dev/${2:-$DISK}" 2>/dev/null)
 	[ "${s:1020:4}" = 55aa ] || return 1
 	if [ "${s:6:16}" = 4558464154202020 ]; then
 		# "EXFAT   " at byte 3: PartitionOffset at 64, VolumeLength at 72,
@@ -507,22 +510,35 @@ mount_data() {
 	fi
 }
 
-# The card in the second slot: its first partition, as stock firmware mounts
-# it, at /roms, where a frontend looks for a second card. Mounted as a
-# computer formatted it: exFAT, or FAT with UTF-8 names and mixed-case short
-# names, as the games partition is (and as a frontend should mount a card put
-# in after boot), not the kernel's ASCII default; anything else as the kernel
-# finds it. Read-only while the repair runner holds it, as the games
-# partition is. Never checked or written here: its repair is asked for from
-# the frontend.
+# The card in the second slot: its first partition, or the whole card when it
+# has no partitions (stock firmware mounts both, and a computer can format a
+# card either way), at /roms, where a frontend looks for a second card.
+# Mounted as a computer formatted it: exFAT, or FAT with UTF-8 names and
+# mixed-case short names, as the games partition is (and as a frontend should
+# mount a card put in after boot), not the kernel's ASCII default; anything
+# else in a partition as the kernel finds it. Read-only while the repair
+# runner holds it, as the games partition is. Never checked or written here:
+# its repair is asked for from the frontend.
 #
 # The slot is the board's XYLEM_ROMS_MMC (/etc/xylem/board), by SD
 # controller, since mainline's mmcblk numbers aren't the board's. Sets
 # ROMS_DEV.
 roms_dev() {
-	for p in /sys/bus/platform/devices/"$XYLEM_ROMS_MMC"/mmc_host/mmc*/mmc*:*/block/mmcblk*/mmcblk*p1; do
-		[ -e "$p" ] || continue
-		ROMS_DEV=/dev/${p##*/}
+	for b in "$ROMS_SLOT"/mmc*/mmc*:*/block/mmcblk*; do
+		[ -e "$b" ] || continue
+		d=${b##*/}
+		if [ -e "$b/${d}p1" ]; then
+			ROMS_DEV=/dev/${d}p1
+			return 0
+		fi
+		for p in "$b/$d"p*; do
+			[ ! -e "$p" ] || continue 2
+		done
+		# The card is in sysfs before the kernel has read its partition
+		# table, so no partitions yet doesn't say it has none; a volume in
+		# its first sector does.
+		volume 0 "$d" && [ "$VOL" != NTFS ] || continue
+		ROMS_DEV=/dev/$d
 		return 0
 	done
 	return 1
@@ -556,6 +572,7 @@ mount_roms() {
 	XYLEM_ROMS_MMC=
 	[ ! -r "$BOARD_FILE" ] || . "$BOARD_FILE"
 	[ -n "$XYLEM_ROMS_MMC" ] || return 0
+	ROMS_SLOT=${XYLEM_STORAGE_ROMS_SLOT:-/sys/bus/platform/devices/$XYLEM_ROMS_MMC/mmc_host}
 	if roms_dev; then
 		roms_mount
 		return
