@@ -57,6 +57,15 @@
  *
  * What it took goes in /run/xylem/display/hdmi-applied (the choice) and
  * hdmi-active (off, or "tv 1280x720@60").
+ *
+ * The TV's picture off, for a frontend that turns its screen off: "off" in
+ * /run/xylem/display/hdmi-picture, until "on" is. The TV gets no signal, and
+ * no screen is turned on meanwhile: a TV that comes stays dark, and when one
+ * goes (many do in standby) the panel stays as it was. With the panel off too,
+ * Weston draws nothing and tells no program to go on, and they would stop
+ * where they are, music included; this tells them, at the TV's pace. Not kept:
+ * Weston starts with the picture on. What was taken goes in
+ * hdmi-picture-applied.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -69,6 +78,7 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <libweston/libweston.h>
@@ -82,6 +92,8 @@
 #define RUN_HDMI_APPLIED RUN_DIR "/hdmi-applied"
 #define RUN_HDMI_ACTIVE RUN_DIR "/hdmi-active"
 #define DATA_HDMI "/data/xylem/display/hdmi"
+#define RUN_PICTURE RUN_DIR "/hdmi-picture"
+#define RUN_PICTURE_APPLIED RUN_DIR "/hdmi-picture-applied"
 #define BOARD_FILE "/etc/xylem/board"
 
 #define NEUTRAL_K 6500
@@ -110,6 +122,9 @@ struct xylem_outputs {
 	struct wl_event_source *settle_source;
 	struct wl_event_source *ask_source;
 	int asked;		/* how often the TV was asked again */
+	bool picture_off;	/* the TV's, for now: no screen is turned on */
+	struct wl_event_source *pace_source;
+	int64_t pace_ns;	/* when programs are next told; 0: Weston does it */
 	struct wl_listener heads_changed;
 	struct weston_output *frame_output; /* panel_frame listens to it */
 	struct wl_listener panel_frame;
@@ -466,8 +481,110 @@ place_tv(struct xylem_outputs *xo, struct weston_output *tv)
 		   tv->width, tv->height, (int)pos.c.x, (int)pos.c.y, panel->name);
 }
 
-/* The panel's power and what xylem-display reads, from the choice and
- * whether a TV is there */
+static bool
+is_off(struct weston_output *output)
+{
+	return output->power_state == WESTON_OUTPUT_POWER_FORCED_OFF;
+}
+
+/* A program that asked to be told when to draw its next frame: now */
+static void
+tell_surface(struct weston_surface *surface, uint32_t msec)
+{
+	struct weston_subsurface *sub;
+	struct wl_resource *callback, *next;
+
+	wl_resource_for_each_safe(callback, next, &surface->frame_callback_list) {
+		wl_callback_send_done(callback, msec);
+		wl_resource_destroy(callback);
+	}
+	wl_list_for_each(sub, &surface->subsurface_list, parent_link)
+		if (sub->surface != surface)
+			tell_surface(sub->surface, msec);
+}
+
+/* Those that would be seen, as Weston has it: a window behind another waits */
+static void
+tell_programs(struct weston_compositor *compositor, uint32_t msec)
+{
+	struct weston_layer *layer;
+	struct weston_view *view;
+	pixman_region32_t covered, seen;
+
+	pixman_region32_init(&covered);
+	pixman_region32_init(&seen);
+	wl_list_for_each(layer, &compositor->layer_list, link) {
+		wl_list_for_each(view, &layer->view_list.link, layer_link.link) {
+			weston_view_update_transform(view);
+			pixman_region32_subtract(&seen, &view->transform.boundingbox,
+						 &covered);
+			pixman_region32_union(&covered, &covered,
+					      &view->transform.opaque);
+			if (pixman_region32_not_empty(&seen))
+				tell_surface(view->surface, msec);
+		}
+	}
+	pixman_region32_fini(&seen);
+	pixman_region32_fini(&covered);
+}
+
+/* Each window's output is chosen when an output's power changes, but only for
+ * the windows Weston has drawn. Choose again, for one opened in the dark: it
+ * would wait for a screen that is off */
+static void
+place_windows(struct weston_compositor *compositor)
+{
+	struct weston_layer *layer;
+	struct weston_view *view;
+
+	wl_list_for_each(layer, &compositor->layer_list, link) {
+		wl_list_for_each(view, &layer->view_list.link, layer_link.link) {
+			weston_view_geometry_dirty(view);
+			weston_view_update_transform(view);
+		}
+	}
+}
+
+/* No screen is on: a frame's time went by */
+static int
+on_pace(void *data)
+{
+	struct xylem_outputs *xo = data;
+	struct weston_output *output = find_output(xo, xo->hdmi);
+	struct timespec ts;
+	int64_t now, frame;
+
+	if (!output)
+		output = find_output(xo, xo->panel);
+	if (!xo->pace_ns || !output)
+		return 0;
+	clock_gettime(xo->compositor->presentation_clock, &ts);
+	now = ts.tv_sec * 1000000000LL + ts.tv_nsec;
+	tell_programs(xo->compositor, (uint32_t)(now / 1000000));
+
+	/* The timer counts whole milliseconds, a frame at 60 Hz takes 16.7:
+	 * from when it was due, so that they average out */
+	frame = 1000000000000LL / output->current_mode->refresh;
+	xo->pace_ns += frame;
+	if (xo->pace_ns <= now)
+		xo->pace_ns = now + frame;
+	wl_event_source_timer_update(xo->pace_source,
+				     (int)((xo->pace_ns - now + 999999) / 1000000));
+	return 0;
+}
+
+/* Tell the programs from here while no screen is on, and only then */
+static void
+keep_pace(struct xylem_outputs *xo, bool wanted)
+{
+	if (wanted == (xo->pace_ns != 0))
+		return;
+	xo->pace_ns = wanted ? 1 : 0;
+	wl_event_source_timer_update(xo->pace_source, wanted ? 1 : 0);
+}
+
+/* The screens' power and what xylem-display reads, from the choice, whether
+ * a TV is there and whether its picture is off */
 static void
 settle(struct xylem_outputs *xo)
 {
@@ -477,6 +594,7 @@ settle(struct xylem_outputs *xo)
 	 * plane, so the kernel reports a flip for the panel too, and Weston
 	 * asserts that it asked for each one */
 	bool dark = xo->drawn && tv && xo->choice == HDMI_TV;
+	bool picture = !(xo->drawn && xo->picture_off);
 	char line[64];
 
 	/* The panel's and the TV's refreshes drift past each other, in about 53 s
@@ -484,18 +602,26 @@ settle(struct xylem_outputs *xo)
 	 * on the MLP1: started 7 ms ahead, every frame came one refresh late and
 	 * games fell to 30 a second. The program on screen has as long for its
 	 * frame as before; it shows 6 ms later. */
-	xo->compositor->repaint_msec = tv && xo->choice == HDMI_BOTH &&
+	xo->compositor->repaint_msec = tv && picture && xo->choice == HDMI_BOTH &&
 				       xo->repaint_msec < BOTH_REPAINT_MS ?
 				       BOTH_REPAINT_MS : xo->repaint_msec;
 
-	if (panel && dark && panel->power_state != WESTON_OUTPUT_POWER_FORCED_OFF) {
+	if (tv && !picture && !is_off(tv)) {
+		weston_output_power_off(tv);
+	} else if (tv && picture && is_off(tv)) {
+		weston_output_power_on(tv);
+		place_windows(xo->compositor);
+	}
+
+	if (panel && dark && !is_off(panel)) {
 		weston_output_power_off(panel);
-	} else if (panel && !dark &&
-		   panel->power_state == WESTON_OUTPUT_POWER_FORCED_OFF) {
+	} else if (panel && !dark && picture && is_off(panel)) {
 		weston_output_power_on(panel);
+		place_windows(xo->compositor);
 		/* A colour temperature chosen while it was dark */
 		update(xo);
 	}
+	keep_pace(xo, panel && is_off(panel) && (!tv || is_off(tv)));
 
 	if (tv && xo->choice != HDMI_OFF)
 		snprintf(line, sizeof(line), "%s %dx%d@%d\n", hdmi_names[xo->choice],
@@ -545,6 +671,26 @@ update_hdmi(struct xylem_outputs *xo)
 	write_line(RUN_HDMI_APPLIED, line);
 }
 
+/* The TV's picture, on or off for now */
+static void
+update_picture(struct xylem_outputs *xo)
+{
+	char buf[8];
+	ssize_t n;
+	int fd;
+
+	if (!xo->hdmi[0])
+		return;
+	fd = open(RUN_PICTURE, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	n = read(fd, buf, sizeof(buf));
+	close(fd);
+	xo->picture_off = n >= 3 && strncmp(buf, "off", 3) == 0;
+	settle_soon(xo);
+	write_line(RUN_PICTURE_APPLIED, xo->picture_off ? "off\n" : "on\n");
+}
+
 static void
 stop_frame_listener(struct xylem_outputs *xo)
 {
@@ -584,7 +730,7 @@ on_inotify(int fd, uint32_t mask, void *data)
 {
 	struct xylem_outputs *xo = data;
 	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
-	bool changed = false, hdmi = false;
+	bool changed = false, hdmi = false, picture = false;
 	ssize_t n;
 
 	(void)mask;
@@ -598,6 +744,8 @@ on_inotify(int fd, uint32_t mask, void *data)
 				changed = true;
 			if (ev->len && strcmp(ev->name, "hdmi") == 0)
 				hdmi = true;
+			if (ev->len && strcmp(ev->name, "hdmi-picture") == 0)
+				picture = true;
 			p += sizeof(*ev) + ev->len;
 		}
 	}
@@ -605,6 +753,8 @@ on_inotify(int fd, uint32_t mask, void *data)
 		update(xo);
 	if (hdmi)
 		update_hdmi(xo);
+	if (picture)
+		update_picture(xo);
 	return 0;
 }
 
@@ -660,6 +810,8 @@ on_destroy(struct wl_listener *listener, void *data)
 	stop_frame_listener(xo);
 	if (xo->settle_source)
 		wl_event_source_remove(xo->settle_source);
+	if (xo->pace_source)
+		wl_event_source_remove(xo->pace_source);
 	if (xo->ask_source) {
 		wl_event_source_remove(xo->ask_source);
 		wl_list_remove(&xo->heads_changed.link);
@@ -722,6 +874,10 @@ wet_module_init(struct weston_compositor *compositor, int *argc, char *argv[])
 					     is_announced, xo);
 		loop = wl_display_get_event_loop(compositor->wl_display);
 		xo->ask_source = wl_event_loop_add_timer(loop, on_ask_again, xo);
+		xo->pace_source = wl_event_loop_add_timer(loop, on_pace, xo);
+		/* The last Weston's */
+		unlink(RUN_PICTURE);
+		unlink(RUN_PICTURE_APPLIED);
 		xo->heads_changed.notify = on_heads_changed;
 		weston_compositor_add_heads_changed_listener(compositor,
 							     &xo->heads_changed);

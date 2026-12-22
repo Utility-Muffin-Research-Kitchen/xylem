@@ -36,6 +36,13 @@
 #                              at once by the running Weston's module, its
 #                              clients untouched; a TV that is there, or comes
 #                              later, lights up a moment after
+#   xylem-display hdmi-picture on, or off while the TV's picture is off
+#   xylem-display hdmi-picture on|off
+#                              off: the TV gets no signal and no screen is
+#                              turned on, until on; the programs go on. For a
+#                              frontend that turns its screen off. Not the
+#                              choice above, and not kept: a Weston starts with
+#                              the picture on
 #   xylem-display info         key=value lines, for an app: rates, rate (the
 #                              choice), running (the rate the running Weston
 #                              was started at; empty before one was),
@@ -46,8 +53,8 @@
 #                              also hdmi (the choice), hdmi-connected (1 with a
 #                              TV there; always 0 while the choice is off, when
 #                              nobody looks), hdmi-active (off, tv or both, as
-#                              running) and hdmi-mode (1280x720@60; empty when
-#                              off)
+#                              running), hdmi-mode (1280x720@60; empty when
+#                              off) and hdmi-picture (as above)
 #   xylem-display weston-ini   Weston's configuration at the chosen rate:
 #                              writes /run/xylem/weston.ini and prints its
 #                              path, and puts the rate in
@@ -93,6 +100,8 @@ HDMI_STATE=$DIR/hdmi
 HDMI_RUN=$RUNDIR/display/hdmi
 HDMI_APPLIED=$RUNDIR/display/hdmi-applied
 HDMI_ACTIVE=$RUNDIR/display/hdmi-active
+PICTURE_RUN=$RUNDIR/display/hdmi-picture
+PICTURE_APPLIED=$RUNDIR/display/hdmi-picture-applied
 MODULE=/usr/lib/weston/xylem-outputs.so
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -288,6 +297,32 @@ set_hdmi() {
 	fail "Weston didn't take hdmi $1"
 }
 
+# What the running Weston was last told; on when none runs
+picture() {
+	p=
+	pidof weston > /dev/null && [ -f "$PICTURE_RUN" ] && read -r p < "$PICTURE_RUN"
+	echo "${p:-on}"
+}
+
+set_picture() {
+	case $1 in
+	on | off) ;;
+	*) fail "hdmi-picture is on or off, not $1" ;;
+	esac
+	[ -n "$(hdmi_connector)" ] || fail "this board has no HDMI port"
+	pidof weston > /dev/null || return 0 # the next Weston starts with it on
+	{ mkdir -p "${PICTURE_RUN%/*}" && rm -f "$PICTURE_APPLIED" &&
+		echo "$1" > "$PICTURE_RUN.new" && mv "$PICTURE_RUN.new" "$PICTURE_RUN"; } ||
+		fail "couldn't write $PICTURE_RUN"
+	n=0
+	while [ $n -lt 100 ]; do
+		[ "$(cat "$PICTURE_APPLIED" 2> /dev/null)" = "$1" ] && return 0
+		usleep 10000
+		n=$((n + 1))
+	done
+	fail "Weston didn't take hdmi-picture $1"
+}
+
 hdmi_info() {
 	c=$(hdmi_connector)
 	[ -n "$c" ] || return 0
@@ -300,6 +335,7 @@ hdmi_info() {
 	pidof weston > /dev/null && [ -f "$HDMI_ACTIVE" ] && read -r active mode < "$HDMI_ACTIVE"
 	echo "hdmi-active=${active:-off}"
 	echo "hdmi-mode=$mode"
+	echo "hdmi-picture=$(picture)"
 }
 
 case "${1:-}" in
@@ -308,6 +344,13 @@ hdmi)
 		set_hdmi "$2"
 	elif [ -n "$(hdmi_connector)" ]; then
 		hdmi
+	fi
+	;;
+hdmi-picture)
+	if [ $# -ge 2 ]; then
+		set_picture "$2"
+	elif [ -n "$(hdmi_connector)" ]; then
+		picture
 	fi
 	;;
 temperature)
@@ -340,7 +383,7 @@ weston-ini)
 	weston_ini || fail "couldn't write $INI"
 	;;
 *)
-	echo "usage: xylem-display rates|rate [HZ]|temperature [K]|hdmi [off|tv|both]|info|weston-ini" >&2
+	echo "usage: xylem-display rates|rate [HZ]|temperature [K]|hdmi [off|tv|both]|hdmi-picture [on|off]|info|weston-ini" >&2
 	exit 2
 	;;
 esac
