@@ -53,6 +53,10 @@ FRAGMENTS="$X/common/common.config $X/board/$BOARD/$BOARD.config"
 die() { echo "build: $*" >&2; exit 1; }
 
 [ "$PORTMASTER:$LIB32" != 0:1 ] || die "XYLEM_LIB32=1 requires XYLEM_PORTMASTER=1"
+# A release with the Leaf layer has what Leaf counts on: the floor's Python and
+# the 32-bit root (the Makefile's check, for a build run without it)
+[ -n "${XYLEM_DEV:-}" ] || [ "$LEAF" != 1 ] || [ "$PORTMASTER:$LIB32" = 1:1 ] ||
+	die "a release with Leaf (XYLEM_LEAF=1) needs XYLEM_PORTMASTER=1 and XYLEM_LIB32=1"
 
 case $BOARD in
 ""|*[!a-z0-9]*) die "no board '$BOARD'" ;;

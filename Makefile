@@ -65,6 +65,14 @@ endif
 ifeq ($(PORTMASTER):$(LIB32),0:1)
 $(error LIB32=1 requires PORTMASTER=1 (cannot include the 32-bit root without the PortMaster floor))
 endif
+# A release with the Leaf layer has both: Leaf counts on the floor's Python
+# (RAOfflineProxy) and on the 32-bit root (Yabadabadoo, the Saturn default).
+# A development image may leave them out to build faster.
+ifeq ($(LEAF):$(DEV),1:)
+ifneq ($(PORTMASTER):$(LIB32),1:1)
+$(error PORTMASTER=$(PORTMASTER) LIB32=$(LIB32): a release with Leaf (LEAF=1) needs PORTMASTER=1 and LIB32=1; use LEAF=0 for one without Leaf, or DEV=1 for a development image)
+endif
+endif
 define _xylem_nl
 
 
