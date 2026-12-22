@@ -413,7 +413,10 @@ settle(struct xylem_outputs *xo)
 {
 	struct weston_output *panel = find_output(xo, xo->panel);
 	struct weston_output *tv = find_output(xo, xo->hdmi);
-	bool dark = tv && xo->choice == HDMI_TV;
+	/* Not before the panel's first frame: Weston's first commit clears every
+	 * plane, so the kernel reports a flip for the panel too, and Weston
+	 * asserts that it asked for each one */
+	bool dark = xo->drawn && tv && xo->choice == HDMI_TV;
 	char line[64];
 
 	if (panel && dark && panel->power_state != WESTON_OUTPUT_POWER_FORCED_OFF) {
@@ -640,12 +643,11 @@ wet_module_init(struct weston_compositor *compositor, int *argc, char *argv[])
 
 		wl_display_set_global_filter(compositor->wl_display,
 					     is_announced, xo);
-		if (tv) {
-			/* The last Weston left the connector on, so this isn't
-			 * a boot, and this one has the TV already */
+		/* The last Weston left the connector on: this one has the TV
+		 * already */
+		if (tv)
 			place_tv(xo, tv);
-			xo->drawn = true;
-		} else if (panel) {
+		if (panel) {
 			xo->frame_output = panel;
 			xo->panel_frame.notify = on_panel_frame;
 			wl_signal_add(&panel->frame_signal, &xo->panel_frame);
