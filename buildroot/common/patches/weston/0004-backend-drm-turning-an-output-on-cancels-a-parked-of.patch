@@ -1,0 +1,36 @@
+From: xylem
+Subject: [PATCH] backend-drm: Turning an output on cancels a parked off
+
+An output turned off while a frame of it is on its way stays on until that
+frame completes: the off is parked (dpms_off_pending). Turned on again before
+then, drm_set_dpms() returned at its first check, since the output counts as
+on, and left the off parked. The frame completed, the output went dark, and
+nothing turned it on again, as Weston believed it on.
+
+Why here: xylem-outputs turns the panel off when a TV takes the picture and on
+when it goes. A TV gone within a frame of being found left the panel dark with
+no TV. Seen on the MLP1 on 2026-12-22, 3 of 5 times.
+---
+--- a/libweston/backend-drm/drm.c
++++ b/libweston/backend-drm/drm.c
+@@ -1482,6 +1482,11 @@
+ 	assert(output);
+ 	assert(!output->is_virtual);
+ 
++	/* On cancels an off that still waits for a frame to complete, also when
++	 * nothing else is left to do: the output counts as on until then. */
++	if (level == WESTON_DPMS_ON)
++		output->dpms_off_pending = false;
++
+ 	if (output->state_cur->dpms == level)
+ 		return;
+ 
+@@ -1511,8 +1516,6 @@
+ 	/* As we throw everything away when disabling, just send us back through
+ 	 * a repaint cycle. */
+ 	if (level == WESTON_DPMS_ON) {
+-		if (output->dpms_off_pending)
+-			output->dpms_off_pending = false;
+ 		weston_output_schedule_repaint(output_base);
+ 		return;
+ 	}
