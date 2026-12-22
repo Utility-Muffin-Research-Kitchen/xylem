@@ -1171,6 +1171,12 @@
 	sd-uhs-sdr104;
 	#size-cells = <0>;
 	vmmc-supply = <&vcc_wifi>;
+	/*
+	 * xylem: sdmmc2m0 sits in VCCIO6, wired fixed to vcc_1v8 (RK817
+	 * LDO_REG7). Without vqmmc-supply the host starts at 3.3 V signaling
+	 * and negotiates a 1.8 V switch over a rail that never changes.
+	 */
+	vqmmc-supply = <&vcc_1v8>;
 	status = "okay";
 
 	sdio_wifi: wifi@1 {
