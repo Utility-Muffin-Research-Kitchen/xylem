@@ -41,7 +41,9 @@
  * "detect" once Weston has drawn its first frame, and "off" for off. Weston's
  * front end does the rest: it makes the TV's output from weston.ini's [output]
  * when a TV is there, and takes it down when it goes. This module never makes
- * an output: the front end asserts that each one that goes was its own.
+ * an output: the front end asserts that each one that goes was its own. A TV
+ * noticed before its EDID can be read (a plug that goes in slowly) gets no
+ * output, and the kernel says nothing more, so this asks again a few times.
  *
  * The front end puts the TV to the right of the panel, where it shows nothing.
  * This moves it over the panel, centred, so each window is drawn on both, 1:1
@@ -90,6 +92,10 @@
  * on (its own default is 7 ms). See settle(). */
 #define BOTH_REPAINT_MS 13
 
+/* A TV with no EDID yet is asked again after 1, 2, 4, 8 and 16 s */
+#define ASK_AGAIN_MS 1000
+#define ASK_AGAIN_TIMES 5
+
 enum hdmi_choice { HDMI_OFF, HDMI_TV, HDMI_BOTH };
 static const char *const hdmi_names[] = { "off", "tv", "both" };
 
@@ -102,6 +108,9 @@ struct xylem_outputs {
 	const char *switched;	/* what the connector's status was last given */
 	int32_t repaint_msec;	/* Weston's own, for one screen */
 	struct wl_event_source *settle_source;
+	struct wl_event_source *ask_source;
+	int asked;		/* how often the TV was asked again */
+	struct wl_listener heads_changed;
 	struct weston_output *frame_output; /* panel_frame listens to it */
 	struct wl_listener panel_frame;
 	struct wl_listener output_destroyed;
@@ -366,9 +375,8 @@ wanted_hdmi(void)
  * change reaches Weston as a hotplug. Only when the port goes on or off: the
  * kernel asks a TV for its EDID at each "detect", while Weston waits */
 static void
-switch_connector(struct xylem_outputs *xo)
+switch_connector(struct xylem_outputs *xo, const char *word)
 {
-	const char *word = xo->choice == HDMI_OFF ? "off" : "detect";
 	char pattern[96];
 	glob_t g;
 	int fd;
@@ -389,6 +397,53 @@ switch_connector(struct xylem_outputs *xo)
 	if (fd >= 0)
 		close(fd);
 	globfree(&g);
+}
+
+/* The TV is there, but Weston could make no output of it: no EDID, no modes */
+static bool
+tv_is_unread(struct xylem_outputs *xo)
+{
+	struct weston_head *head = NULL;
+
+	while ((head = weston_compositor_iterate_heads(xo->compositor, head)))
+		if (head->name && strcmp(head->name, xo->hdmi) == 0)
+			return weston_head_is_connected(head) &&
+			       !weston_head_is_enabled(head);
+	return false;
+}
+
+/* The plug's first contact is what the kernel reports, once. When the EDID's
+ * pins come later it was read in vain: have the kernel look anew. "off" first,
+ * as "detect" alone tells Weston nothing while the TV stays connected */
+static int
+on_ask_again(void *data)
+{
+	struct xylem_outputs *xo = data;
+
+	if (!xo->drawn || xo->choice == HDMI_OFF || !tv_is_unread(xo))
+		return 0;
+	xo->asked++;
+	weston_log("xylem-outputs: %s has no EDID, asking again (%d of %d)\n",
+		   xo->hdmi, xo->asked, ASK_AGAIN_TIMES);
+	switch_connector(xo, "off");
+	switch_connector(xo, "detect");
+	/* Weston hears of a change only, so the next round is started here */
+	if (xo->asked < ASK_AGAIN_TIMES)
+		wl_event_source_timer_update(xo->ask_source,
+					     ASK_AGAIN_MS << xo->asked);
+	return 0;
+}
+
+/* After the front end, which listens first: it has made its output, or not */
+static void
+on_heads_changed(struct wl_listener *listener, void *data)
+{
+	struct xylem_outputs *xo = wl_container_of(listener, xo, heads_changed);
+	bool unread = xo->choice != HDMI_OFF && tv_is_unread(xo);
+
+	(void)data;
+	xo->asked = 0;
+	wl_event_source_timer_update(xo->ask_source, unread ? ASK_AGAIN_MS : 0);
 }
 
 /* Over the panel, centred: the front end put it to the panel's right */
@@ -458,8 +513,11 @@ on_settle(void *data)
 
 	xo->settle_source = NULL;
 	if (xo->drawn)
-		switch_connector(xo);
+		switch_connector(xo, xo->choice == HDMI_OFF ? "off" : "detect");
 	settle(xo);
+	/* A Weston that starts with such a TV hears of no change */
+	if (xo->drawn && !xo->asked && xo->choice != HDMI_OFF && tv_is_unread(xo))
+		wl_event_source_timer_update(xo->ask_source, ASK_AGAIN_MS);
 }
 
 /* Once libweston is done with the frame it is drawing, or the output it is
@@ -602,6 +660,10 @@ on_destroy(struct wl_listener *listener, void *data)
 	stop_frame_listener(xo);
 	if (xo->settle_source)
 		wl_event_source_remove(xo->settle_source);
+	if (xo->ask_source) {
+		wl_event_source_remove(xo->ask_source);
+		wl_list_remove(&xo->heads_changed.link);
+	}
 	if (xo->inotify_source)
 		wl_event_source_remove(xo->inotify_source);
 	if (xo->inotify_fd >= 0)
@@ -658,6 +720,11 @@ wet_module_init(struct weston_compositor *compositor, int *argc, char *argv[])
 
 		wl_display_set_global_filter(compositor->wl_display,
 					     is_announced, xo);
+		loop = wl_display_get_event_loop(compositor->wl_display);
+		xo->ask_source = wl_event_loop_add_timer(loop, on_ask_again, xo);
+		xo->heads_changed.notify = on_heads_changed;
+		weston_compositor_add_heads_changed_listener(compositor,
+							     &xo->heads_changed);
 		/* The last Weston left the connector on: this one has the TV
 		 * already */
 		if (tv)
