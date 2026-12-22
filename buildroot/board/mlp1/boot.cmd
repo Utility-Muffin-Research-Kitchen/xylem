@@ -26,6 +26,10 @@
 # only when this script writes /tried-X first. Only in the main run of a
 # boot (run_main): a boot after one that died takes the confirmed slot.
 #
+# video=HDMI-A-1:d keeps the HDMI connector off through the boot: a TV would
+# cost an EDID read and a mode set before the panel comes on, and /dev/fb0
+# would take the size of the larger of the two instead of the panel's.
+#
 # Keep the commands plain: one-line ifs, no nesting, and no apostrophes
 # outside comments.
 setexpr.l bootflag *0x30040000
@@ -61,7 +65,7 @@ setenv kloaded 0
 if test ${run_main} = 1 && load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${kernel}; then setenv kloaded 1; fi
 setenv kload ${load_ms}
 xmark x:kernel_loaded
-setenv bootargs "root=PARTUUID=${rootuuid} rootwait ro rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-poweron driver_async_probe=* xylem.slot=${slot} xylem.chain=mainline xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.cru=${cru0},${cru1},${cru2} xylem.last=${lastboot}"
+setenv bootargs "root=PARTUUID=${rootuuid} rootwait ro rootfstype=ext4 console=tty1 loglevel=7 panic=1 init=/usr/bin/xylem-poweron driver_async_probe=* video=HDMI-A-1:d xylem.slot=${slot} xylem.chain=mainline xylem.try=${try} xylem.script=${script} xylem.mmc=${mmc_mode},${mmc_clock},${mmc_width} xylem.kload=${kload} xylem.tune=${mmc_tune} xylem.oploops=${op_loops} xylem.v18=${mmc_v18} xylem.cycled=${cycled} xylem.opresp=${op_resp} xylem.cru=${cru0},${cru1},${cru2} xylem.last=${lastboot}"
 setenv dloaded 0
 if test ${run_main} = 1 && load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${dtb}; then setenv dloaded 1; fi
 xmark x:dtb_loaded
