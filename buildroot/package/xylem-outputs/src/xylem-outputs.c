@@ -46,9 +46,12 @@
  * The front end puts the TV to the right of the panel, where it shows nothing.
  * This moves it over the panel, centred, so each window is drawn on both, 1:1
  * and with black around it on the TV. No window hears of any of this: none is
- * resized or moved. For tv the panel is then powered off, and on again when
- * the TV goes. kiosk-shell's home-output (patches/weston/0003) keeps the
- * windows living on the panel's output.
+ * resized or moved, and the TV's wl_output is never announced (a program that
+ * isn't reading its events while a TV comes and goes, such as Leaf's in-game
+ * menu waiting to be opened, would later ask for an output Weston has already
+ * forgotten, a protocol error that ends it). For tv the panel is then powered
+ * off, and on again when the TV goes. kiosk-shell's home-output
+ * (patches/weston/0003) keeps the windows living on the panel's output.
  *
  * What it took goes in /run/xylem/display/hdmi-applied (the choice) and
  * hdmi-active (off, or "tv 1280x720@60").
@@ -92,7 +95,7 @@ struct xylem_outputs {
 	char hdmi[32];		/* XYLEM_HDMI_CONNECTOR, empty: no HDMI */
 	enum hdmi_choice choice;
 	bool drawn;		/* Weston has drawn: the connector may be used */
-	bool switch_due;	/* the connector's status has yet to be written */
+	const char *switched;	/* what the connector's status was last given */
 	struct wl_event_source *settle_source;
 	struct weston_output *frame_output; /* panel_frame listens to it */
 	struct wl_listener panel_frame;
@@ -355,7 +358,8 @@ wanted_hdmi(void)
 }
 
 /* Let the kernel look for a TV, or have it say there is none. Either way a
- * change reaches Weston as a hotplug */
+ * change reaches Weston as a hotplug. Only when the port goes on or off: the
+ * kernel asks a TV for its EDID at each "detect", while Weston waits */
 static void
 switch_connector(struct xylem_outputs *xo)
 {
@@ -364,6 +368,9 @@ switch_connector(struct xylem_outputs *xo)
 	glob_t g;
 	int fd;
 
+	if (xo->switched && strcmp(xo->switched, word) == 0)
+		return;
+	xo->switched = word;
 	snprintf(pattern, sizeof(pattern), "/sys/class/drm/card[0-9]-%s/status",
 		 xo->hdmi);
 	if (glob(pattern, 0, NULL, &g) != 0) {
@@ -433,10 +440,8 @@ on_settle(void *data)
 	struct xylem_outputs *xo = data;
 
 	xo->settle_source = NULL;
-	if (xo->switch_due && xo->drawn) {
-		xo->switch_due = false;
+	if (xo->drawn)
 		switch_connector(xo);
-	}
 	settle(xo);
 }
 
@@ -460,7 +465,6 @@ update_hdmi(struct xylem_outputs *xo)
 	if (!xo->hdmi[0])
 		return;
 	xo->choice = wanted_hdmi();
-	xo->switch_due = true;
 	settle_soon(xo);
 	snprintf(line, sizeof(line), "%s\n", hdmi_names[xo->choice]);
 	write_line(RUN_HDMI_APPLIED, line);
@@ -529,6 +533,22 @@ on_inotify(int fd, uint32_t mask, void *data)
 	return 0;
 }
 
+/* Which globals a client gets to see: all but the TV's wl_output (its data is
+ * the head it belongs to, bind_output() in libweston) */
+static bool
+is_announced(const struct wl_client *client, const struct wl_global *global,
+	     void *data)
+{
+	struct xylem_outputs *xo = data;
+	struct weston_head *head;
+
+	(void)client;
+	if (wl_global_get_interface(global) != &wl_output_interface)
+		return true;
+	head = wl_global_get_user_data(global);
+	return !head || !head->name || strcmp(head->name, xo->hdmi) != 0;
+}
+
 /* An output made after this module loaded: a TV's, or the panel's (at start
  * Weston has made its outputs already) */
 static void
@@ -556,6 +576,9 @@ on_destroy(struct wl_listener *listener, void *data)
 	struct xylem_outputs *xo = wl_container_of(listener, xo, destroy);
 
 	(void)data;
+	if (xo->hdmi[0])
+		wl_display_set_global_filter(xo->compositor->wl_display,
+					     NULL, NULL);
 	wl_list_remove(&xo->destroy.link);
 	wl_list_remove(&xo->output_created.link);
 	wl_list_remove(&xo->output_destroyed.link);
@@ -615,6 +638,8 @@ wet_module_init(struct weston_compositor *compositor, int *argc, char *argv[])
 	if (xo->hdmi[0]) {
 		struct weston_output *tv = find_output(xo, xo->hdmi);
 
+		wl_display_set_global_filter(compositor->wl_display,
+					     is_announced, xo);
 		if (tv) {
 			/* The last Weston left the connector on, so this isn't
 			 * a boot, and this one has the TV already */
