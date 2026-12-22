@@ -27,13 +27,27 @@
 #                              panel at once by the running Weston's module
 #                              (xylem-outputs.so), its clients untouched; the
 #                              next Weston takes it at its start
+#   xylem-display hdmi         what a TV on the HDMI port shows, as chosen: off
+#                              (nothing) until one is, tv (the TV alone, the
+#                              panel dark) or both; nothing on a board with no
+#                              HDMI port
+#   xylem-display hdmi off|tv|both
+#                              choose it: kept on the data partition and taken
+#                              at once by the running Weston's module, its
+#                              clients untouched; a TV that is there, or comes
+#                              later, lights up a moment after
 #   xylem-display info         key=value lines, for an app: rates, rate (the
 #                              choice), running (the rate the running Weston
 #                              was started at; empty before one was),
 #                              temperature (the choice) and temperature-applied
 #                              (what the running Weston's panel shows; empty or
 #                              6500 when it has corrected nothing, empty while
-#                              no Weston runs)
+#                              no Weston runs). On a board with an HDMI port
+#                              also hdmi (the choice), hdmi-connected (1 with a
+#                              TV there; always 0 while the choice is off, when
+#                              nobody looks), hdmi-active (off, tv or both, as
+#                              running) and hdmi-mode (1280x720@60; empty when
+#                              off)
 #   xylem-display weston-ini   Weston's configuration at the chosen rate:
 #                              writes /run/xylem/weston.ini and prints its
 #                              path, and puts the rate in
@@ -75,6 +89,10 @@ TEMP_APPLIED=$RUNDIR/display/temperature-applied
 TEMP_MIN=4000
 TEMP_MAX=10000
 TEMP_NEUTRAL=6500
+HDMI_STATE=$DIR/hdmi
+HDMI_RUN=$RUNDIR/display/hdmi
+HDMI_APPLIED=$RUNDIR/display/hdmi-applied
+HDMI_ACTIVE=$RUNDIR/display/hdmi-active
 MODULE=/usr/lib/weston/xylem-outputs.so
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -230,7 +248,68 @@ set_temperature() {
 	fail "Weston didn't put $k K on the panel"
 }
 
+# The board's HDMI connector (HDMI-A-1), or nothing
+hdmi_connector() {
+	sed -n 's/^XYLEM_HDMI_CONNECTOR=//p' /etc/xylem/board 2> /dev/null | tr -d '"'
+}
+
+hdmi() {
+	h=
+	[ -f "$HDMI_STATE" ] && read -r h < "$HDMI_STATE"
+	case $h in
+	tv | both) echo "$h" ;;
+	*) echo off ;;
+	esac
+}
+
+set_hdmi() {
+	case $1 in
+	off | tv | both) ;;
+	*) fail "hdmi is off, tv or both, not $1" ;;
+	esac
+	[ -n "$(hdmi_connector)" ] || fail "this board has no HDMI port"
+	mountpoint -q /data || fail "no data partition at /data: the choice can't be kept"
+	if [ "$1" = off ]; then
+		rm -f "$HDMI_STATE" || fail "couldn't remove $HDMI_STATE"
+	else
+		{ mkdir -p "$DIR" && echo "$1" > "$HDMI_STATE.new" && mv "$HDMI_STATE.new" "$HDMI_STATE"; } ||
+			fail "couldn't write $HDMI_STATE"
+	fi
+	{ mkdir -p "${HDMI_RUN%/*}" && rm -f "$HDMI_APPLIED" &&
+		echo "$1" > "$HDMI_RUN.new" && mv "$HDMI_RUN.new" "$HDMI_RUN"; } ||
+		fail "couldn't write $HDMI_RUN"
+	pidof weston > /dev/null || return 0 # the next Weston takes it at its start
+	n=0
+	while [ $n -lt 100 ]; do
+		[ "$(cat "$HDMI_APPLIED" 2> /dev/null)" = "$1" ] && return 0
+		usleep 10000
+		n=$((n + 1))
+	done
+	fail "Weston didn't take hdmi $1"
+}
+
+hdmi_info() {
+	c=$(hdmi_connector)
+	[ -n "$c" ] || return 0
+	echo "hdmi=$(hdmi)"
+	case $(cat /sys/class/drm/card[0-9]-"$c"/status 2> /dev/null) in
+	connected) echo "hdmi-connected=1" ;;
+	*) echo "hdmi-connected=0" ;;
+	esac
+	active= mode=
+	pidof weston > /dev/null && [ -f "$HDMI_ACTIVE" ] && read -r active mode < "$HDMI_ACTIVE"
+	echo "hdmi-active=${active:-off}"
+	echo "hdmi-mode=$mode"
+}
+
 case "${1:-}" in
+hdmi)
+	if [ $# -ge 2 ]; then
+		set_hdmi "$2"
+	elif [ -n "$(hdmi_connector)" ]; then
+		hdmi
+	fi
+	;;
 temperature)
 	if [ $# -ge 2 ]; then
 		set_temperature "$2"
@@ -255,12 +334,13 @@ info)
 	echo "temperature=$(temperature)"
 	# A Weston that ended leaves its answer behind
 	echo "temperature-applied=$(pidof weston > /dev/null && temperature_applied)"
+	hdmi_info
 	;;
 weston-ini)
 	weston_ini || fail "couldn't write $INI"
 	;;
 *)
-	echo "usage: xylem-display rates|rate [HZ]|temperature [K]|info|weston-ini" >&2
+	echo "usage: xylem-display rates|rate [HZ]|temperature [K]|hdmi [off|tv|both]|info|weston-ini" >&2
 	exit 2
 	;;
 esac

@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * xylem-outputs.so: a Weston module (weston.ini, [core] modules=) that sets
- * the panel's colour temperature for `xylem-display temperature`, live, with
- * no restart of Weston and nothing asked of its clients.
+ * the panel's colour temperature for `xylem-display temperature` and shows the
+ * panel's picture on a TV for `xylem-display hdmi`, live, with no restart of
+ * Weston and nothing asked of its clients.
  *
- * The temperature is a whole number of kelvin, one line, in
+ * The colour temperature. It is a whole number of kelvin, one line, in
  * /run/xylem/display/temperature (this boot's choice, which xylem-display
  * writes) or, before that file exists, /data/xylem/display/temperature (the
  * choice kept across boots). 6500, no file, or anything else: no correction.
@@ -29,9 +30,32 @@
  *
  * Each change of a table already in use shows one uncorrected frame: the
  * VOP2 has to turn the table off to rewrite it.
+ *
+ * The TV. The choice is one word, off, tv (the TV alone, the panel dark) or
+ * both, in /run/xylem/display/hdmi or before that file exists
+ * /data/xylem/display/hdmi; no file, or anything else: off. Only on a board
+ * whose /etc/xylem/board names an HDMI connector (XYLEM_HDMI_CONNECTOR).
+ *
+ * The connector's status file in /sys is the switch. The kernel's command line
+ * has it off, so a TV costs a boot nothing; for tv or both this writes
+ * "detect" once Weston has drawn its first frame, and "off" for off. Weston's
+ * front end does the rest: it makes the TV's output from weston.ini's [output]
+ * when a TV is there, and takes it down when it goes. This module never makes
+ * an output: the front end asserts that each one that goes was its own.
+ *
+ * The front end puts the TV to the right of the panel, where it shows nothing.
+ * This moves it over the panel, centred, so each window is drawn on both, 1:1
+ * and with black around it on the TV. No window hears of any of this: none is
+ * resized or moved. For tv the panel is then powered off, and on again when
+ * the TV goes. kiosk-shell's home-output (patches/weston/0003) keeps the
+ * windows living on the panel's output.
+ *
+ * What it took goes in /run/xylem/display/hdmi-applied (the choice) and
+ * hdmi-active (off, or "tv 1280x720@60").
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -49,15 +73,30 @@
 #define RUN_TEMPERATURE RUN_DIR "/temperature"
 #define RUN_APPLIED RUN_DIR "/temperature-applied"
 #define DATA_TEMPERATURE "/data/xylem/display/temperature"
+#define RUN_HDMI RUN_DIR "/hdmi"
+#define RUN_HDMI_APPLIED RUN_DIR "/hdmi-applied"
+#define RUN_HDMI_ACTIVE RUN_DIR "/hdmi-active"
+#define DATA_HDMI "/data/xylem/display/hdmi"
 #define BOARD_FILE "/etc/xylem/board"
 
 #define NEUTRAL_K 6500
 #define MIN_K 4000
 #define MAX_K 10000
 
+enum hdmi_choice { HDMI_OFF, HDMI_TV, HDMI_BOTH };
+static const char *const hdmi_names[] = { "off", "tv", "both" };
+
 struct xylem_outputs {
 	struct weston_compositor *compositor;
 	char panel[32];		/* XYLEM_TOP_CONNECTOR: the head to correct */
+	char hdmi[32];		/* XYLEM_HDMI_CONNECTOR, empty: no HDMI */
+	enum hdmi_choice choice;
+	bool drawn;		/* Weston has drawn: the connector may be used */
+	bool switch_due;	/* the connector's status has yet to be written */
+	struct wl_event_source *settle_source;
+	struct weston_output *frame_output; /* panel_frame listens to it */
+	struct wl_listener panel_frame;
+	struct wl_listener output_destroyed;
 	int kelvin;		/* the temperature asked for */
 	int applied;		/* what the panel's table holds; 0: nothing written */
 	int inotify_fd;
@@ -106,11 +145,11 @@ wanted_kelvin(void)
 	return k ? k : NEUTRAL_K;
 }
 
-/* XYLEM_TOP_CONNECTOR's value from the board file, quotes taken off */
+/* The value of key ("NAME=") from the board file, quotes taken off */
 static void
-read_panel(char *out, size_t size)
+read_board(const char *key, char *out, size_t size)
 {
-	static const char key[] = "XYLEM_TOP_CONNECTOR=";
+	size_t len = strlen(key);
 	char line[128];
 	FILE *f;
 
@@ -121,9 +160,9 @@ read_panel(char *out, size_t size)
 	while (fgets(line, sizeof(line), f)) {
 		char *v, *e;
 
-		if (strncmp(line, key, sizeof(key) - 1) != 0)
+		if (strncmp(line, key, len) != 0)
 			continue;
-		v = line + sizeof(key) - 1;
+		v = line + len;
 		v[strcspn(v, "\r\n")] = '\0';
 		if (*v == '"') {
 			v++;
@@ -187,17 +226,39 @@ output_is(struct weston_output *output, const char *name)
 	return false;
 }
 
+/* The enabled output on a connector */
 static struct weston_output *
-find_panel(struct xylem_outputs *xo)
+find_output(struct xylem_outputs *xo, const char *name)
 {
 	struct weston_output *output;
 
-	if (!xo->panel[0])
+	if (!name[0])
 		return NULL;
 	wl_list_for_each(output, &xo->compositor->output_list, link)
-		if (output_is(output, xo->panel))
+		if (output_is(output, name))
 			return output;
 	return NULL;
+}
+
+/* One line for xylem-display, whole or not at all */
+static void
+write_line(const char *path, const char *line)
+{
+	size_t len = strlen(line);
+	char tmp[96];
+	int fd;
+
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return;
+	if (write(fd, line, len) != (ssize_t)len) {
+		close(fd);
+		unlink(tmp);
+		return;
+	}
+	close(fd);
+	rename(tmp, path);
 }
 
 /* Tell xylem-display what the panel shows now */
@@ -205,19 +266,9 @@ static void
 write_applied(int kelvin)
 {
 	char buf[16];
-	int fd, len;
 
-	len = snprintf(buf, sizeof(buf), "%d\n", kelvin);
-	fd = open(RUN_APPLIED ".new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-	if (fd < 0)
-		return;
-	if (write(fd, buf, len) != len) {
-		close(fd);
-		unlink(RUN_APPLIED ".new");
-		return;
-	}
-	close(fd);
-	rename(RUN_APPLIED ".new", RUN_APPLIED);
+	snprintf(buf, sizeof(buf), "%d\n", kelvin);
+	write_line(RUN_APPLIED, buf);
 }
 
 /* Put xo->kelvin in the panel's table, unless the table already holds it,
@@ -263,10 +314,190 @@ update(struct xylem_outputs *xo)
 	struct weston_output *panel;
 
 	xo->kelvin = wanted_kelvin();
-	panel = find_panel(xo);
+	panel = find_output(xo, xo->panel);
+	/* A dark panel (the TV alone) gets it when it comes back on, and that is
+	 * the answer: nothing shows the old one meanwhile */
+	if (panel && panel->power_state == WESTON_OUTPUT_POWER_FORCED_OFF) {
+		write_applied(xo->kelvin);
+		return;
+	}
 	if (panel)
 		apply(xo, panel);
 	write_applied(xo->applied ? xo->applied : NEUTRAL_K);
+}
+
+/* This boot's choice for the TV, else the one kept on /data, else off */
+static enum hdmi_choice
+wanted_hdmi(void)
+{
+	static const char *const paths[] = { RUN_HDMI, DATA_HDMI };
+	char buf[16];
+	size_t i, c;
+
+	for (i = 0; i < 2; i++) {
+		ssize_t n;
+		int fd = open(paths[i], O_RDONLY | O_CLOEXEC);
+
+		if (fd < 0)
+			continue;
+		n = read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+		if (n <= 0)
+			continue;
+		buf[n] = '\0';
+		buf[strcspn(buf, "\n")] = '\0';
+		for (c = 0; c < 3; c++)
+			if (strcmp(buf, hdmi_names[c]) == 0)
+				return c;
+		return HDMI_OFF;
+	}
+	return HDMI_OFF;
+}
+
+/* Let the kernel look for a TV, or have it say there is none. Either way a
+ * change reaches Weston as a hotplug */
+static void
+switch_connector(struct xylem_outputs *xo)
+{
+	const char *word = xo->choice == HDMI_OFF ? "off" : "detect";
+	char pattern[96];
+	glob_t g;
+	int fd;
+
+	snprintf(pattern, sizeof(pattern), "/sys/class/drm/card[0-9]-%s/status",
+		 xo->hdmi);
+	if (glob(pattern, 0, NULL, &g) != 0) {
+		weston_log("xylem-outputs: no connector %s\n", xo->hdmi);
+		return;
+	}
+	fd = open(g.gl_pathv[0], O_WRONLY | O_CLOEXEC);
+	if (fd < 0 || write(fd, word, strlen(word)) < 0)
+		weston_log("xylem-outputs: %s to %s: %s\n", word,
+			   g.gl_pathv[0], strerror(errno));
+	if (fd >= 0)
+		close(fd);
+	globfree(&g);
+}
+
+/* Over the panel, centred: the front end put it to the panel's right */
+static void
+place_tv(struct xylem_outputs *xo, struct weston_output *tv)
+{
+	struct weston_output *panel = find_output(xo, xo->panel);
+	struct weston_coord_global pos;
+
+	if (!panel)
+		return;
+	/* Whole pixels, or the picture would be filtered */
+	pos.c = weston_coord((int)panel->pos.c.x + (panel->width - tv->width) / 2,
+			     (int)panel->pos.c.y + (panel->height - tv->height) / 2);
+	/* weston_output_move, not weston_output_set_position: it also stops
+	 * libweston from closing up the outputs when the TV's goes, which
+	 * would move the panel */
+	weston_output_move(tv, pos);
+	weston_log("xylem-outputs: %s %dx%d at %d,%d over %s\n", tv->name,
+		   tv->width, tv->height, (int)pos.c.x, (int)pos.c.y, panel->name);
+}
+
+/* The panel's power and what xylem-display reads, from the choice and
+ * whether a TV is there */
+static void
+settle(struct xylem_outputs *xo)
+{
+	struct weston_output *panel = find_output(xo, xo->panel);
+	struct weston_output *tv = find_output(xo, xo->hdmi);
+	bool dark = tv && xo->choice == HDMI_TV;
+	char line[64];
+
+	if (panel && dark && panel->power_state != WESTON_OUTPUT_POWER_FORCED_OFF) {
+		weston_output_power_off(panel);
+	} else if (panel && !dark &&
+		   panel->power_state == WESTON_OUTPUT_POWER_FORCED_OFF) {
+		weston_output_power_on(panel);
+		/* A colour temperature chosen while it was dark */
+		update(xo);
+	}
+
+	if (tv && xo->choice != HDMI_OFF)
+		snprintf(line, sizeof(line), "%s %dx%d@%d\n", hdmi_names[xo->choice],
+			 tv->current_mode->width, tv->current_mode->height,
+			 (tv->current_mode->refresh + 500) / 1000);
+	else
+		snprintf(line, sizeof(line), "off\n");
+	write_line(RUN_HDMI_ACTIVE, line);
+}
+
+static void
+on_settle(void *data)
+{
+	struct xylem_outputs *xo = data;
+
+	xo->settle_source = NULL;
+	if (xo->switch_due && xo->drawn) {
+		xo->switch_due = false;
+		switch_connector(xo);
+	}
+	settle(xo);
+}
+
+/* Once libweston is done with the frame it is drawing, or the output it is
+ * adding or removing */
+static void
+settle_soon(struct xylem_outputs *xo)
+{
+	struct wl_event_loop *loop =
+		wl_display_get_event_loop(xo->compositor->wl_display);
+
+	if (!xo->settle_source)
+		xo->settle_source = wl_event_loop_add_idle(loop, on_settle, xo);
+}
+
+static void
+update_hdmi(struct xylem_outputs *xo)
+{
+	char line[16];
+
+	if (!xo->hdmi[0])
+		return;
+	xo->choice = wanted_hdmi();
+	xo->switch_due = true;
+	settle_soon(xo);
+	snprintf(line, sizeof(line), "%s\n", hdmi_names[xo->choice]);
+	write_line(RUN_HDMI_APPLIED, line);
+}
+
+static void
+stop_frame_listener(struct xylem_outputs *xo)
+{
+	if (!xo->frame_output)
+		return;
+	wl_list_remove(&xo->panel_frame.link);
+	xo->frame_output = NULL;
+}
+
+/* The panel's first frame is out: now a TV may cost what it costs */
+static void
+on_panel_frame(struct wl_listener *listener, void *data)
+{
+	struct xylem_outputs *xo = wl_container_of(listener, xo, panel_frame);
+
+	(void)data;
+	stop_frame_listener(xo);
+	xo->drawn = true;
+	settle_soon(xo);
+}
+
+/* Its heads are off it already, so this can't ask whose it was */
+static void
+on_output_destroyed(struct wl_listener *listener, void *data)
+{
+	struct xylem_outputs *xo =
+		wl_container_of(listener, xo, output_destroyed);
+
+	if (data == xo->frame_output)
+		stop_frame_listener(xo);
+	if (xo->hdmi[0])
+		settle_soon(xo);
 }
 
 static int
@@ -274,7 +505,7 @@ on_inotify(int fd, uint32_t mask, void *data)
 {
 	struct xylem_outputs *xo = data;
 	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
-	bool changed = false;
+	bool changed = false, hdmi = false;
 	ssize_t n;
 
 	(void)mask;
@@ -286,16 +517,20 @@ on_inotify(int fd, uint32_t mask, void *data)
 
 			if (ev->len && strcmp(ev->name, "temperature") == 0)
 				changed = true;
+			if (ev->len && strcmp(ev->name, "hdmi") == 0)
+				hdmi = true;
 			p += sizeof(*ev) + ev->len;
 		}
 	}
 	if (changed)
 		update(xo);
+	if (hdmi)
+		update_hdmi(xo);
 	return 0;
 }
 
-/* A panel output made after this module loaded (at start Weston has made
- * its outputs already) */
+/* An output made after this module loaded: a TV's, or the panel's (at start
+ * Weston has made its outputs already) */
 static void
 on_output_created(struct wl_listener *listener, void *data)
 {
@@ -303,6 +538,11 @@ on_output_created(struct wl_listener *listener, void *data)
 		wl_container_of(listener, xo, output_created);
 	struct weston_output *output = data;
 
+	if (xo->hdmi[0] && output_is(output, xo->hdmi)) {
+		place_tv(xo, output);
+		settle_soon(xo);
+		return;
+	}
 	if (!output_is(output, xo->panel))
 		return;
 	/* A new CRTC state: Weston's first commit on it clears the table */
@@ -318,6 +558,10 @@ on_destroy(struct wl_listener *listener, void *data)
 	(void)data;
 	wl_list_remove(&xo->destroy.link);
 	wl_list_remove(&xo->output_created.link);
+	wl_list_remove(&xo->output_destroyed.link);
+	stop_frame_listener(xo);
+	if (xo->settle_source)
+		wl_event_source_remove(xo->settle_source);
 	if (xo->inotify_source)
 		wl_event_source_remove(xo->inotify_source);
 	if (xo->inotify_fd >= 0)
@@ -340,7 +584,8 @@ wet_module_init(struct weston_compositor *compositor, int *argc, char *argv[])
 		return -1;
 	xo->compositor = compositor;
 	xo->inotify_fd = -1;
-	read_panel(xo->panel, sizeof(xo->panel));
+	read_board("XYLEM_TOP_CONNECTOR=", xo->panel, sizeof(xo->panel));
+	read_board("XYLEM_HDMI_CONNECTOR=", xo->hdmi, sizeof(xo->hdmi));
 	if (!xo->panel[0])
 		weston_log("xylem-outputs: no XYLEM_TOP_CONNECTOR in %s\n", BOARD_FILE);
 
@@ -361,8 +606,27 @@ wet_module_init(struct weston_compositor *compositor, int *argc, char *argv[])
 
 	xo->output_created.notify = on_output_created;
 	wl_signal_add(&compositor->output_created_signal, &xo->output_created);
+	xo->output_destroyed.notify = on_output_destroyed;
+	wl_signal_add(&compositor->output_destroyed_signal, &xo->output_destroyed);
 	xo->destroy.notify = on_destroy;
 	wl_signal_add(&compositor->destroy_signal, &xo->destroy);
+
+	panel = find_output(xo, xo->panel);
+	if (xo->hdmi[0]) {
+		struct weston_output *tv = find_output(xo, xo->hdmi);
+
+		if (tv) {
+			/* The last Weston left the connector on, so this isn't
+			 * a boot, and this one has the TV already */
+			place_tv(xo, tv);
+			xo->drawn = true;
+		} else if (panel) {
+			xo->frame_output = panel;
+			xo->panel_frame.notify = on_panel_frame;
+			wl_signal_add(&panel->frame_signal, &xo->panel_frame);
+		}
+		update_hdmi(xo);
+	}
 
 	/* Weston's outputs are made before its modules load; its first commit
 	 * comes later, so a table written now is on the first frame */
@@ -371,7 +635,6 @@ wet_module_init(struct weston_compositor *compositor, int *argc, char *argv[])
 		unlink(RUN_APPLIED);
 		return 0;
 	}
-	panel = find_panel(xo);
 	if (panel)
 		apply(xo, panel);
 	write_applied(xo->applied ? xo->applied : NEUTRAL_K);

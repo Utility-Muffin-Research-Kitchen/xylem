@@ -1,6 +1,6 @@
 #!/bin/sh
 # xylem-weston: Weston on the panel, the compositor every frontend runs in
-# (Buildroot's Weston 14 with xylem's two patches, the one stock LoongOS uses
+# (Buildroot's Weston 14 with xylem's patches, the one stock LoongOS uses
 # too). It runs until Weston ends. A frontend's start runs it, and runs it
 # again if Weston goes; by hand, over SSH, for a test.
 #
@@ -37,9 +37,10 @@ export LIBSEAT_BACKEND=builtin
 
 config=$(/usr/sbin/xylem-display weston-ini 2> /dev/null)
 [ -f "$config" ] || config=/etc/xylem/weston.ini
-# The colour temperature the last Weston put on the panel: this one's module
-# answers anew (xylem-display info)
-rm -f /run/xylem/display/temperature-applied
+# What the last Weston's module answered (the colour temperature on the panel,
+# the TV): this one's answers anew (xylem-display info)
+rm -f /run/xylem/display/temperature-applied /run/xylem/display/hdmi-applied \
+	/run/xylem/display/hdmi-active
 
 xylem-frame first-frame
 weston --backend=drm --drm-device=card0 --shell=kiosk-shell.so \
