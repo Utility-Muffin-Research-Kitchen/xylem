@@ -1,0 +1,92 @@
+From: xylem
+Subject: [PATCH] media: rockchip: rkvenc: turn the RK356x encoder on at load
+
+The RK356x device tree has the encoder and its IOMMU off, to keep them out of
+the boot. Set both nodes to okay when the module loads: the IOMMU first, then,
+once it has probed, the encoder. With driver_async_probe the IOMMU probes on
+another thread, and an encoder that is there before it ends in "late IOMMU
+probe at driver bind".
+
+Unloading leaves the nodes on, and loading again finds them so. A device tree
+that has the encoder on already is left alone.
+---
+ drivers/media/platform/rockchip/rkvenc/Kconfig  |  1 +
+ drivers/media/platform/rockchip/rkvenc/rkvenc.c | 44 +++++++++++++++++++++++++
+ 2 files changed, 45 insertions(+)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/Kconfig b/drivers/media/platform/rockchip/rkvenc/Kconfig
+index 1d76314..51c1b24 100644
+--- a/drivers/media/platform/rockchip/rkvenc/Kconfig
++++ b/drivers/media/platform/rockchip/rkvenc/Kconfig
+@@ -4,6 +4,7 @@ config VIDEO_ROCKCHIP_RKVENC
+ 	depends on ARCH_ROCKCHIP || COMPILE_TEST
+ 	depends on VIDEO_DEV
+ 	select MEDIA_CONTROLLER
++	select OF_DYNAMIC
+ 	select VIDEOBUF2_DMA_CONTIG
+ 	select V4L2_MEM2MEM_DEV
+ 	help
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc.c b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
+index eb0f5c5..6d2bd93 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
+@@ -9,6 +9,7 @@
+ #include <linux/delay.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
+@@ -504,8 +505,51 @@ static struct platform_driver rkvenc_driver = {
+ 	},
+ };
+ 
++static int __init rkvenc_enable_node(struct device_node *np)
++{
++	struct of_changeset ocs;
++	int ret;
++
++	of_changeset_init(&ocs);
++	ret = of_changeset_update_prop_string(&ocs, np, "status", "okay");
++	if (!ret)
++		ret = of_changeset_apply(&ocs);
++	of_changeset_destroy(&ocs);
++	return ret;
++}
++
++/*
++ * The RK356x device tree leaves the encoder and its IOMMU off: each IOMMU that
++ * registers at boot looks at every device. Turn them on now, and the encoder
++ * only once the IOMMU, which may probe on another thread, is there. Unloading
++ * leaves them on.
++ */
++static int __init rkvenc_enable_nodes(void)
++{
++	struct device_node *np __free(device_node) =
++		of_find_compatible_node(NULL, NULL, "rockchip,rk3568-rkvenc");
++	struct device_node *mmu __free(device_node) =
++		of_parse_phandle(np, "iommus", 0);
++	int ret;
++
++	if (!np || !mmu || of_device_is_available(np))
++		return 0;
++
++	ret = rkvenc_enable_node(mmu);
++	if (ret)
++		return ret;
++
++	wait_for_device_probe();
++	return rkvenc_enable_node(np);
++}
++
+ static int __init rkvenc_init(void)
+ {
++	int ret = rkvenc_enable_nodes();
++
++	if (ret)
++		return ret;
++
+ 	rkvenc_tables_init();
+ 
+ 	return platform_driver_register(&rkvenc_driver);
