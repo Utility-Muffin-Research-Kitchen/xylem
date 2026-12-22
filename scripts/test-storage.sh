@@ -12,7 +12,8 @@
 # A fresh card's first boot and the boots after it, USB storage mode, a power
 # cut, a card copied onto a bigger one, a games partition a computer made
 # FAT32, a second card (FAT and exFAT, held for a repair, one that won't
-# mount), cards it must leave alone, and a card flashed over: files on LEAF,
+# mount, with and without partitions, and found by its slot), cards it must
+# leave alone, and a card flashed over: files on LEAF,
 # the image written over the card as dd, balenaEtcher and Raspberry Pi
 # Imager write it, and the files compared by SHA-256 after the next boot. The
 # earlier card is made by this same script.
@@ -221,14 +222,16 @@ detach() {
 }
 
 # usb_storage: a boot in USB storage mode (S55usbstorage's flag there). The
-# second card is $ROMS_DEV when a test makes one, else none; the card repair
-# runner's state is on the test's data partition.
-ROMS_DEV=
+# second card is $ROMS_DEV when a test makes one, or looked for in the slot
+# $ROMS_SLOT, else none; the card repair runner's state is on the test's data
+# partition.
+ROMS_DEV= ROMS_SLOT=
 storage() {
 	XYLEM_STORAGE_DISK=$DISK XYLEM_STORAGE_DATA=$T/data XYLEM_STORAGE_MOUNT=$T/sdcard \
 		XYLEM_STORAGE_KMSG=$T/kmsg XYLEM_STORAGE_USB=$T/usb-storage${USB:+-on} \
 		XYLEM_STORAGE_ADDED=$T/games-added \
-		XYLEM_STORAGE_ROMS=$T/roms XYLEM_STORAGE_ROMS_DEV=${ROMS_DEV:-none} \
+		XYLEM_STORAGE_ROMS=$T/roms XYLEM_STORAGE_ROMS_SLOT=$ROMS_SLOT \
+		XYLEM_STORAGE_ROMS_DEV=$([ -n "$ROMS_SLOT" ] || echo "${ROMS_DEV:-none}") \
 		UMRK_STORAGE_REPAIR_DIR=$T/data/leaf/storage-repair PATH=${CUT:+$T/cut:}$PATH \
 		sh ${WHICH:-$STORAGE} "$@"
 }
@@ -513,6 +516,106 @@ check "the second card isn't mounted" sh -c "! grep -q ' $T/roms ' /proc/mounts"
 check "it said so" logged "second card .* didn't mount"
 storage stop
 detach
+second_off
+rm -f $T/second.img
+
+# The slot, as the kernel shows it: a folder with the card's block device in
+# it, and the same partitions. The device nodes are the loop device's under the
+# card's names, taken away again after each test.
+slot() { # slot DISK: the second slot holds the loop device DISK
+	ROMS_SLOT=$T/slot
+	b=$ROMS_SLOT/mmc2/mmc2:0001/block/mmcblk97
+	rm -rf $ROMS_SLOT
+	mkdir -p $b
+	for d in /sys/block/"$1" /sys/block/"$1"/"$1"p*; do
+		[ -e "$d/dev" ] || continue
+		n=mmcblk97${d##*/"$1"}
+		[ "$n" = mmcblk97 ] || mkdir -p $b/$n
+		mknod /dev/$n b $(tr ':' ' ' < "$d/dev")
+	done
+}
+slot_off() {
+	rm -rf $T/slot /dev/mmcblk97*
+	ROMS_SLOT=
+}
+at_roms() { grep -q "^/dev/$1 $T/roms " /proc/mounts; }
+# A card without partitions
+whole() { # whole FILE vfat|exfat|none
+	rm -f "$1"
+	truncate -s 256M "$1"
+	SLOOP=$(losetup -f)
+	losetup -P "$SLOOP" "$1"
+	case "$2" in
+	vfat) { mkdosfs "$SLOOP" || mkfs.vfat "$SLOOP"; } > /dev/null 2>&1 ;;
+	exfat) mkfs.exfat "$SLOOP" > /dev/null 2>&1 ;;
+	esac
+}
+
+for fs in vfat exfat; do
+	echo "== a second card found by its slot, $fs, with a partition"
+	second $T/second.img $fs
+	slot "${SLOOP#/dev/}"
+	attach $T/card.img
+	check "start succeeds" storage start
+	check "its first partition is mounted" at_roms mmcblk97p1
+	check "nothing logged" [ ! -s $T/kmsg ]
+	storage stop
+	detach
+	slot_off
+	second_off
+
+	echo "== a second card without partitions, $fs: the whole card"
+	whole $T/second.img $fs
+	slot "${SLOOP#/dev/}"
+	attach $T/card.img
+	check "start succeeds" storage start
+	check "the whole card is mounted" at_roms mmcblk97
+	check "as $fs" mounted $T/roms $fs
+	check "and writable" writable $T/roms
+	check "nothing logged" [ ! -s $T/kmsg ]
+	check "stop succeeds" storage stop
+	check "it's unmounted at stop" sh -c "! grep -q ' $T/roms ' /proc/mounts"
+	detach
+	slot_off
+	second_off
+done
+
+echo "== a second card whose partitions aren't there yet: waited for"
+second $T/second.img exfat
+slot "${SLOOP#/dev/}"
+mv $T/slot/mmc2/mmc2:0001/block/mmcblk97/mmcblk97p1 $T/later
+attach $T/card.img
+check "start succeeds" storage start
+check "the whole card isn't mounted in the meantime" sh -c "! grep -q ' $T/roms ' /proc/mounts"
+usleep 500000
+mv $T/later $T/slot/mmc2/mmc2:0001/block/mmcblk97/mmcblk97p1
+sleep 1
+check "its first partition is mounted once it's there" at_roms mmcblk97p1
+storage stop
+detach
+
+echo "== a second card with a second partition only: left alone"
+mv $T/slot/mmc2/mmc2:0001/block/mmcblk97/mmcblk97p1 $T/slot/mmc2/mmc2:0001/block/mmcblk97/mmcblk97p2
+mkfs.exfat "$SLOOP" > /dev/null 2>&1
+attach $T/card.img
+check "start succeeds" storage start
+sleep 6
+check "the second card isn't mounted" sh -c "! grep -q ' $T/roms ' /proc/mounts"
+storage stop
+detach
+slot_off
+second_off
+
+echo "== a blank second card: left alone"
+whole $T/second.img none
+slot "${SLOOP#/dev/}"
+attach $T/card.img
+check "start succeeds" storage start
+sleep 6
+check "the second card isn't mounted" sh -c "! grep -q ' $T/roms ' /proc/mounts"
+storage stop
+detach
+slot_off
 second_off
 rm -f $T/second.img
 
