@@ -1265,3 +1265,17 @@
 &usb_host0_ohci {
 	status = "disabled";
 };
+
+/*
+ * Hantro's JPEG encoder, which nothing here uses, off with its IOMMU: the
+ * video decoder (kernel patch 0041) brought in an IOMMU of its own, and each
+ * one that registers at boot looks at every device. This keeps their number
+ * as it was.
+ */
+&vepu {
+	status = "disabled";
+};
+
+&vepu_mmu {
+	status = "disabled";
+};
