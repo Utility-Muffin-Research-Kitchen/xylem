@@ -1,0 +1,102 @@
+From: Elaine Zhang <zhangqing@rock-chips.com>
+Date: Fri, 11 Dec 2020 10:10:20 +0800
+Subject: [PATCH] rtc: rtc-rk808: use flag to distinguish chip differences
+
+RK808\RK818 have November 31st,Other chips fixed the problem.
+
+Fixes: f076ef44a44d ("rtc: rk808: Compensate for Rockchip calendar
+deviation on November 31st")
+Signed-off-by: Elaine Zhang <zhangqing@rock-chips.com>
+Change-Id: I8977a14abcc3973728b5941951d17d493b3955d4
+
+[xylem: Rockchip's commit 36d3e741d94d (github.com/rockchip-linux/kernel,
+develop-4.19; every branch from 4.4 to 6.6 has it), adapted to Linux 7.1.2.
+Mainline doesn't: 7.4 still adds a day for every November since 2016 to
+what any of these chips reads, and takes them off what it writes. Both boards
+have an RK817, which counts November right. So in December 2026 a date stock
+wrote read 11 days ahead, one xylem wrote read 11 days behind in stock, and on
+xylem alone the clock gained a day each time the chip went from November 30th
+to December 1st. An alarm due that night was set for a November 31st that the
+chip doesn't have.]
+---
+--- a/drivers/rtc/rtc-rk808.c
++++ b/drivers/rtc/rtc-rk808.c
+@@ -36,6 +36,7 @@
+ #define YEARS_REG_MSK		0xFF
+ #define WEEKS_REG_MSK		0x7
+ 
++#define RTC_NEED_TRANSITIONS	BIT(0)
+ /* REG_SECONDS_REG through REG_YEARS_REG is how many registers? */
+ 
+ #define NUM_TIME_REGS	(RK808_WEEKS_REG - RK808_SECONDS_REG + 1)
+@@ -54,6 +55,7 @@
+ 	struct rtc_device *rtc;
+ 	struct rk_rtc_compat_reg *creg;
+ 	int irq;
++	unsigned int flag;
+ };
+ 
+ /*
+@@ -136,7 +138,10 @@
+ 	tm->tm_mon = (bcd2bin(rtc_data[4] & MONTHS_REG_MSK)) - 1;
+ 	tm->tm_year = (bcd2bin(rtc_data[5] & YEARS_REG_MSK)) + 100;
+ 	tm->tm_wday = bcd2bin(rtc_data[6] & WEEKS_REG_MSK);
+-	rockchip_to_gregorian(tm);
++
++	if (rk808_rtc->flag & RTC_NEED_TRANSITIONS)
++		rockchip_to_gregorian(tm);
++
+ 	dev_dbg(dev, "RTC date/time %ptRd(%d) %ptRt\n", tm, tm->tm_wday, tm);
+ 
+ 	return ret;
+@@ -150,7 +155,10 @@
+ 	int ret;
+ 
+ 	dev_dbg(dev, "set RTC date/time %ptRd(%d) %ptRt\n", tm, tm->tm_wday, tm);
+-	gregorian_to_rockchip(tm);
++
++	if (rk808_rtc->flag & RTC_NEED_TRANSITIONS)
++		gregorian_to_rockchip(tm);
++
+ 	rtc_data[0] = bin2bcd(tm->tm_sec);
+ 	rtc_data[1] = bin2bcd(tm->tm_min);
+ 	rtc_data[2] = bin2bcd(tm->tm_hour);
+@@ -206,8 +214,10 @@
+ 	alrm->time.tm_mday = bcd2bin(alrm_data[3] & DAYS_REG_MSK);
+ 	alrm->time.tm_mon = (bcd2bin(alrm_data[4] & MONTHS_REG_MSK)) - 1;
+ 	alrm->time.tm_year = (bcd2bin(alrm_data[5] & YEARS_REG_MSK)) + 100;
+-	rockchip_to_gregorian(&alrm->time);
+ 
++	if (rk808_rtc->flag & RTC_NEED_TRANSITIONS)
++		rockchip_to_gregorian(&alrm->time);
++
+ 	ret = regmap_read(rk808_rtc->regmap, rk808_rtc->creg->int_reg, &int_reg);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to read RTC INT REG: %d\n", ret);
+@@ -257,7 +267,9 @@
+ 	dev_dbg(dev, "alrm set RTC date/time %ptRd(%d) %ptRt\n",
+ 		&alrm->time, alrm->time.tm_wday, &alrm->time);
+ 
+-	gregorian_to_rockchip(&alrm->time);
++	if (rk808_rtc->flag & RTC_NEED_TRANSITIONS)
++		gregorian_to_rockchip(&alrm->time);
++
+ 	alrm_data[0] = bin2bcd(alrm->time.tm_sec);
+ 	alrm_data[1] = bin2bcd(alrm->time.tm_min);
+ 	alrm_data[2] = bin2bcd(alrm->time.tm_hour);
+@@ -386,6 +398,15 @@
+ 		return -ENOMEM;
+ 
+ 	switch (rk808->variant) {
++	case RK808_ID:
++	case RK818_ID:
++		rk808_rtc->creg = &rk808_creg;
++		rk808_rtc->flag |= RTC_NEED_TRANSITIONS;
++		break;
++	case RK805_ID:
++	case RK816_ID:
++		rk808_rtc->creg = &rk808_creg;
++		break;
+ 	case RK809_ID:
+ 	case RK817_ID:
+ 		rk808_rtc->creg = &rk817_creg;
