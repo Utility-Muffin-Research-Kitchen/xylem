@@ -33,7 +33,7 @@
  *
  * The TV. The choice is one word, off, tv (the TV alone, the panel dark) or
  * both, in /run/xylem/display/hdmi or before that file exists
- * /data/xylem/display/hdmi; no file, or anything else: off. Only on a board
+ * /data/xylem/display/hdmi; no file, or anything else: tv. Only on a board
  * whose /etc/xylem/board names an HDMI connector (XYLEM_HDMI_CONNECTOR).
  *
  * The connector's status file in /sys is the switch. The kernel's command line
@@ -326,7 +326,7 @@ update(struct xylem_outputs *xo)
 	write_applied(xo->applied ? xo->applied : NEUTRAL_K);
 }
 
-/* This boot's choice for the TV, else the one kept on /data, else off */
+/* This boot's choice for the TV, else the one kept on /data, else the TV alone */
 static enum hdmi_choice
 wanted_hdmi(void)
 {
@@ -349,9 +349,9 @@ wanted_hdmi(void)
 		for (c = 0; c < 3; c++)
 			if (strcmp(buf, hdmi_names[c]) == 0)
 				return c;
-		return HDMI_OFF;
+		return HDMI_TV;
 	}
-	return HDMI_OFF;
+	return HDMI_TV;
 }
 
 /* Let the kernel look for a TV, or have it say there is none. Either way a

@@ -27,10 +27,10 @@
 #                              panel at once by the running Weston's module
 #                              (xylem-outputs.so), its clients untouched; the
 #                              next Weston takes it at its start
-#   xylem-display hdmi         what a TV on the HDMI port shows, as chosen: off
-#                              (nothing) until one is, tv (the TV alone, the
-#                              panel dark) or both; nothing on a board with no
-#                              HDMI port
+#   xylem-display hdmi         what a TV on the HDMI port does, as chosen: tv
+#                              (the TV alone, the panel dark) until one is, both
+#                              or off (the port unused); nothing on a board with
+#                              no HDMI port
 #   xylem-display hdmi off|tv|both
 #                              choose it: kept on the data partition and taken
 #                              at once by the running Weston's module, its
@@ -257,8 +257,8 @@ hdmi() {
 	h=
 	[ -f "$HDMI_STATE" ] && read -r h < "$HDMI_STATE"
 	case $h in
-	tv | both) echo "$h" ;;
-	*) echo off ;;
+	off | both) echo "$h" ;;
+	*) echo tv ;;
 	esac
 }
 
@@ -269,7 +269,7 @@ set_hdmi() {
 	esac
 	[ -n "$(hdmi_connector)" ] || fail "this board has no HDMI port"
 	mountpoint -q /data || fail "no data partition at /data: the choice can't be kept"
-	if [ "$1" = off ]; then
+	if [ "$1" = tv ]; then
 		rm -f "$HDMI_STATE" || fail "couldn't remove $HDMI_STATE"
 	else
 		{ mkdir -p "$DIR" && echo "$1" > "$HDMI_STATE.new" && mv "$HDMI_STATE.new" "$HDMI_STATE"; } ||
