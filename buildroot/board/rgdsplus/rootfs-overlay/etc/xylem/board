@@ -25,3 +25,7 @@ XYLEM_USB_PORT="port marked DC/USB"
 # The device tree's name on the boot partition, which the boot script loads
 # and the updater writes a slot's copy of (/usr/sbin/xylem-update)
 XYLEM_DTB=rk3568-anbernic-rg-ds-plus.dtb
+# Modules nothing on the way to the first frame needs, loaded once that frame
+# is up (xylem-weston): USB host on the port marked OTG and USB sound, for
+# USB-C headphones (linux-rgdsplus.config)
+XYLEM_LATE_MODULES="ehci-platform ohci-platform snd-usb-audio"

@@ -1,0 +1,4 @@
+# A USB sound card's PulseAudio sink, leaf_usb (/usr/sbin/xylem-usb-audio).
+# The card's control device comes last, once its PCMs are there.
+SUBSYSTEM=="sound", KERNEL=="controlC[0-9]*", ACTION=="add", DEVPATH=="*/usb*", RUN+="/usr/sbin/xylem-usb-audio add %n"
+SUBSYSTEM=="sound", KERNEL=="controlC[0-9]*", ACTION=="remove", DEVPATH=="*/usb*", RUN+="/usr/sbin/xylem-usb-audio remove %n"
