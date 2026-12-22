@@ -35,7 +35,10 @@
 		};
 	};
 
-	/* The HDMI port stays off for good (graphics on the panel only) */
+	/*
+	 * ROCKNIX's node for the HDMI port, which names i2c5 (below) for the TV's
+	 * EDID. The HDMI driver makes its own connector and never reads it.
+	 */
 	hdmi-con {
 		status = "disabled";
 	};
@@ -135,12 +138,22 @@
 
 /*
  * The panel, its backlight and the display pipeline (vp1 to dsi0) are on as
- * ROCKNIX has them. HDMI stays off: graphics on the panel only.
+ * ROCKNIX has them, and so is HDMI (vp0). It reads the TV's EDID over the HDMI
+ * block's own I2C, as stock has it (stock 1.4.0.52's device tree). ROCKNIX's
+ * tree uses i2c5 on the same two pins (GPIO4 C7 and D0), and then the HDMI
+ * driver, and the panel bound with it, waits for i2c5 to probe. Nothing else
+ * is on i2c5.
  */
 &hdmi {
+	/delete-property/ ddc-i2c-bus;
+	pinctrl-0 = <&hdmitx_scl &hdmitx_sda &hdmitxm0_cec>;
+};
+
+&i2c5 {
 	status = "disabled";
 };
 
+/* No sound over HDMI: its card would sit in deferred probe at every boot */
 &hdmi_sound {
 	status = "disabled";
 };
