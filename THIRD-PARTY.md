@@ -52,7 +52,7 @@ that comes in later brings its line in the same commit.
   patches in `buildroot/common/u-boot`. Some follow **plastron's**
   (Eric Reinsmidt's TortOS distro, https://github.com/ericreinsmidt/plastron);
   each of those says so.
-- **Weston** 14.0.2 (MIT), Buildroot's, with two patches in
+- **Weston** 14.0.2 (MIT), Buildroot's, with three patches in
   `buildroot/common/patches/weston`: xylem's overlay layer for the kiosk
   shell, and Weston merge request 2314 by KeremSoke
   (https://gitlab.freedesktop.org/wayland/weston/-/merge_requests/2314),
