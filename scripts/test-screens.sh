@@ -1,0 +1,296 @@
+#!/bin/sh
+# Tests the two-screen setting from the source tree, in a busybox container
+# with /data and the LEAF drive as tmpfs mounts: /usr/sbin/xylem-display's
+# screens, info, weston-ini and restart, what xylem-weston starts and does when
+# two screens don't start, and the setup file's screens= line
+# (/usr/sbin/xylem-setup). A stand-in for the hook (/etc/xylem/weston-restart)
+# answers as a frontend's start would (0, 3 or 1) and notes each call. From
+# Green Genes' gg-test-screens.sh.
+#
+#   scripts/test-screens.sh
+#
+# Twice: as an MLP1 (its weston.ini and rate table, no two-panel files), where
+# nothing may change, so what the script of BEFORE (a commit, 073aead by
+# default) answers and writes is compared with this one's: rates, rate, info,
+# weston-ini's file rate by rate, and `rate HZ` whatever the hook answers; and
+# as an RG DS Plus (its two configurations, a stand-in for the shell module).
+#
+# What Weston does with two panels is seen on a unit.
+set -u
+BEFORE=${BEFORE:-073aead}
+
+if [ "${1:-}" != --inside ]; then
+	cd "$(dirname "$0")/.."
+	mkdir -p out/test-screens
+	git show "$BEFORE:buildroot/common/rootfs-overlay/usr/sbin/xylem-display" > out/test-screens/xylem-display.before || exit 1
+	# Privileged only so the test can unmount /data and mount it again
+	exec docker run --rm --privileged --tmpfs /data --tmpfs /mnt/sdcard -v "$PWD":/src:ro busybox:1.37.0 \
+		sh "/src/scripts/${0##*/}" --inside
+fi
+# It writes over /usr/sbin and empties the choices on /data: never on a unit
+[ -e /.dockerenv ] || { echo "test-screens: --inside is for its own container" >&2; exit 2; }
+
+B=/src/buildroot
+cp $B/common/rootfs-overlay/usr/sbin/xylem-display $B/common/rootfs-overlay/usr/sbin/xylem-setup /usr/sbin/
+cp /src/out/test-screens/xylem-display.before /usr/sbin/xylem-display-before
+printf '#!/bin/sh\nexit 0\n' > /usr/sbin/xylem-ssh
+chmod 755 /usr/sbin/xylem-display /usr/sbin/xylem-display-before /usr/sbin/xylem-setup /usr/sbin/xylem-ssh
+: > /dev/kmsg
+mkdir -p /etc/xylem /run/xylem /usr/lib/weston
+CARD=/mnt/sdcard
+HOOK=/etc/xylem/weston-restart
+MODULE=/usr/lib/weston/xylem-outputs.so
+pass=0 fail=0
+check() {
+	if eval "$2"; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi
+}
+# Another board: its files, the choices and what ran, all gone
+forget() {
+	rm -f /etc/xylem/weston.ini /etc/xylem/weston-two-screens.ini /etc/xylem/display-rates /etc/xylem/weston-restart
+	rm -f /usr/lib/weston/xylem-outputs.so /usr/lib/weston/kiosk-two-panels-shell.so
+	rm -f /data/xylem/display/rate /data/xylem/display/screens
+	rm -f /run/xylem/weston.ini /run/xylem/weston-shell /run/xylem/display-screens /run/xylem/display-rate
+	rm -f /mnt/sdcard/xylem.log /mnt/sdcard/xylem-setup.txt
+}
+# The shell Weston's start would load: its own lines, from xylem-weston
+shell_line() {
+	sed -n '/^shell=kiosk-shell.so$/,${p;/weston-shell$/q;}' $B/package/xylem-tools/src/xylem-weston > /tmp/shell.sh
+	( . /tmp/shell.sh; echo "$shell" )
+}
+# The hook, standing in: answers $1. With 0 Weston has started again, so its
+# configuration was written by the script in $XD, as xylem-weston does; with
+# 0x it came back without that (another rate than asked); 3 is no Weston of the
+# frontend's start, 1 one that didn't come back. "" is an image without a hook.
+hook() {
+	rm -f /etc/xylem/weston-restart /tmp/hook.calls
+	[ -n "$1" ] || return 0
+	{
+		echo '#!/bin/sh'
+		echo 'echo restart >> /tmp/hook.calls'
+		[ "$1" != 0 ] || echo '"${XD:-/usr/sbin/xylem-display}" weston-ini > /dev/null'
+		echo "exit ${1%x}"
+	} > $HOOK
+	chmod 755 $HOOK
+}
+# `rate HZ` by one script: its exit, what it said, the rate kept and the one
+# running after, and how often it asked for Weston again
+try_rate() {
+	rm -f /tmp/hook.calls /run/xylem/display-rate /data/xylem/display/rate
+	XD=/usr/sbin/$1 $1 rate "$2" > /tmp/out 2> /tmp/err
+	echo "exit $?"
+	cat /tmp/out /tmp/err
+	echo "kept: $(cat /data/xylem/display/rate 2> /dev/null), running: $(cat /run/xylem/display-rate 2> /dev/null)"
+	echo "asked: $(cat /tmp/hook.calls 2> /dev/null | tr '\n' ';')"
+}
+# What weston-ini makes of a board's file when the image has xylem-outputs.so
+with_module() { awk '{ print } $0 == "[core]" { print "modules=xylem-outputs.so" }' "$1"; }
+
+echo "== 1. an MLP1: one panel, a rate table, nothing of two screens"
+M=$B/board/mlp1/rootfs-overlay/etc/xylem
+cp $M/weston.ini $M/display-rates /etc/xylem/
+check "no two-panel files in the board's overlay or the common one, nor the package in its config" \
+	'[ ! -e $M/weston-two-screens.ini ] && [ ! -e $B/common/rootfs-overlay/etc/xylem/weston-two-screens.ini ] && ! grep -rq KIOSK_TWO_PANELS $B/board/mlp1 $B/common'
+check "screens is 1" '[ "$(xylem-display screens)" = 1 ]'
+xylem-display screens 2 2> /tmp/err; rc=$?
+check "screens 2 is refused" '[ $rc = 1 ] && grep -q "one screen to use" /tmp/err'
+xylem-display screens 1; rc=$?
+check "screens 1 is taken, and nothing kept" '[ $rc = 0 ] && [ ! -e /data/xylem/display/screens ]'
+check "info has no screens lines" '! xylem-display info | grep -q screens'
+check "info is the one before" '[ "$(xylem-display info)" = "$(xylem-display-before info)" ]'
+for module in "" yes; do
+	[ -z "$module" ] || : > $MODULE
+	for hz in "" 60 100 120 75; do
+		mkdir -p /data/xylem/display
+		rm -f /data/xylem/display/rate /run/xylem/display-rate
+		[ -z "$hz" ] || echo "$hz" > /data/xylem/display/rate
+		at="at ${hz:-no choice}${module:+, with xylem-outputs.so}"
+		check "rates and rate $at: as before" \
+			'[ "$(xylem-display rates)" = "$(xylem-display-before rates)" ] && [ "$(xylem-display rate)" = "$(xylem-display-before rate)" ] && [ -n "$(xylem-display rate)" ]'
+		xylem-display-before weston-ini > /dev/null; cp /run/xylem/weston.ini /tmp/ini.before; cp /run/xylem/display-rate /tmp/rate.before
+		rm -f /run/xylem/weston.ini /run/xylem/display-rate
+		p=$(xylem-display weston-ini)
+		check "weston-ini $at: the same file and rate as before" \
+			'[ "$p" = /run/xylem/weston.ini ] && cmp -s /run/xylem/weston.ini /tmp/ini.before && cmp -s /run/xylem/display-rate /tmp/rate.before'
+	done
+done
+check "nothing of two screens in /run" '[ ! -e /run/xylem/weston-shell ] && [ ! -e /run/xylem/display-screens ]'
+check "Weston's start takes the kiosk shell" '[ "$(shell_line)" = kiosk-shell.so ]'
+# Choosing a rate, whatever the hook answers: a rate offered, one that isn't,
+# and one that isn't a number
+for answer in "" 3 0 0x 1; do
+	hook "$answer"
+	for hz in 100 75 fast; do
+		before=$(try_rate xylem-display-before $hz)
+		now=$(try_rate xylem-display $hz)
+		check "rate $hz, the hook ${answer:-not there}: as before ($(echo "$before" | head -n 1))" '[ "$now" = "$before" ]'
+	done
+done
+hook 0
+xylem-display rate 120 > /dev/null 2>&1
+check "rate 120 restarts Weston once, at 120" \
+	'[ "$(cat /tmp/hook.calls)" = restart ] && [ "$(cat /run/xylem/display-rate)" = 120 ]'
+hook 0x
+xylem-display restart; rc=$?
+check "restart is there too: Weston again, once" '[ $rc = 0 ] && [ "$(cat /tmp/hook.calls)" = restart ]'
+hook ""
+printf 'screens=2\n' > $CARD/xylem-setup.txt
+xylem-setup boot
+check "the setup file's screens= is an unknown key there" \
+	'[ ! -e /data/xylem/display/screens ] && ! grep -q screens $CARD/xylem.log 2> /dev/null && [ ! -e $CARD/xylem-setup.txt ]'
+forget
+
+echo "== 2. an RG DS Plus: two panels, no rate table"
+D=$B/board/rgdsplus
+cp $D/rootfs-overlay/etc/xylem/weston.ini $D/rootfs-overlay/etc/xylem/weston-two-screens.ini /etc/xylem/
+check "without the shell module there is one screen" \
+	'[ "$(xylem-display screens)" = 1 ] && ! xylem-display info | grep -q screens && ! xylem-display screens 2 2> /dev/null'
+: > /usr/lib/weston/kiosk-two-panels-shell.so
+check "the package is in the board's config" 'grep -qx BR2_PACKAGE_WESTON_KIOSK_TWO_PANELS_XYLEM=y $D/rgdsplus.config'
+check "the touchscreen is the bottom panel's" 'grep -q "Goodix.*WL_OUTPUT}=\"DSI-1\"" $D/rootfs-overlay/etc/udev/rules.d/90-xylem-touch.rules'
+check "Leaf's second-screen window: on the bottom panel, never focused" \
+	'[ "$(sed -n "/^name=DSI-1$/{n;p;}" /etc/xylem/weston-two-screens.ini)" = app-ids=jawaka-second-screen ] && grep -qx passive-app-ids=jawaka-second-screen /etc/xylem/weston-two-screens.ini && ! grep -q jawaka-second-screen /etc/xylem/weston.ini'
+check "everything else: on the board's top panel" \
+	'[ "$(sed -n "s/^default-output=//p" /etc/xylem/weston-two-screens.ini)" = "$(sed -n "s/^XYLEM_TOP_CONNECTOR=//p" $D/rootfs-overlay/etc/xylem/board)" ]'
+check "screens is 1 out of the box" '[ "$(xylem-display screens)" = 1 ]'
+check "info: screens=1, nothing running" 'xylem-display info | grep -qx screens=1 && xylem-display info | grep -qx screens-running='
+check "info otherwise: the one before" '[ "$(xylem-display info | grep -v "^screens")" = "$(xylem-display-before info)" ]'
+p=$(xylem-display weston-ini)
+check "weston-ini: the top-only file" 'cmp -s "$p" /etc/xylem/weston.ini'
+check "the kiosk shell, one screen running" '[ "$(shell_line)" = kiosk-shell.so ] && [ "$(cat /run/xylem/display-screens)" = 1 ]'
+xylem-display screens 2; rc=$?
+check "screens 2 is kept" '[ $rc = 0 ] && [ "$(cat /data/xylem/display/screens)" = 2 ] && [ "$(xylem-display screens)" = 2 ]'
+check "Weston that runs keeps its one: screens-running=1" 'xylem-display info | grep -qx screens=2 && xylem-display info | grep -qx screens-running=1'
+p=$(xylem-display weston-ini)
+check "weston-ini: the two-panel file" 'cmp -s "$p" /etc/xylem/weston-two-screens.ini'
+check "the two-panel shell, two screens running" \
+	'[ "$(shell_line)" = kiosk-two-panels-shell.so ] && xylem-display info | grep -qx screens-running=2'
+# Weston takes a shell's name as the file's only when it has "-shell.so" in it,
+# and adds "-shell.so" to any other (frontend/main.c, wet_load_shell): the
+# first name in Green Genes, kiosk-shell-two-panels.so, was never found
+check "a name Weston loads as it is, and the one the package installs" \
+	'case $(shell_line) in *-shell.so) grep -q "usr/lib/weston/$(shell_line)\$" $B/package/weston-kiosk-two-panels-xylem/weston-kiosk-two-panels-xylem.mk ;; *) false ;; esac'
+check "and nothing else in /run" \
+	'[ "$(ls /run/xylem | sort | tr "\n" " ")" = "display-screens weston-shell weston.ini " ]'
+: > $MODULE
+with_module /etc/xylem/weston-two-screens.ini > /tmp/two.ini
+with_module /etc/xylem/weston.ini > /tmp/one.ini
+p=$(xylem-display weston-ini)
+check "with xylem-outputs.so the two-panel file loads it too, once" \
+	'cmp -s "$p" /tmp/two.ini && [ "$(grep -c "^modules=xylem-outputs.so$" "$p")" = 1 ]'
+xylem-display screens 3 2> /tmp/err; rc=$?
+check "screens 3 is refused, 2 kept" '[ $rc = 1 ] && [ "$(xylem-display screens)" = 2 ]'
+xylem-display screens 1
+p=$(xylem-display weston-ini)
+check "back to 1: the top-only file, the kiosk shell" 'cmp -s "$p" /tmp/one.ini && [ "$(shell_line)" = kiosk-shell.so ] && [ ! -e /run/xylem/weston-shell ]'
+rm -f /usr/lib/weston/xylem-outputs.so
+
+# Leaf's switch: the choice, then the display again (xylem-display restart)
+hook ""
+xylem-display restart 2> /tmp/err; rc=$?
+check "restart with no hook: nothing to do, exit 0" '[ $rc = 0 ] && [ ! -s /tmp/err ]'
+hook 3
+xylem-display screens 2
+xylem-display restart 2> /tmp/err; rc=$?
+check "restart with no Weston of the frontend's: exit 0, the next one takes it" \
+	'[ $rc = 0 ] && [ ! -s /tmp/err ] && [ "$(cat /tmp/hook.calls)" = restart ] && xylem-display info | grep -qx screens-running=1'
+hook 0
+xylem-display restart 2> /tmp/err; rc=$?
+check "restart: Weston again, once, now with two" \
+	'[ $rc = 0 ] && [ ! -s /tmp/err ] && [ "$(cat /tmp/hook.calls)" = restart ] && xylem-display info | grep -qx screens-running=2 && [ "$(shell_line)" = kiosk-two-panels-shell.so ]'
+hook 0
+xylem-display screens 1 && xylem-display restart; rc=$?
+check "screens 1 and restart: back to one" '[ $rc = 0 ] && xylem-display info | grep -qx screens-running=1 && [ "$(shell_line)" = kiosk-shell.so ]'
+hook 1
+xylem-display restart 2> /tmp/err; rc=$?
+check "restart when Weston doesn't come back: exit 1, and it says so" \
+	'[ $rc = 1 ] && grep -qx "xylem-display: Weston didn.t come back" /tmp/err'
+xylem-display bogus 2> /tmp/err; rc=$?
+check "the usage names screens and restart" '[ $rc = 2 ] && grep -q "screens \[1|2\]|restart" /tmp/err'
+hook ""
+umount /data
+xylem-display screens 2 2> /tmp/err; rc=$?
+check "no data partition: refused" '[ $rc = 1 ] && grep -q "no data partition" /tmp/err'
+check "and screens reads 1" '[ "$(xylem-display screens)" = 1 ]'
+mount -t tmpfs none /data
+check "/data mounted again for the rest" 'mountpoint -q /data'
+
+echo "== 3. the setup file on an RG DS Plus"
+rm -f /run/xylem/display-screens
+printf 'screens = 2\r\n' > $CARD/xylem-setup.txt
+xylem-setup boot
+check "screens=2 kept, logged, the file gone" \
+	'[ "$(xylem-display screens)" = 2 ] && grep -qx "setup: screens 2" $CARD/xylem.log && [ ! -e $CARD/xylem-setup.txt ]'
+xylem-display weston-ini > /dev/null
+printf 'screens=2\n' > $CARD/xylem-setup.txt
+xylem-setup boot
+check "again with the display up at 2: already" 'grep -qx "setup: screens 2 (already)" $CARD/xylem.log'
+printf 'screens=1\n' > $CARD/xylem-setup.txt
+xylem-setup boot
+check "screens=1 with the display up at 2: from the next start" \
+	'[ "$(xylem-display screens)" = 1 ] && grep -q "setup: screens 1 from the next start (the display is up with 2)" $CARD/xylem.log'
+printf 'screens=both\n' > $CARD/xylem-setup.txt
+xylem-setup boot
+check "screens=both is skipped, 1 kept" '[ "$(xylem-display screens)" = 1 ] && grep -q "screens is 1 or 2, not \"both\"" $CARD/xylem.log'
+
+echo "== 4. Weston's start, when two screens don't start"
+# xylem-weston with stand-ins for what it runs: a weston that notes how it was
+# called (its shell, and how many outputs its file leaves on), writes a line to
+# its log, and ends as $WESTON_ENDS says for the two-panel shell (an exit
+# status, "crash" for a SEGV of its own, or "stays" for one that runs until it
+# is stopped), and with $KIOSK_ENDS (0 unless set) for the kiosk shell
+mkdir -p /tmp/bin
+for t in xylem-frame xylem-mark xylem-gpu udevd udevadm; do printf '#!/bin/sh\nexit 0\n' > /tmp/bin/$t; done
+cat > /tmp/bin/weston << 'WESTON'
+#!/bin/sh
+for a in "$@"; do case $a in --shell=*) shell=${a#--shell=} ;; --config=*) config=${a#--config=} ;; --log=*) log=${a#--log=} ;; esac; done
+echo "$shell $(($(grep -c "^name=" "$config") - $(grep -c "^mode=off" "$config"))) output(s)" >> /tmp/weston.calls
+echo "log of $shell" > "$log"
+[ "$shell" != kiosk-shell.so ] || exit "${KIOSK_ENDS:-0}"
+case $WESTON_ENDS in
+stays) trap 'exit 0' TERM; echo $$ > /tmp/weston.pid; sleep 5 & wait ;;
+crash) kill -SEGV $$ ;;
+*) exit "$WESTON_ENDS" ;;
+esac
+WESTON
+chmod 755 /tmp/bin/*
+start_weston() {
+	rm -f /tmp/weston.calls /tmp/weston.pid /run/xylem/weston-two-screens.log
+	WESTON_ENDS=$1 KIOSK_ENDS=${2:-0} PATH=/tmp/bin:$PATH sh $B/package/xylem-tools/src/xylem-weston > /tmp/weston.out 2>&1
+}
+TWO="kiosk-two-panels-shell.so 2 output(s)"
+ONE="kiosk-shell.so 1 output(s)"
+for ends in 1 crash; do
+	xylem-display screens 2
+	start_weston $ends
+	check "two screens that end by themselves ($ends): started again on one" \
+		'[ "$(cat /tmp/weston.calls)" = "$TWO
+$ONE" ]'
+	check "and the choice is back to one, so the next start has a picture" \
+		'[ "$(xylem-display screens)" = 1 ] && [ "$(cat /run/xylem/display-screens)" = 1 ] && [ ! -e /run/xylem/weston-shell ]'
+	check "and the failed start's log is kept beside the new one" \
+		'[ "$(cat /run/xylem/weston-two-screens.log)" = "log of kiosk-two-panels-shell.so" ] && [ "$(cat /run/xylem/weston.log)" = "log of kiosk-shell.so" ]'
+done
+xylem-display screens 2
+for ends in 0 143 137; do
+	start_weston $ends
+	check "two screens stopped from outside ($ends): left stopped, the choice kept" \
+		'[ "$(cat /tmp/weston.calls)" = "$TWO" ] && [ "$(xylem-display screens)" = 2 ]'
+done
+start_weston stays &
+n=0
+while [ ! -s /tmp/weston.pid ] && [ $n -lt 50 ]; do usleep 100000; n=$((n + 1)); done
+kill "$(cat /tmp/weston.pid)"
+wait
+check "two screens that run until stopped: left stopped, the choice kept" \
+	'[ "$(cat /tmp/weston.calls)" = "$TWO" ] && [ "$(xylem-display screens)" = 2 ]'
+xylem-display screens 1
+start_weston 1 1
+check "one screen on this board that ends with an error: one start" '[ "$(cat /tmp/weston.calls)" = "$ONE" ]'
+# An MLP1: one shell, and an error there is nobody's to start again
+forget
+cp $M/weston.ini $M/display-rates /etc/xylem/
+start_weston 1 1
+check "an MLP1 whose Weston ends with an error: one start, as before" '[ "$(cat /tmp/weston.calls)" = "$ONE" ]'
+
+echo "== $pass passed, $fail failed"
+[ "$fail" = 0 ]

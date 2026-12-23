@@ -13,7 +13,11 @@
 #    Plus's top panel only), at the refresh rate xylem-display gives it, no
 #    input required. libseat's built-in backend, as root. Its first frame on
 #    the panel is stamped first-frame (xylem-frame), its socket's appearance
-#    weston-ready.
+#    weston-ready. On a board set to two screens (xylem-display screens 2),
+#    its two-panel configuration and the shell module built for it.
+# 4. Two screens that don't start: a two-screen Weston that ends by itself in
+#    its first 30 s is started again on one, and the choice is put back to one,
+#    so the unit has a picture at this start and at every later one.
 #
 # Clients: XDG_RUNTIME_DIR=/run/xylem/xdg WAYLAND_DISPLAY=wayland-1. Weston's
 # log is /run/xylem/weston.log. From Green Genes' Weston mode
@@ -37,18 +41,59 @@ export LIBSEAT_BACKEND=builtin
 
 config=$(/usr/sbin/xylem-display weston-ini 2> /dev/null)
 [ -f "$config" ] || config=/etc/xylem/weston.ini
+# The shell's module: the kiosk shell, unless xylem-display named another for
+# this start (two screens)
+shell=kiosk-shell.so
+[ ! -r /run/xylem/weston-shell ] || read -r shell < /run/xylem/weston-shell
 # The colour temperature the last Weston put on the panel: this one's module
 # answers anew (xylem-display info)
 rm -f /run/xylem/display/temperature-applied
 
+# Whether a process this shell started has ended (gone, or not yet waited
+# for), from /proc with no program run: this is asked while Weston starts
+ended() {
+	state=
+	[ ! -r "/proc/$1/stat" ] || read -r _ _ state _ < "/proc/$1/stat"
+	[ -z "$state" ] || [ "$state" = Z ]
+}
+uptime_s() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
+
+# Weston until it ends; its status is this function's. The wait for its
+# socket stops when Weston has ended without one.
+run_weston() {
+	weston --backend=drm --drm-device=card0 --shell="$shell" \
+		--socket=wayland-1 --idle-time=0 --config="$config" \
+		--log=/run/xylem/weston.log &
+	weston_pid=$!
+	i=0
+	while [ ! -S "$XDG/wayland-1" ] && [ $i -lt 400 ] && ! ended $weston_pid; do
+		sleep 0.05
+		i=$((i + 1))
+	done
+	[ -S "$XDG/wayland-1" ] && xylem-mark weston-ready
+	wait $weston_pid
+}
+
 xylem-frame first-frame
-weston --backend=drm --drm-device=card0 --shell=kiosk-shell.so \
-	--socket=wayland-1 --idle-time=0 --config="$config" \
-	--log=/run/xylem/weston.log &
-i=0
-while [ ! -S "$XDG/wayland-1" ] && [ $i -lt 400 ]; do
-	sleep 0.05
-	i=$((i + 1))
-done
-[ -S "$XDG/wayland-1" ] && xylem-mark weston-ready
-wait
+if [ "$shell" = kiosk-shell.so ]; then
+	run_weston
+	exit
+fi
+
+started=$(uptime_s)
+run_weston
+status=$?
+# Stopped from outside (asked to end: status 0; or by HUP, INT, KILL or TERM),
+# it stays stopped. An error or a crash of its own, early, goes back to one.
+case $status in
+0 | 129 | 130 | 137 | 143) exit $status ;;
+esac
+[ $(($(uptime_s) - started)) -lt 30 ] || exit $status
+echo "xylem-weston: two screens didn't start (Weston ended with status $status; its log is /run/xylem/weston-two-screens.log); back to one screen" > /dev/kmsg
+mv /run/xylem/weston.log /run/xylem/weston-two-screens.log 2> /dev/null
+/usr/sbin/xylem-display screens 1 > /dev/null 2>&1
+config=$(/usr/sbin/xylem-display weston-ini 2> /dev/null)
+[ -f "$config" ] || config=/etc/xylem/weston.ini
+shell=kiosk-shell.so
+rm -f "$XDG/wayland-1" "$XDG/wayland-1.lock" /run/xylem/display/temperature-applied
+run_weston
