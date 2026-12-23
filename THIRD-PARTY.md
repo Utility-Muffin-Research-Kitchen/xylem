@@ -45,7 +45,10 @@ that comes in later brings its line in the same commit.
   Zagoskin. Two are **ROCKNIX's** for the AW88166 speaker amplifiers, by
   Noxwell (https://github.com/ROCKNIX/distribution, `next` at `0f4806b59b`,
   `projects/ROCKNIX/devices/RK3566/patches/linux/`, its `0027` and `0031`),
-  the second adapted to 7.1.2 as its header says (`0029`, `0030`). The rest
+  the second adapted to 7.1.2 as its header says (`0029`, `0030`). One is
+  **BananaLinux's**, by Dmitry Rezvanov (`0053`, the RK3568's deep sleep
+  settings for Rockchip's firmware; https://github.com/Bananalinux/BananaLinux,
+  pull request 429, merge `1ac959b`), changed as its header says. The rest
   are xylem's, each saying what it changes and why. The kernel's config starts
   from ROCKNIX's (`buildroot/common/linux/linux.config.rocknix`).
 - **U-Boot** v2025.10 (GPL-2.0-or-later), https://u-boot.org, with the
@@ -109,7 +112,8 @@ that comes in later brings its line in the same commit.
 
 - **Its device tree** (`buildroot/board/rgdsplus/dts`) is ROCKNIX's
   `rk3568-anbernic-rg-ds-plus.dts` and `rk3568-anbernic-rg-ds.dtsi`
-  (GPL-2.0-or-later or MIT), with xylem's changes.
+  (GPL-2.0-or-later or MIT), with xylem's changes. What it cuts in deep sleep
+  follows BananaLinux's pull request 429, by Dmitry Rezvanov (MIT).
 - **Awinic's speaker amplifier file** (`aw88166_acf.bin`, the tuning and DSP
   code for the speakers' two AW88166 amplifiers), as **ROCKNIX** ships it in
   https://github.com/ROCKNIX/extra-firmware (`RK3566/aw88166_acf.bin` at

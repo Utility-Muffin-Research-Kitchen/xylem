@@ -1,0 +1,104 @@
+From: xylem
+Subject: [PATCH] mmc: a card supply that sleep cuts and a reboot doesn't
+
+A boot card whose supply is always on keeps drawing in deep sleep. Without
+regulator-always-on, the MMC core cuts it in a sleep, but also at every
+reboot and power-off (an SD card's shutdown is its suspend), and U-Boot counts
+on Linux leaving the card powered and at 1.8 V: a card that lost power takes
+about 120 ms to wake (u-boot/0013).
+
+Two properties on the host's node, neither of them set on a board that
+doesn't need them:
+
+- xylem,vmmc-on-at-shutdown: one more hold on the card's supply before the
+  shutdown's own power-off, which then goes as it does with a supply that is
+  always on.
+- xylem,post-power-on-delay-after-off-ms: the wait after power-up once the
+  host has powered the card off. post-power-on-delay-ms can then stay short
+  for the boot, where the card has had power since before the boot ROM. (A
+  startup-delay-us on the regulator won't do: the regulator core sleeps it
+  when a boot-on supply registers, with the card already on.)
+---
+--- a/drivers/mmc/core/core.c
++++ b/drivers/mmc/core/core.c
+@@ -1374,6 +1374,13 @@
+ 	if (host->ios.power_mode == MMC_POWER_OFF)
+ 		return;
+ 
++	/*
++	 * xylem: a short post-power-on-delay-ms holds only for a card that has
++	 * had power since before Linux. From here on the supply really starts.
++	 */
++	if (host->power_delay_after_off_ms)
++		host->ios.power_delay_ms = host->power_delay_after_off_ms;
++
+ 	mmc_pwrseq_power_off(host);
+ 
+ 	host->ios.clock = 0;
+--- a/drivers/mmc/core/host.c
++++ b/drivers/mmc/core/host.c
+@@ -420,6 +420,10 @@
+ 
+ 	device_property_read_u32(dev, "post-power-on-delay-ms",
+ 				 &host->ios.power_delay_ms);
++	device_property_read_u32(dev, "xylem,post-power-on-delay-after-off-ms",
++				 &host->power_delay_after_off_ms);
++	host->vmmc_on_at_shutdown =
++		device_property_read_bool(dev, "xylem,vmmc-on-at-shutdown");
+ 
+ 	return mmc_pwrseq_alloc(host);
+ }
+--- a/drivers/mmc/core/sd.c
++++ b/drivers/mmc/core/sd.c
+@@ -13,6 +13,7 @@
+ #include <linux/stat.h>
+ #include <linux/string.h>
+ #include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/random.h>
+ #include <linux/scatterlist.h>
+ #include <linux/sysfs.h>
+@@ -1785,6 +1786,21 @@
+ 	}
+ 
+ 	return err;
++}
++
++/*
++ * xylem: callback for shutdown. As a suspend, but with one more hold on the
++ * card's supply if the board asks for it, so a reboot leaves the card powered
++ * and at 1.8 V, as U-Boot expects to find it.
++ */
++static int mmc_sd_shutdown(struct mmc_host *host)
++{
++	if (host->vmmc_on_at_shutdown && host->regulator_enabled &&
++	    regulator_enable(host->supply.vmmc))
++		pr_warn("%s: could not hold the card's supply on\n",
++			mmc_hostname(host));
++
++	return mmc_sd_suspend(host);
+ }
+ 
+ /*
+@@ -1865,7 +1881,7 @@
+ 	.suspend = mmc_sd_suspend,
+ 	.resume = mmc_sd_resume,
+ 	.alive = mmc_sd_alive,
+-	.shutdown = mmc_sd_suspend,
++	.shutdown = mmc_sd_shutdown,
+ 	.hw_reset = mmc_sd_hw_reset,
+ 	.cache_enabled = sd_cache_enabled,
+ 	.flush_cache = sd_flush_cache,
+--- a/include/linux/mmc/host.h
++++ b/include/linux/mmc/host.h
+@@ -485,6 +485,10 @@
+ 	spinlock_t		lock;		/* lock for claim and bus ops */
+ 
+ 	struct mmc_ios		ios;		/* current io bus settings */
++
++	/* xylem: for a card supply that only system sleep may cut */
++	unsigned int		power_delay_after_off_ms;
++	bool			vmmc_on_at_shutdown;
+ 
+ 	bool			claimed;	/* host exclusively claimed */
+ 
