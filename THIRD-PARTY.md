@@ -118,6 +118,10 @@ that comes in later brings its line in the same commit.
   (`buildroot/package/aw88166-firmware-xylem`), never committed here, in the
   image as `/lib/firmware/aw88166_acf.bin`, and not covered by xylem's
   license.
+- **Weston's kiosk shell for two panels**
+  (`buildroot/package/weston-kiosk-two-panels-xylem`): Weston's own module
+  (MIT) built a second time with Green Genes' two-panel patch, beside the
+  stock one.
 - **Its boot loader** (`buildroot/board/rgdsplus/bootloader`): `idbloader.img`
   holds rkbin's DDR init `rk3568_ddr_1056MHz_v1.26.bin` and U-Boot's SPL;
   `u-boot.itb` holds U-Boot and rkbin's `rk3568_bl31_v1.46.elf`. rkbin's

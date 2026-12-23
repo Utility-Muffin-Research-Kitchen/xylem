@@ -22,6 +22,14 @@
 #                                       the RG DS's). Applied at once: the
 #                                       computer sees the cable unplugged and
 #                                       plugged back in.
+#                       screens=1|2     on a device with two screens to use
+#                                       (the RG DS Plus): one, the top (the
+#                                       default), or both. Kept by
+#                                       xylem-display, and in effect when the
+#                                       display next starts: this start, as a
+#                                       rule, since the file is read before
+#                                       it. On any other device the key is
+#                                       unknown, and ignored.
 #   authorized_keys   SSH public keys, one per line, as OpenSSH writes them
 #                     (a .pub file's line). Also read as authorized_keys.txt
 #                     (Notepad's name for it). Its keys replace root's, and SSH
@@ -98,7 +106,7 @@ cable_now() {
 ssh_choice=
 apply_setup() {
 	[ -f "$SETUP" ] || return 0
-	name= cable=
+	name= cable= screens=
 	lines "$SETUP" > /tmp/xylem-setup.$$
 	while IFS= read -r line; do
 		line=$(echo "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
@@ -137,6 +145,18 @@ apply_setup() {
 			*) card_log "xylem-setup.txt: cable is $OWN_CABLE or 63 to 99, not \"$value\"; skipped" ;;
 			esac
 			;;
+		screens)
+			# Only a device with two screens to use knows the key
+			# (xylem-display says so)
+			if xylem-display info 2> /dev/null | grep -q '^screens='; then
+				case $value in
+				1 | 2) screens=$value ;;
+				*) card_log "xylem-setup.txt: screens is 1 or 2, not \"$value\"; skipped" ;;
+				esac
+			else
+				say "xylem-setup.txt: unknown key $key, ignored"
+			fi
+			;;
 		*) say "xylem-setup.txt: unknown key $key, ignored" ;;
 		esac
 	done < /tmp/xylem-setup.$$
@@ -153,6 +173,18 @@ apply_setup() {
 			card_log "cable network 10.$cable.0.1 (the computer is 10.$cable.0.2)"
 		else
 			card_log "cable network 10.$cable.0.1 from the next start (couldn't restart it now)"
+		fi
+	fi
+	if [ -n "$screens" ]; then
+		running=$(xylem-display info 2> /dev/null | sed -n 's/^screens-running=//p')
+		if ! xylem-display screens "$screens" > /dev/null 2>&1; then
+			card_log "screens $screens couldn't be kept (see the kernel log)"
+		elif [ -z "$running" ]; then
+			card_log "screens $screens"
+		elif [ "$running" = "$screens" ]; then
+			card_log "screens $screens (already)"
+		else
+			card_log "screens $screens from the next start (the display is up with $running)"
 		fi
 	fi
 	discard "$SETUP"

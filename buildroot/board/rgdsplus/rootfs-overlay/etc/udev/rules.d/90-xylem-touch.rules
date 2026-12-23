@@ -1,0 +1,12 @@
+# The RG DS Plus's touchscreen is on the bottom panel, DSI-1, and nowhere
+# else: tied to that output for Weston (libinput's WL_OUTPUT). Positions are
+# exact, with no calibration (Green Genes, 2026-12-01).
+#
+# With the bottom panel off, as /etc/xylem/weston.ini has it, Weston finds no
+# enabled output of that name, leaves the device without one and drops its
+# touches (libweston/libinput-seat.c, output_find_by_head_name;
+# libinput-device.c, handle_touch_with_coords), so a finger on the dark
+# glass does nothing. Without this rule Weston gives the touchscreen to the
+# only output there is, the top panel, and a touch on the bottom glass lands
+# in whatever runs on the top one.
+SUBSYSTEM=="input", ATTRS{name}=="Goodix Capacitive TouchScreen", ENV{WL_OUTPUT}="DSI-1"
