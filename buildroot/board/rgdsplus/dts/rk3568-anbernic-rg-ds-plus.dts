@@ -350,9 +350,14 @@
 	 * oscillator off, the PMU on a 32 kHz clock of its own. Wakeup 0x10:
 	 * any GPIO0 interrupt, which covers the power key and the RTC's alarm
 	 * (both the RK817's interrupt, PA3) and the lid (PC3).
+	 *
+	 * The clocks are UART2's, BL31's console. It prints there in every
+	 * sleep and waits for each letter, so the port must keep its clocks: with
+	 * them gated the second sleep after a boot never woke (0053 has why).
 	 */
 	rockchip-suspend {
 		compatible = "rockchip,pm-rk3568";
+		clocks = <&cru SCLK_UART2>, <&cru PCLK_UART2>;
 		rockchip,sleep-mode-config = <0x5ec>;
 		rockchip,wakeup-config = <0x10>;
 	};
