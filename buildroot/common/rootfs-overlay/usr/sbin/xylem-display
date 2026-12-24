@@ -257,9 +257,11 @@ set_temperature() {
 	fail "Weston didn't put $k K on the panel"
 }
 
-# The board's HDMI connector (HDMI-A-1), or nothing
-hdmi_connector() {
-	sed -n 's/^XYLEM_HDMI_CONNECTOR=//p' /etc/xylem/board 2> /dev/null | tr -d '"'
+# Whether the board has an HDMI port: its connector (HDMI-A-1) is then in
+# XYLEM_HDMI_CONNECTOR
+hdmi_port() {
+	[ ! -r /etc/xylem/board ] || . /etc/xylem/board
+	[ -n "${XYLEM_HDMI_CONNECTOR:-}" ]
 }
 
 hdmi() {
@@ -276,7 +278,7 @@ set_hdmi() {
 	off | tv | both) ;;
 	*) fail "hdmi is off, tv or both, not $1" ;;
 	esac
-	[ -n "$(hdmi_connector)" ] || fail "this board has no HDMI port"
+	hdmi_port || fail "this board has no HDMI port"
 	mountpoint -q /data || fail "no data partition at /data: the choice can't be kept"
 	if [ "$1" = tv ]; then
 		rm -f "$HDMI_STATE" || fail "couldn't remove $HDMI_STATE"
@@ -297,10 +299,11 @@ set_hdmi() {
 	fail "Weston didn't take hdmi $1"
 }
 
-# What the running Weston was last told; on when none runs
+# What the running Weston was last told; on when none runs. $1: whether one
+# does (yes or no)
 picture() {
 	p=
-	pidof weston > /dev/null && [ -f "$PICTURE_RUN" ] && read -r p < "$PICTURE_RUN"
+	[ "$1" = yes ] && [ -f "$PICTURE_RUN" ] && read -r p < "$PICTURE_RUN"
 	echo "${p:-on}"
 }
 
@@ -309,7 +312,7 @@ set_picture() {
 	on | off) ;;
 	*) fail "hdmi-picture is on or off, not $1" ;;
 	esac
-	[ -n "$(hdmi_connector)" ] || fail "this board has no HDMI port"
+	hdmi_port || fail "this board has no HDMI port"
 	pidof weston > /dev/null || return 0 # the next Weston starts with it on
 	{ mkdir -p "${PICTURE_RUN%/*}" && rm -f "$PICTURE_APPLIED" &&
 		echo "$1" > "$PICTURE_RUN.new" && mv "$PICTURE_RUN.new" "$PICTURE_RUN"; } ||
@@ -323,34 +326,38 @@ set_picture() {
 	fail "Weston didn't take hdmi-picture $1"
 }
 
+# $1: whether a Weston runs (yes or no). A frontend's start waits for `info`, so
+# no tools here: five of them cost 29 ms on the MLP1 (2026-12-25)
 hdmi_info() {
-	c=$(hdmi_connector)
-	[ -n "$c" ] || return 0
+	hdmi_port || return 0
 	echo "hdmi=$(hdmi)"
-	case $(cat /sys/class/drm/card[0-9]-"$c"/status 2> /dev/null) in
-	connected) echo "hdmi-connected=1" ;;
-	*) echo "hdmi-connected=0" ;;
-	esac
+	there=0
+	for f in /sys/class/drm/card[0-9]-"$XYLEM_HDMI_CONNECTOR"/status; do
+		s=
+		[ -f "$f" ] && read -r s < "$f"
+		[ "$s" = connected ] && there=1
+	done
+	echo "hdmi-connected=$there"
 	active= mode=
-	pidof weston > /dev/null && [ -f "$HDMI_ACTIVE" ] && read -r active mode < "$HDMI_ACTIVE"
+	[ "$1" = yes ] && [ -f "$HDMI_ACTIVE" ] && read -r active mode < "$HDMI_ACTIVE"
 	echo "hdmi-active=${active:-off}"
 	echo "hdmi-mode=$mode"
-	echo "hdmi-picture=$(picture)"
+	echo "hdmi-picture=$(picture "$1")"
 }
 
 case "${1:-}" in
 hdmi)
 	if [ $# -ge 2 ]; then
 		set_hdmi "$2"
-	elif [ -n "$(hdmi_connector)" ]; then
+	elif hdmi_port; then
 		hdmi
 	fi
 	;;
 hdmi-picture)
 	if [ $# -ge 2 ]; then
 		set_picture "$2"
-	elif [ -n "$(hdmi_connector)" ]; then
-		picture
+	elif hdmi_port; then
+		pidof weston > /dev/null && picture yes || picture no
 	fi
 	;;
 temperature)
@@ -375,9 +382,11 @@ info)
 	echo "rate=$(chosen)"
 	echo "running=$(cat "$RUNNING" 2> /dev/null)"
 	echo "temperature=$(temperature)"
-	# A Weston that ended leaves its answer behind
-	echo "temperature-applied=$(pidof weston > /dev/null && temperature_applied)"
-	hdmi_info
+	# A Weston that ended leaves its answers behind
+	weston=no
+	pidof weston > /dev/null && weston=yes
+	echo "temperature-applied=$([ $weston = yes ] && temperature_applied)"
+	hdmi_info $weston
 	;;
 weston-ini)
 	weston_ini || fail "couldn't write $INI"
