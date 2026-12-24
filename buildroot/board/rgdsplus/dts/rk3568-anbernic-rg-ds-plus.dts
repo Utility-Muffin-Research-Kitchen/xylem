@@ -66,8 +66,7 @@
 		#address-cells = <1>;
 		io-channels = <&adc_mux 0>,
 			      <&adc_mux 2>;
-		pinctrl-0 = <&joy_mux_en>;
-		pinctrl-names = "default";
+		/* xylem: joy_mux_en is set by &pinctrl, which can undo it in sleep */
 		poll-interval = <60>;
 		#size-cells = <0>;
 
@@ -340,12 +339,40 @@
 		};
 	};
 
+	/*
+	 * xylem: deep sleep as Rockchip's own RK3568 kernels ask BL31 for it
+	 * (kernel patch 0053). Without this BL31 keeps to a fallback in which
+	 * the RK817 never gets its sleep signal, so none of the
+	 * regulator-state-mem settings below take effect.
+	 *
+	 * 0x5ec, Rockchip's default for the RK3568: the centre and the CPUs'
+	 * and logic's supplies off, the PMIC in low power, PLLs and the 24 MHz
+	 * oscillator off, the PMU on a 32 kHz clock of its own. Wakeup 0x10:
+	 * any GPIO0 interrupt, which covers the power key and the RTC's alarm
+	 * (both the RK817's interrupt, PA3) and the lid (PC3).
+	 *
+	 * The clocks are UART2's, BL31's console. It prints there in every
+	 * sleep and waits for each letter, so the port must keep its clocks: with
+	 * them gated the second sleep after a boot never woke (0053 has why).
+	 */
+	rockchip-suspend {
+		compatible = "rockchip,pm-rk3568";
+		clocks = <&cru SCLK_UART2>, <&cru PCLK_UART2>;
+		rockchip,sleep-mode-config = <0x5ec>;
+		rockchip,wakeup-config = <0x10>;
+	};
+
 	vcc3v3_sd: regulator-vcc3v3-sd {
 		compatible = "regulator-fixed";
 		gpio = <&gpio0 RK_PA5 GPIO_ACTIVE_LOW>;
+		/*
+		 * xylem: not regulator-always-on, so that deep sleep cuts the
+		 * boot card's power. A reboot must not: see &sdmmc0. Off for
+		 * at least 20 ms, or the card may not notice.
+		 */
+		off-on-delay-us = <20000>;
 		pinctrl-0 = <&sdmmc_pwren_l>;
 		pinctrl-names = "default";
-		regulator-always-on;
 		regulator-boot-on;
 		regulator-name = "vcc3v3_sd";
 		regulator-min-microvolt = <3300000>;
@@ -356,7 +383,9 @@
 		 * at late_initcall, after every built-in driver: the boot card's
 		 * controller couldn't start until 0.66 s into the kernel. It can't
 		 * be the card's real supply either: vccio_sd drops to 1.8 V for UHS
-		 * while the card keeps working.
+		 * while the card keeps working. vcc_3v3 is likely the real one, but
+		 * it is the PMIC's too, and would bring the same wait back; it is
+		 * always on, so naming it would change nothing else.
 		 */
 	};
 
@@ -385,7 +414,12 @@
 		gpio = <&gpio0 RK_PA0 GPIO_ACTIVE_HIGH>;
 		pinctrl-0 = <&vcc_wifi_h>;
 		pinctrl-names = "default";
-		regulator-always-on;
+		/*
+		 * xylem: not regulator-always-on, so that deep sleep cuts it.
+		 * Bluetooth lives on it too, and holds nothing itself: awake,
+		 * sdmmc2 keeps it on, with the Wi-Fi driver loaded or not. Don't
+		 * give sdmmc2 cap-power-off-card, which would end that.
+		 */
 		regulator-boot-on;
 		regulator-min-microvolt = <3300000>;
 		regulator-max-microvolt = <3300000>;
@@ -626,7 +660,7 @@
 		clocks = <&cru I2S1_MCLKOUT_TX>;
 		interrupt-parent = <&gpio0>;
 		interrupts = <RK_PA3 IRQ_TYPE_LEVEL_LOW>;
-		pinctrl-0 = <&i2s1m0_mclk &pmic_int_l>;
+		pinctrl-0 = <&i2s1m0_mclk &pmic_int_l &pmic_pins>;
 		pinctrl-names = "default";
 		#sound-dai-cells = <0>;
 		system-power-controller;
@@ -651,9 +685,9 @@
 				regulator-min-microvolt = <900000>;
 				regulator-name = "vdd_logic";
 				regulator-ramp-delay = <6001>;
+				/* xylem: off, with rockchip-suspend's 0x5ec */
 				regulator-state-mem {
-					regulator-on-in-suspend;
-					regulator-suspend-microvolt = <900000>;
+					regulator-off-in-suspend;
 				};
 			};
 
@@ -957,6 +991,22 @@
 };
 
 &pinctrl {
+	/*
+	 * xylem: the stick's analogue switch, enabled awake and not in sleep.
+	 * The pin controller sets its own "sleep" state as it suspends; the
+	 * joystick driver has none.
+	 */
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&joy_mux_en>;
+	pinctrl-1 = <&joy_mux_off>;
+
+	joy-mux {
+		joy_mux_off: joy-mux-off {
+			rockchip,pins =
+				<3 RK_PC1 RK_FUNC_GPIO &pcfg_output_high>;
+		};
+	};
+
 	gpio-lcd {
 		lcd0_rst: lcd0-rst {
 			rockchip,pins =
@@ -1121,11 +1171,19 @@
 	 * xylem: tune SDR104 in 10 degree steps instead of the driver's 1
 	 * degree default: 135 ms of the boot went on 360 tuning attempts, and
 	 * 16 ms still on 90 (U-Boot tunes in 36 steps). The card has power
-	 * from before the boot ROM to after Linux (vcc3v3_sd is always on), so
-	 * no 10 ms waits after "power-up" (the default, twice): 1 ms.
+	 * from before the boot ROM to after Linux, so no 10 ms waits after
+	 * "power-up" (the default, twice): 1 ms.
 	 */
 	rockchip,desired-num-phases = <36>;
 	post-power-on-delay-ms = <1>;
+	/*
+	 * xylem: only deep sleep cuts the card's power (kernel patch 0054).
+	 * After that the usual 10 ms, as the supply really starts. A reboot
+	 * leaves it on: U-Boot takes the card as Linux left it, at 1.8 V, and
+	 * a card that lost power would cost every warm boot about 120 ms.
+	 */
+	xylem,post-power-on-delay-after-off-ms = <10>;
+	xylem,vmmc-on-at-shutdown;
 	/*
 	 * xylem: an SD card slot. Without these, Linux's rescan tries SDIO
 	 * and eMMC commands on the card before SD, and the root mount waits.
@@ -1162,6 +1220,11 @@
 	bus-width = <4>;
 	cap-sd-highspeed;
 	cap-sdio-irq;
+	/*
+	 * xylem: this only allows it. rtw88 asks for it while loaded, and the
+	 * sleep fails without it; xylem-radio unloads rtw88 for a sleep, and
+	 * then the chip's power goes.
+	 */
 	keep-power-in-suspend;
 	max-frequency = <100000000>;
 	mmc-pwrseq = <&sdio_pwrseq>;
