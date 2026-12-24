@@ -1,0 +1,47 @@
+From: xylem
+Subject: [PATCH] drm/bridge: dw-hdmi: notice when forcing ends
+
+The driver keeps its own copy of the connector's force state and powers the
+PHY by it. The copy is only written in .force(), and the probe helper calls
+that for a forced connector alone: once connector->force is back to
+unspecified it calls .detect() and .force() never hears of it. So after
+"off" and then "detect" in the connector's sysfs status, or a start with
+video=HDMI-A-1:d and then "detect", the connector is connected, has its modes
+and takes a mode set, while the PHY stays off and the screen stays black.
+After "on" and then "detect" the PHY stays on whatever the cable does.
+
+Take the end of forcing over in .detect(), and read the plug state anew:
+RXSENSE and HPD interrupts don't touch it while forced. .detect() also runs
+for a forced connector (check_connector_changed()), so look at the
+connector's own state too.
+
+xylem keeps the port forced off until Weston has drawn on the panel, so
+without this no TV ever got a picture. Linux's main has the same code on
+2026-12-22.
+---
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -2507,7 +2507,22 @@
+ {
+ 	struct dw_hdmi *hdmi = container_of(connector, struct dw_hdmi,
+ 					     connector);
+-	return dw_hdmi_detect(hdmi);
++	enum drm_connector_status status = dw_hdmi_detect(hdmi);
++
++	/*
++	 * The probe helper calls .force() for a forced connector only, so the
++	 * end of forcing shows up here. RXSENSE wasn't followed in between.
++	 */
++	mutex_lock(&hdmi->mutex);
++	if (hdmi->force && !connector->force) {
++		hdmi->force = DRM_FORCE_UNSPECIFIED;
++		hdmi->rxsense = status == connector_status_connected;
++		dw_hdmi_update_power(hdmi);
++		dw_hdmi_update_phy_mask(hdmi);
++	}
++	mutex_unlock(&hdmi->mutex);
++
++	return status;
+ }
+ 
+ static int dw_hdmi_connector_get_modes(struct drm_connector *connector)

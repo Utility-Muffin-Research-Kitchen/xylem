@@ -1,0 +1,51 @@
+From: xylem
+Subject: [PATCH] drm/bridge: dw-hdmi: notice a cable pulled during sleep
+
+dw_hdmi_resume() sets the hot plug interrupt up for a plug, as at probe. A
+sink that is still there raises it at once, and one plugged in during sleep
+too. A cable pulled during sleep raises nothing: the connector stays
+connected until the next plug, and nothing in the DRM core looks again after
+a resume.
+
+Look once at resume when a sink was there before, and report its going the
+way the interrupt does. HPD gets up to 100 ms to be seen again, so that a
+sink that is still there isn't dropped; only a resume without it waits.
+
+On xylem the TV alone is on while it is connected, so both screens stayed
+black after a sleep in which the cable was pulled.
+---
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -12,6 +12,7 @@
+ #include <linux/export.h>
+ #include <linux/hdmi.h>
+ #include <linux/i2c.h>
++#include <linux/iopoll.h>
+ #include <linux/irq.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -3670,7 +3671,24 @@ EXPORT_SYMBOL_GPL(dw_hdmi_unbind);
+ 
+ void dw_hdmi_resume(struct dw_hdmi *hdmi)
+ {
++	enum drm_connector_status status;
++
+ 	dw_hdmi_init_hw(hdmi);
++
++	/*
++	 * The interrupts set up above report a plug, not a cable that went
++	 * during sleep. Give the HPD of a sink that is still there a moment.
++	 */
++	if (!hdmi->bridge.dev ||
++	    hdmi->last_connector_result != connector_status_connected ||
++	    !read_poll_timeout(hdmi->phy.ops->read_hpd, status,
++			       status == connector_status_connected,
++			       1000, 100000, false, hdmi, hdmi->phy.data))
++		return;
++
++	dw_hdmi_setup_rx_sense(hdmi, false, false);
++	drm_helper_hpd_irq_event(hdmi->bridge.dev);
++	drm_bridge_hpd_notify(&hdmi->bridge, connector_status_disconnected);
+ }
+ EXPORT_SYMBOL_GPL(dw_hdmi_resume);
+ 

@@ -1,0 +1,125 @@
+From: xylem
+Subject: [PATCH] kiosk-shell: a home output for every window
+
+A TV on the MLP1 shows the panel's picture because its output lies over the
+panel's (xylem-outputs.so puts it there): one set of windows, drawn on both.
+libweston then gives each view the output it overlaps most, and the later of
+two that tie, so with a TV on, the windows' views belong to the TV. The kiosk
+shell goes by a view's output, or the focused one's, in three places where it
+means the output a window lives on:
+
+- a new window is given the focused window's output, so it would open at the
+  TV's size;
+- a client can name a wl_output to be fullscreen on, and leave the panel;
+- when a window goes, the next one is looked for among views on the output it
+  lived on, finds none, and what was behind it (the game behind the in-game
+  menu) stays hidden.
+
+weston.ini's [shell] home-output names the output every window lives on, by
+the name of its [output] section. New windows and fullscreen requests go there
+whatever else is asked. The next window to show is looked for by the output
+each window was given, with or without a home output.
+
+Without home-output only the last of the three changes, and with outputs that
+don't overlap a view's output is the one its window was given.
+---
+--- a/kiosk-shell/kiosk-shell.c	2026-12-22 19:21:49
++++ b/kiosk-shell/kiosk-shell.c	2026-12-22 19:22:32
+@@ -237,7 +237,24 @@
+ 	return NULL;
+ }
+ 
++/* The output named in weston.ini's [shell] home-output, once it is there:
++ * every window lives on it. NULL without one. */
+ static struct weston_output *
++kiosk_shell_get_home_output(struct kiosk_shell *shell)
++{
++	struct kiosk_shell_output *shoutput;
++
++	if (!shell->home_output)
++		return NULL;
++
++	wl_list_for_each(shoutput, &shell->output_list, link)
++		if (shoutput->output &&
++		    strcmp(shoutput->output->name, shell->home_output) == 0)
++			return shoutput->output;
++	return NULL;
++}
++
++static struct weston_output *
+ kiosk_shell_surface_find_best_output(struct kiosk_shell_surface *shsurf)
+ {
+ 	struct weston_output *output;
+@@ -249,6 +266,10 @@
+ 	if (shsurf->output)
+ 		return shsurf->output;
+ 
++	output = kiosk_shell_get_home_output(shsurf->shell);
++	if (output)
++		return output;
++
+ 	/* Check if we have a designated output for this app. */
+ 	app_id = weston_desktop_surface_get_app_id(shsurf->desktop_surface);
+ 	if (app_id) {
+@@ -304,6 +325,11 @@
+ kiosk_shell_surface_set_fullscreen(struct kiosk_shell_surface *shsurf,
+ 				   struct weston_output *output)
+ {
++	struct weston_output *home = kiosk_shell_get_home_output(shsurf->shell);
++
++	/* Not the output the client names, when there is a home output */
++	if (home)
++		output = home;
+ 	if (!output)
+ 		output = kiosk_shell_surface_find_best_output(shsurf);
+ 
+@@ -884,14 +910,16 @@
+ 			if (view == shsurf->view)
+ 				continue;
+ 
+-			/* pick views only on the same output */
+-			if (view->output != shsurf->output)
+-				continue;
+-
+ 			view_shsurf = get_kiosk_shell_surface(view->surface);
+ 			if (!view_shsurf)
+ 				continue;
+ 
++			/* pick windows only on the same output: the one they
++			 * live on, as a view that two outputs show has only
++			 * one of them as its own */
++			if (view_shsurf->output != shsurf->output)
++				continue;
++
+ 			if (!top_view)
+ 				top_view = view;
+ 
+@@ -1476,6 +1504,7 @@
+ 	kiosk_shell_destroy_surfaces_on_layer(&shell->overlay_layer);
+ 	free(shell->overlay_app_ids);
+ 	free(shell->overlay_titles);
++	free(shell->home_output);
+ 
+ 	wl_list_for_each_safe(shseat, shseat_next, &shell->seat_list, link) {
+ 		kiosk_shell_seat_destroy(shseat);
+@@ -1563,6 +1592,8 @@
+ 						 &shell->overlay_app_ids, NULL);
+ 		weston_config_section_get_string(section, "overlay-titles",
+ 						 &shell->overlay_titles, NULL);
++		weston_config_section_get_string(section, "home-output",
++						 &shell->home_output, NULL);
+ 	}
+ 
+ 	shell->desktop = weston_desktop_create(ec, &kiosk_shell_desktop_api,
+--- a/kiosk-shell/kiosk-shell.h	2026-12-22 19:21:49
++++ b/kiosk-shell/kiosk-shell.h	2026-12-22 19:22:32
+@@ -48,6 +48,9 @@
+ 	struct weston_layer overlay_layer;
+ 	char *overlay_app_ids;
+ 	char *overlay_titles;
++	/* weston.ini's [shell] home-output: the output every window lives on,
++	 * whatever other outputs show it as well */
++	char *home_output;
+ 
+ 	struct wl_list output_list;
+ 	struct wl_list seat_list;
