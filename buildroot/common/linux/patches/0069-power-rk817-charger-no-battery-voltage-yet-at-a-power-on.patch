@@ -1,0 +1,52 @@
+From: xylem
+Subject: [PATCH] power: supply: rk817-charger: don't take a missing battery
+ voltage at a power-on for an empty battery
+
+rk817_select_boot_soc() weighs three values at boot: the coulomb counter,
+the saved soc, and the table's soc for BAT_VOL. BAT_VOL is an average that
+starts from 0 when the PMIC powers on, and the driver reads it a fraction of
+a second later: a Miniloong Pocket 1 had 0.16 V and 0.43 V there after two
+power-ons, with 4.2 V and 4.0 V on the pack. That makes the table say 0%.
+
+With the counter and the saved soc in agreement the 0% is dropped, and
+nothing is wrong. With a pack that was charged while the system was off it
+is one of the two values that are kept: saved 20%, counter 90%, reads 10%.
+The floor for a pack whose charge neither of them saw does nothing either,
+for want of a voltage.
+
+So when BAT_VOL is below what the pack may be, take PWRON_VOL, which the
+PMIC measured at this same power-on. If that is no good either, leave the
+table out, which rk817_select_boot_soc() has a rule for. After a restart
+BAT_VOL is there and is used as before.
+
+[ xylem: over 0063 and 0068, and not upstream. ]
+---
+ drivers/power/supply/rk817_charger.c | 16 +++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/power/supply/rk817_charger.c b/drivers/power/supply/rk817_charger.c
+--- a/drivers/power/supply/rk817_charger.c
++++ b/drivers/power/supply/rk817_charger.c
+@@ -1014,8 +1014,20 @@
+ 			"boot: counter %d uAh, saved soc %d, fcc %d mAh, battery %d uV, off_cnt %d\n",
+ 			tmp > 0 ? ADC_TO_CHARGE_UAH(tmp, charger->res_div) : 0,
+ 			charger->soc, charger->fcc_mah, bat_uv, off_cnt);
+-		table_soc = power_supply_batinfo_ocv2cap(bat_info, bat_uv,
+-							 20) * 1000;
++
++		/*
++		 * xylem: BAT_VOL is an average that starts from 0 at a
++		 * power-on, and is still far below any battery here. Take
++		 * what the PMIC measured at the power-on, or no voltage at
++		 * all: a low one would count as an empty battery.
++		 */
++		if (bat_uv <= bat_info->voltage_min_design_uv)
++			bat_uv = charger->boot_voltage_uv;
++		if (bat_uv > bat_info->voltage_min_design_uv)
++			table_soc = power_supply_batinfo_ocv2cap(bat_info, bat_uv,
++								 20) * 1000;
++		else
++			table_soc = -ENODATA;
+ 		if (tmp > 0) {
+ 			boot_charge_mah = ADC_TO_CHARGE_UAH(tmp,
+ 							    charger->res_div) / 1000;

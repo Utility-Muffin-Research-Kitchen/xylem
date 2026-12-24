@@ -364,7 +364,7 @@ static void sweep(const char *what, bool in, int offset_uv)
 
 int main(void)
 {
-	int i, got, was;
+	int i, got, was, worst;
 
 	verbose = getenv("VERBOSE") != NULL;
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -416,6 +416,36 @@ int main(void)
 	saved(0);
 	got = boot();
 	result(near(got, was, 1), "charged while off, counter below zero, saved 0%%, voltage %d%%: reads %d%%", was, got);
+	/* A power-on, before the gauge has a voltage: BAT_VOL is an average that starts from 0 */
+	for (i = 0, worst = 0; i <= 100; i++) {
+		pack(i);
+		voltage(434210);
+		got = boot();
+		worst = abs(got - i) > worst ? abs(got - i) : worst;
+	}
+	result(worst <= 1, "power-on, no voltage yet: 0 to 100%% kept within a point (worst: %d)", worst);
+	pack(90);
+	saved(20000);
+	voltage(434210);
+	got = boot();
+	result(near(got, 90, 1), "charged while off, counter 90%%, saved 20%%, no voltage yet: reads %d%%", got);
+	pack(90);
+	counter(25);
+	saved(25000);
+	voltage(434210);
+	got = boot();
+	result(near(got, 90, 1), "charged while off, counter and saved 25%%, no voltage yet: reads %d%%", got);
+	pack(25);
+	saved(60000);
+	voltage(434210);
+	got = boot();
+	result(near(got, 25, 1), "drained while off, counter 25%%, saved 60%%, no voltage yet: reads %d%%", got);
+	pack(90);
+	saved(20000);
+	voltage(434210);
+	set16(0x6b, 0);
+	got = boot();
+	result(near(got, 90, 1), "charged while off, the same, and no power-on voltage either: reads %d%%", got);
 	pack(25);
 	charger(true, 2);
 	voltage(ocv_at(60));
