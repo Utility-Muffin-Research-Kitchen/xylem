@@ -52,4 +52,21 @@ while [ ! -S "$XDG/wayland-1" ] && [ $i -lt 400 ]; do
 	i=$((i + 1))
 done
 [ -S "$XDG/wayland-1" ] && xylem-mark weston-ready
+
+# The board's late modules (XYLEM_LATE_MODULES in /etc/xylem/board), once the
+# first frame is up: xylem-frame's watching half ends when it has stamped it
+# (10 s at most here). Drivers that would cost the boot if they started with
+# the kernel, like USB host on the RG DS Plus.
+late=$(. /etc/xylem/board 2> /dev/null; echo "${XYLEM_LATE_MODULES:-}")
+if [ -n "$late" ]; then
+	(
+		i=0
+		while pidof xylem-frame > /dev/null && [ $i -lt 200 ]; do
+			sleep 0.05
+			i=$((i + 1))
+		done
+		# shellcheck disable=SC2086
+		modprobe -a $late && xylem-mark late-modules
+	) &
+fi
 wait

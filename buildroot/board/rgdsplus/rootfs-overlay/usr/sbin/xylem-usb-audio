@@ -1,0 +1,48 @@
+#!/bin/sh
+# A USB sound card's sink (udev, 90-xylem-usb-audio.rules): on a USB card's
+# arrival, a PulseAudio sink named leaf_usb for it, beside leaf_speaker and
+# leaf_headphones (xylem.pa); on its departure, the sink unloaded again. One USB
+# sink, for the card that came last. The frontend routes to it by name.
+# The RG DS Plus's for now: the MLP1 has no USB host yet.
+#
+#   xylem-usb-audio add|remove CARD
+#
+# CARD is the ALSA card's number (udev's %n for controlC<n>). PulseAudio runs
+# as one system server (S50pulseaudio); pactl finds it by client.conf. Each call
+# is bounded, so udev is never held up by a server that doesn't answer.
+SINK=leaf_usb
+pa() { timeout -s KILL 3 pactl "$@" 2> /dev/null; }
+log() { echo "xylem-usb-audio: $*" > /dev/kmsg; }
+
+module_of() {
+	pa list short modules | awk -v s="sink_name=$SINK" 'index($0, s) { print $1; exit }'
+}
+
+action=$1 card=$2
+case $card in
+"" | *[!0-9]*) log "no card number: $card"; exit 1 ;;
+esac
+
+case $action in
+add)
+	name=$(cat "/proc/asound/card$card/id" 2> /dev/null)
+	old=$(module_of)
+	[ -z "$old" ] || pa unload-module "$old"
+	if pa load-module module-alsa-sink "device=hw:$card" "sink_name=$SINK" \
+		"sink_properties=device.description=USB-C" > /dev/null; then
+		log "card $card ($name): sink $SINK"
+	else
+		log "card $card ($name): couldn't load sink $SINK"
+		exit 1
+	fi
+	;;
+remove)
+	old=$(module_of)
+	[ -z "$old" ] || pa unload-module "$old"
+	log "card $card gone: sink $SINK unloaded"
+	;;
+*)
+	log "usage: xylem-usb-audio add|remove CARD"
+	exit 1
+	;;
+esac

@@ -23,3 +23,6 @@ XYLEM_USB_PORT="top USB-C port"
 # The device tree's name on the boot partition, which the boot script loads
 # and the updater writes a slot's copy of (/usr/sbin/xylem-update)
 XYLEM_DTB=rk3566-miniloong-pocket1.dtb
+# Modules nothing on the way to the first frame needs, loaded once that frame
+# is up (xylem-weston): a TV's sound (linux-mlp1.config, xylem-hdmi-audio)
+XYLEM_LATE_MODULES="snd-soc-hdmi-codec dw-hdmi-i2s-audio"

@@ -1234,6 +1234,7 @@
 };
 
 &usb2phy1_otg {
+	phy-supply = <&otg_switch>;
 	status = "okay";
 };
 
@@ -1261,7 +1262,9 @@
 	};
 };
 
-/* Disabled due to PM issues */
+/* On for USB-C headphones and other USB sound cards on the port marked OTG,
+   which run at full speed: OHCI's bus, not EHCI's. ROCKNIX had it off
+   ("PM issues"); two deep sleeps with an adapter in came back fine. */
 &usb_host0_ohci {
-	status = "disabled";
+	status = "okay";
 };
