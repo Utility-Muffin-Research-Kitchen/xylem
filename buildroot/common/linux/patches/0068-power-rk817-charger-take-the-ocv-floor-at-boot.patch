@@ -1,0 +1,72 @@
+From: Jacob Cook <jacobmcook1984@gmail.com>
+Subject: [PATCH] power: supply: rk817-charger: take the ocv floor at boot when
+ the counter and the saved soc are both below it
+
+When the pack charged while the system was powered off and neither the
+counter nor the save saw it, both are low and agree with each other. An
+RG DS Plus left powered off on a charger for 22 hours, then unplugged and
+started, read 25% with 4.255V on the pack (about 95% on the table) and
+stayed there.
+
+Off the charger, take the table's soc when the chosen one is a tenth of
+the pack below it. Under load the terminal voltage sits below the open
+circuit voltage, so the table still reads low; the next rested relax pair
+corrects the rest.
+
+Assisted-by: Claude:claude-opus-5-5
+
+[ xylem: adapted from "take the ocv floor when the saved soc is below it
+  too", BananaLinux's 5-mainline-rockchip-009 (Bananalinux/BananaLinux
+  8410f1c3b6, https://github.com/Bananalinux/BananaLinux). That one sits
+  on a boot choice that ROCKNIX and BananaLinux carry and that was replaced
+  upstream by rk817_select_boot_soc() (0063), which keeps the middle of the
+  three values and so picks 25% in the case above too. The check comes after
+  that choice here, and also covers a counter that reads invalid, where the
+  saved soc was taken as it is. The 22 hours are BananaLinux's report; xylem
+  hasn't repeated it. ]
+---
+ drivers/power/supply/rk817_charger.c | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/power/supply/rk817_charger.c b/drivers/power/supply/rk817_charger.c
+index 06911a4..dadae35 100644
+--- a/drivers/power/supply/rk817_charger.c
++++ b/drivers/power/supply/rk817_charger.c
+@@ -1014,6 +1014,8 @@ rk817_read_or_set_full_charge_on_boot(struct rk817_charger *charger,
+ 			"boot: counter %d uAh, saved soc %d, fcc %d mAh, battery %d uV, off_cnt %d\n",
+ 			tmp > 0 ? ADC_TO_CHARGE_UAH(tmp, charger->res_div) : 0,
+ 			charger->soc, charger->fcc_mah, bat_uv, off_cnt);
++		table_soc = power_supply_batinfo_ocv2cap(bat_info, bat_uv,
++							 20) * 1000;
+ 		if (tmp > 0) {
+ 			boot_charge_mah = ADC_TO_CHARGE_UAH(tmp,
+ 							    charger->res_div) / 1000;
+@@ -1029,15 +1031,25 @@ rk817_read_or_set_full_charge_on_boot(struct rk817_charger *charger,
+ 			 * under charge above it, making it a ceiling on any
+ 			 * saved soc that would displace the counter.
+ 			 */
+-			table_soc = power_supply_batinfo_ocv2cap(bat_info, bat_uv,
+-								 20) * 1000;
+-
+ 			charger->soc = rk817_select_boot_soc(charger, boot_soc,
+ 							     table_soc, charger->soc);
+ 		} else {
+ 			dev_dbg(charger->dev,
+ 				"coulomb counter invalid, keeping saved soc\n");
+ 		}
++
++		/*
++		 * xylem: the counter and the saved soc agree, and are both
++		 * low, when the pack charged while the system was off and
++		 * neither saw it. Off the charger the table is a floor, so
++		 * take it when the soc is a tenth of the pack below it.
++		 */
++		if (!charger->plugged_in && charger->soc < table_soc - 10000) {
++			dev_info(charger->dev,
++				 "soc %d is below what %d uV allows, taking %d\n",
++				 charger->soc, bat_uv, table_soc);
++			charger->soc = table_soc;
++		}
+ 	}
+ 
+ 	/*

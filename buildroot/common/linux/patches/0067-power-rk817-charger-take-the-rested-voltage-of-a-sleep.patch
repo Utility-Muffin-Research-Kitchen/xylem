@@ -1,0 +1,149 @@
+From: Jacob Cook <jacobmcook1984@gmail.com>
+Date: Wed, 3 Sep 2026 10:00:00 -0400
+Subject: [PATCH] power: supply: rk817-charger: take the rested voltage of a
+ sleep
+
+The coulomb counter is erratic while the system sleeps, and what could
+correct it is gone by the time the driver runs again: RELAX_STS clears as
+soon as the wakeup load exceeds the relax threshold, which is less than an
+idle UI draws. The update flags of the rested voltage pair do stay set.
+
+So clear them at suspend. A pair with its flags set after the resume was
+then latched during this sleep: recalibrate from it without demanding a
+live RELAX_STS.
+
+Signed-off-by: Jacob Cook <jacobmcook1984@gmail.com>
+
+[ xylem: adapted from "Correct the gauge across system sleep", which
+  ROCKNIX carries (https://github.com/ROCKNIX/distribution, f03ec13520) and
+  BananaLinux took from there as its 5-mainline-rockchip-005. A form of it
+  was in V1 of the series in 0060 to 0066 and was taken out for V2, to be
+  tested more first. Changes:
+
+  - The other half is left out: a credit of time asleep times the charge
+    current. It reads high once the current tapers off, and 0066 already
+    has a charge that finished during the sleep read 100%.
+  - A pair is refused when the battery may have been charged after it was
+    latched. It would otherwise put the percentage back to where it was
+    before the charge.
+  - It runs in the monitor, which the resume starts at once, and not in the
+    resume callback, so a wake doesn't wait for the PMIC's I2C reads. A unit
+    that goes back to sleep before the monitor ran keeps its pair (Leaf
+    wakes every 90 minutes to look at the battery). ]
+---
+ drivers/power/supply/rk817_charger.c | 63 +++++++++++++++++++++++++++++++++---
+ 1 file changed, 58 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/rk817_charger.c b/drivers/power/supply/rk817_charger.c
+index 23347ed..06911a4 100644
+--- a/drivers/power/supply/rk817_charger.c
++++ b/drivers/power/supply/rk817_charger.c
+@@ -108,6 +108,14 @@ struct rk817_charger {
+ 	/* Retained for the ocv-capacity table the recalibration needs. */
+ 	struct power_supply_battery_info *bat_info;
+ 
++	/*
++	 * xylem: noted at suspend, for the monitor's first run after it.
++	 * While slept is set, the relax update flags were cleared then.
++	 */
++	bool slept;
++	bool slept_plugged_in;
++	int slept_charge_uah;
++
+ 	/* Values updated periodically by driver for display. */
+ 	int charge_now_uah;
+ 	int volt_avg_uv;
+@@ -371,14 +379,20 @@ static int rk817_bat_voltage_uv(struct rk817_charger *charger, unsigned int reg)
+ /*
+  * Voltage the gauge latched while the battery was resting. Relax mode only
+  * samples below RELAX_THRE_CUR, so this is a true open circuit voltage with
+- * no resistance term. Returns 0 unless the battery is resting now and the
+- * latched pair is inside the pack's design range.
++ * no resistance term. The update flags are cleared at init and at suspend, so
++ * a pair with them set postdates the last of those; live_only also requires
++ * the battery to be resting now. Returns 0 if there is no such pair inside
++ * the pack's design range.
+  */
+-static int rk817_bat_relax_voltage_uv(struct rk817_charger *charger)
++static int rk817_bat_relax_voltage_uv(struct rk817_charger *charger,
++				      bool live_only)
+ {
+-	unsigned int need = RK817_RELAX_STS | RK817_RELAX_VOL_UPD;
++	unsigned int need = RK817_RELAX_VOL_UPD;
+ 	int relax1_uv, relax2_uv, ret, sts, vol;
+ 
++	if (live_only)
++		need |= RK817_RELAX_STS;
++
+ 	ret = regmap_read(charger->rk808->regmap, RK817_GAS_GAUGE_GG_STS, &sts);
+ 	if (ret < 0 || (sts & need) != need)
+ 		return 0;
+@@ -499,7 +513,7 @@ static void rk817_read_props(struct rk817_charger *charger)
+ 		charger->charger_input_volt_avg_uv = 0;
+ 	}
+ 
+-	charger->relax_voltage_uv = rk817_bat_relax_voltage_uv(charger);
++	charger->relax_voltage_uv = rk817_bat_relax_voltage_uv(charger, true);
+ 
+ 	/* Calibrate battery capacity and soc. */
+ 	rk817_bat_calib_cap(charger);
+@@ -1230,6 +1244,24 @@ static int rk817_battery_init(struct rk817_charger *charger,
+ 	return 0;
+ }
+ 
++/*
++ * xylem: a pair latched early in a sleep says nothing about a battery that was
++ * charged later in it, so tell whether it may have been: the charger is in, or
++ * was at suspend, or the counter went up by more than 1%.
++ */
++static bool rk817_bat_charged_asleep(struct rk817_charger *charger)
++{
++	unsigned int sts;
++
++	if (charger->slept_plugged_in ||
++	    regmap_read(charger->rk808->regmap, RK817_SYS_STS, &sts) ||
++	    (sts & RK817_PLUG_IN_STS))
++		return true;
++
++	return charger->charge_now_uah - charger->slept_charge_uah >
++	       charger->fcc_mah * 10;
++}
++
+ static void rk817_charging_monitor(struct work_struct *work)
+ {
+ 	struct rk817_charger *charger;
+@@ -1240,6 +1272,12 @@ static void rk817_charging_monitor(struct work_struct *work)
+ 
+ 	old_status = rk817_bat_status(charger);
+ 	rk817_read_props(charger);
++	if (charger->slept) {
++		charger->slept = false;
++		if (!charger->relax_voltage_uv && !rk817_bat_charged_asleep(charger))
++			charger->relax_voltage_uv =
++				rk817_bat_relax_voltage_uv(charger, false);
++	}
+ 	rk817_bat_ocv_recalibrate(charger);
+ 	if (rk817_bat_status(charger) != old_status)
+ 		power_supply_changed(charger->bat_ps);
+@@ -1436,6 +1474,21 @@ static int __maybe_unused rk817_suspend(struct device *dev)
+ 
+ 	cancel_delayed_work_sync(&charger->work);
+ 
++	/*
++	 * Any relax pair found after this sleep will postdate this suspend.
++	 * slept is still set if the unit went back to sleep before the monitor
++	 * ran: keep the pair and what was noted for it.
++	 */
++	if (!charger->slept) {
++		charger->slept = true;
++		charger->slept_plugged_in = false;
++		charger->slept_charge_uah = charger->charge_now_uah;
++		regmap_write_bits(charger->rk808->regmap, RK817_GAS_GAUGE_GG_STS,
++				  RK817_RELAX_VOL_UPD, 0);
++	}
++	if (charger->plugged_in)
++		charger->slept_plugged_in = true;
++
+ 	return 0;
+ }
+ 

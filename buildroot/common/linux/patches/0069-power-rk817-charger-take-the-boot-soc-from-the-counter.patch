@@ -1,0 +1,143 @@
+From: xylem
+Subject: [PATCH] power: supply: rk817-charger: take the boot soc from the
+ counter
+
+0063 made the soc at boot a choice of three: the coulomb counter, the saved
+soc, and the table's soc for BAT_VOL. It drops the one furthest off and
+averages the other two. Two things go wrong with that.
+
+BAT_VOL is an average that the PMIC refreshes once a second and starts from
+0 when it powers on. At the probe a Miniloong Pocket 1 had 1.963 V there and
+an RG DS Plus 0.015 V, with 4.1 V on both packs, so the table says 0%.
+
+And the counter is the one that is right after a charge while the system was
+off. Both units, an hour on the charger while off: the MLP1 saved 63.5% and
+its counter says 95.7%, the RG DS Plus 56.9% and 89.1%, and the voltage at
+the power-on agrees with the counters. With the choice of three they read
+80% and 73%; 20% charged to 90% can read 10%. 7.1.2 reads all of these right,
+as its off counter stays 0 on the charger.
+
+So take the counter, as 7.1.2 does after a restart and Rockchip's driver at
+every boot, and the saved soc when the counter reads invalid. The counter
+also held over a night off (6 hours, 2 and 4 mAh lower) and over restarts.
+
+The floor from 0068 stays, for a charge the counter didn't see. When BAT_VOL
+isn't there yet it takes PWRON_VOL, which the PMIC measured at this same
+power-on. That has next to no load on it, so the soc has to be a quarter of
+the pack below it now, not a tenth.
+
+[ xylem: over 0063 and 0068, and not upstream. ]
+---
+ drivers/power/supply/rk817_charger.c | 73 +++-----
+ 1 file changed, 14 insertions(+), 59 deletions(-)
+
+diff --git a/drivers/power/supply/rk817_charger.c b/drivers/power/supply/rk817_charger.c
+--- a/drivers/power/supply/rk817_charger.c
++++ b/drivers/power/supply/rk817_charger.c
+@@ -897,55 +897,12 @@
+ 					 (ocv_soc * charger->fcc_mah) / 100000);
+ 	rk817_record_battery_nvram_values(charger);
+ }
+-
+-/*
+- * Since we cannot perfectly control the bootloader, we cannot trust the
+- * POWERON_VOL value. Instead, we have to guess with what we have available;
+- * the state of charge saved to NVRAM, the SoC reported by the gauge, and
+- * a lookup of the battery voltage against the OCV table. None of these will
+- * give us a true value of the state of charge, but it should ensure what we
+- * report to userspace is "slightly correct" until we can get an OCV value or
+- * we hit the charge_term_current_ua where we can stop guessing. If we have
+- * only the NVRAM value and the SoC from the gauge, use the NVRAM value if
+- * it's within 10% of the gauge SoC, otherwise use the gauge SoC. If we have
+- * all 3 values, sort them and keep the middle value. Then, drop the first
+- * or 3rd value (whichever is further away) and average the remaining 2 values.
+- */
+-static int rk817_select_boot_soc(struct rk817_charger *charger, int gauge_soc,
+-				 int table_soc, int nvram_soc)
+-{
+-	int soc[3];
+ 
+-	if (table_soc < 0) {
+-		if (abs(gauge_soc - nvram_soc) >= 10000)
+-			return gauge_soc;
+-		return nvram_soc;
+-	}
+-
+-	/* Sort the values so we can drop the outlier */
+-	soc[0] = gauge_soc;
+-	soc[1] = table_soc;
+-	soc[2] = nvram_soc;
+-
+-	if (soc[0] > soc[1])
+-		swap(soc[0], soc[1]);
+-	if (soc[1] > soc[2])
+-		swap(soc[1], soc[2]);
+-	if (soc[0] > soc[1])
+-		swap(soc[0], soc[1]);
+-
+-	/* Drop whichever end is further from the middle and average the rest. */
+-	if (soc[1] - soc[0] > soc[2] - soc[1])
+-		return (soc[1] + soc[2]) / 2;
+-
+-	return (soc[0] + soc[1]) / 2;
+-}
+-
+ static int
+ rk817_read_or_set_full_charge_on_boot(struct rk817_charger *charger,
+ 				struct power_supply_battery_info *bat_info)
+ {
+-	int ret, reg, tmp, off_cnt, bat_uv, boot_soc, table_soc;
++	int ret, reg, tmp, off_cnt, bat_uv, table_soc;
+ 	struct rk808 *rk808 = charger->rk808;
+ 	u32 boot_charge_mah;
+ 	bool first_boot;
+@@ -1014,6 +971,14 @@
+ 			"boot: counter %d uAh, saved soc %d, fcc %d mAh, battery %d uV, off_cnt %d\n",
+ 			tmp > 0 ? ADC_TO_CHARGE_UAH(tmp, charger->res_div) : 0,
+ 			charger->soc, charger->fcc_mah, bat_uv, off_cnt);
++
++		/*
++		 * xylem: BAT_VOL is an average that starts from 0 at a
++		 * power-on, and is anywhere below the battery's here. Take
++		 * what the PMIC measured at the power-on.
++		 */
++		if (bat_uv <= bat_info->voltage_min_design_uv)
++			bat_uv = charger->boot_voltage_uv;
+ 		table_soc = power_supply_batinfo_ocv2cap(bat_info, bat_uv,
+ 							 20) * 1000;
+ 		if (tmp > 0) {
+@@ -1021,18 +986,7 @@
+ 							    charger->res_div) / 1000;
+ 			if (boot_charge_mah > charger->fcc_mah)
+ 				boot_charge_mah = charger->fcc_mah;
+-			boot_soc = boot_charge_mah * 100000 / charger->fcc_mah;
+-
+-			/*
+-			 * The gauge re-derives this count from its own ocv
+-			 * model while the pack rests, so bound it with the ocv
+-			 * table: under load the terminal voltage sits below the
+-			 * open circuit voltage, making the table a floor, and
+-			 * under charge above it, making it a ceiling on any
+-			 * saved soc that would displace the counter.
+-			 */
+-			charger->soc = rk817_select_boot_soc(charger, boot_soc,
+-							     table_soc, charger->soc);
++			charger->soc = boot_charge_mah * 100000 / charger->fcc_mah;
+ 		} else {
+ 			dev_dbg(charger->dev,
+ 				"coulomb counter invalid, keeping saved soc\n");
+@@ -1041,10 +995,11 @@
+ 		/*
+ 		 * xylem: the counter and the saved soc agree, and are both
+ 		 * low, when the pack charged while the system was off and
+-		 * neither saw it. Off the charger the table is a floor, so
+-		 * take it when the soc is a tenth of the pack below it.
++		 * neither saw it. Take the table's then, off the charger and
++		 * when the soc is a quarter of the pack below it: right after
++		 * a charge the voltage alone can say 20% too much.
+ 		 */
+-		if (!charger->plugged_in && charger->soc < table_soc - 10000) {
++		if (!charger->plugged_in && charger->soc < table_soc - 25000) {
+ 			dev_info(charger->dev,
+ 				 "soc %d is below what %d uV allows, taking %d\n",
+ 				 charger->soc, bat_uv, table_soc);
