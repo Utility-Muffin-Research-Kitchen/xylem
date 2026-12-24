@@ -362,9 +362,28 @@ static void sweep(const char *what, bool in, int offset_uv)
 	result(abs(worst) <= 1, "%s: 0 to 100%% kept within a point (worst: %d%% read %d%%)", what, at, said);
 }
 
+/* A power-on: what the counter says, whatever BAT_VOL reads that early */
+static void power_on(const char *what, double soc, double count, int pwron_uv, bool in)
+{
+	int mv, got, worst = count;
+
+	for (mv = 15; mv < pwron_uv / 1000; mv += 15) {
+		pack(count);
+		saved(soc * 1000);
+		charger(in, in ? 2 : 0);
+		set16(0x6b, raw_of(pwron_uv));
+		pmic.r[0x6f] = 0;
+		voltage(mv * 1000);
+		got = boot();
+		if (!near(got, count, near(worst, count, 0.01) ? 0 : abs(worst - (int)count)))
+			worst = got;
+	}
+	result(near(worst, count, 1), "%s: reads %d%% at worst", what, worst);
+}
+
 int main(void)
 {
-	int i, got, was, worst;
+	int i, got, was;
 
 	verbose = getenv("VERBOSE") != NULL;
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -416,36 +435,28 @@ int main(void)
 	saved(0);
 	got = boot();
 	result(near(got, was, 1), "charged while off, counter below zero, saved 0%%, voltage %d%%: reads %d%%", was, got);
-	/* A power-on, before the gauge has a voltage: BAT_VOL is an average that starts from 0 */
-	for (i = 0, worst = 0; i <= 100; i++) {
-		pack(i);
-		voltage(434210);
-		got = boot();
-		worst = abs(got - i) > worst ? abs(got - i) : worst;
-	}
-	result(worst <= 1, "power-on, no voltage yet: 0 to 100%% kept within a point (worst: %d)", worst);
-	pack(90);
-	saved(20000);
-	voltage(434210);
-	got = boot();
-	result(near(got, 90, 1), "charged while off, counter 90%%, saved 20%%, no voltage yet: reads %d%%", got);
+	/*
+	 * A power-on. BAT_VOL is an average that starts from 0 there, so it can
+	 * be anything up to the battery's voltage: the worst of all of them.
+	 */
+	power_on("power-on after hours off, saved and counter 60%", 60, 60, ocv_at(60), false);
+	power_on("charged while off, saved 20%, counter 90%", 20, 90, ocv_at(90), false);
+	power_on("the same, on the charger still", 20, 90, ocv_at(90) + 80000, true);
+	power_on("charged while off, saved 20%, counter 40%, on the charger still", 20, 40, ocv_at(40) + 130000, true);
+	power_on("a short charge while off, saved 63%, counter 71%", 63, 71, ocv_at(71) + 20000, false);
+	power_on("charged while off, saved 63%, counter 76%, just unplugged", 63, 76, ocv_at(76) + 60000, false);
+	power_on("drained while off, saved 60%, counter 25%", 60, 25, ocv_at(25), false);
+	/* What a unit of each had after an hour of it, 2026-12-24 */
+	if (!strcmp(BOARD, "mlp1"))
+		power_on("a unit's: saved 64%, counter 96%, 4.164 V", 63.5, 95.7, 4164000, false);
+	else
+		power_on("a unit's: saved 57%, counter 89%, 4.190 V", 56.9, 89.1, 4190000, false);
 	pack(90);
 	counter(25);
 	saved(25000);
-	voltage(434210);
+	voltage(15000);
 	got = boot();
-	result(near(got, 90, 1), "charged while off, counter and saved 25%%, no voltage yet: reads %d%%", got);
-	pack(25);
-	saved(60000);
-	voltage(434210);
-	got = boot();
-	result(near(got, 25, 1), "drained while off, counter 25%%, saved 60%%, no voltage yet: reads %d%%", got);
-	pack(90);
-	saved(20000);
-	voltage(434210);
-	set16(0x6b, 0);
-	got = boot();
-	result(near(got, 90, 1), "charged while off, the same, and no power-on voltage either: reads %d%%", got);
+	result(near(got, 90, 1), "charged while off, seen by neither (25%%), no voltage yet: reads %d%%", got);
 	pack(25);
 	charger(true, 2);
 	voltage(ocv_at(60));
