@@ -153,10 +153,12 @@
 	status = "disabled";
 };
 
-/* No sound over HDMI: its card would sit in deferred probe at every boot */
-&hdmi_sound {
-	status = "disabled";
-};
+/*
+ * The TV's sound card, &hdmi_sound on &i2s0_8ch, is on as ROCKNIX has it. Its
+ * codec is in modules that are loaded after the first frame
+ * (XYLEM_LATE_MODULES in /etc/xylem/board); until then the card sits in
+ * deferred probe, which holds nothing up.
+ */
 
 /*
  * The LED ring (AW20036 on i2c1): disabled so no kernel driver binds and

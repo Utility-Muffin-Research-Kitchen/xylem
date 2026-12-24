@@ -1,0 +1,4 @@
+# The HDMI port's sound card, there once its modules are loaded
+# (XYLEM_LATE_MODULES): with a TV on since the start its sink, leaf_hdmi, can
+# only be made now (/usr/sbin/xylem-hdmi-audio).
+SUBSYSTEM=="sound", KERNEL=="controlC[0-9]*", ACTION=="add", ATTRS{id}=="HDMI", RUN+="/usr/sbin/xylem-hdmi-audio"

@@ -1,0 +1,92 @@
+#!/bin/sh
+# xylem-hdmi-audio: the TV's sound, a PulseAudio sink named leaf_hdmi that is
+# there while a TV shows the picture (/run/xylem/display/hdmi-active isn't
+# "off") and says it can play sound, and at no other time. The frontend routes
+# to it by name, as to leaf_usb. The sound card itself says nothing about a TV:
+# it stays for as long as its modules are loaded.
+#
+# /run/xylem/display/hdmi-audio says the same in one line, for a frontend that
+# watches: the sink's name while it is there, else "off".
+#
+# No arguments: it looks at how things are and makes or drops the sink to
+# match. Run at each change that may matter: by Weston's module when a TV comes
+# or goes (xylem-outputs), by udev when the card appears
+# (90-xylem-hdmi-audio.rules), and by S50pulseaudio, since a sound server that
+# was started again has only xylem.pa's sinks.
+#
+# 48 kHz, which every TV with sound takes. Never PulseAudio's default by
+# itself: a sink of class "sound" would be, over the headphones too
+# (pa_device_init_priority). Each call is bounded, as PulseAudio may hang.
+SINK=leaf_hdmi
+CARD=HDMI
+RUN=/run/xylem
+TELL=$RUN/display/hdmi-audio
+
+pa() { timeout -s KILL 3 pactl "$@" 2> /dev/null; }
+log() { echo "xylem-hdmi-audio: $*" > /dev/kmsg; }
+
+tell() {
+	mkdir -p $RUN/display
+	echo "$1" > $TELL.new && mv $TELL.new $TELL
+}
+
+module_of() {
+	pa list short modules | awk -v s="sink_name=$SINK" 'index($0, s) { print $1; exit }'
+}
+
+# The TV's EDID has a CTA-861 block whose "basic audio" bit is set. A monitor
+# without speakers shows the picture and gets no sink.
+tv_plays() {
+	c=$(sed -n 's/^XYLEM_HDMI_CONNECTOR=//p' /etc/xylem/board | tr -d '"')
+	hexdump -v -e '128/1 "%u " "\n"' /sys/class/drm/card[0-9]-"${c:-none}"/edid 2> /dev/null |
+		awk '$1 == 2 && int($4 / 64) % 2 { f = 1 } END { exit !f }'
+}
+
+wanted() {
+	active=
+	[ -f $RUN/display/hdmi-active ] && read -r active _ < $RUN/display/hdmi-active
+	case $active in
+	tv | both) [ -e /proc/asound/$CARD ] && tv_plays ;;
+	*) return 1 ;;
+	esac
+}
+
+# One at a time, and each looks anew once it is its turn: the last one leaves
+# what is right
+exec 9> $RUN/hdmi-audio.lock
+flock 9
+
+n=0
+while ! pa info > /dev/null; do
+	# Nothing to do without a sound server; it calls this when it starts
+	pidof pulseaudio > /dev/null || { tell off; exit 0; }
+	[ $n -lt 20 ] || { log "PulseAudio doesn't answer"; exit 1; }
+	usleep 250000
+	n=$((n + 1))
+done
+
+old=$(module_of)
+if wanted; then
+	[ -z "$old" ] || { tell $SINK; exit 0; }
+	tell off
+	n=0
+	# The card is busy for a moment after a sink on it was dropped
+	until pa load-module module-alsa-sink "device=hw:$CARD" "sink_name=$SINK" \
+		rate=48000 channels=2 \
+		"sink_properties='device.description=HDMI device.class=hdmi'" > /dev/null ||
+		[ -n "$(module_of)" ]; do
+		n=$((n + 1))
+		if [ $n -ge 8 ] || ! wanted; then
+			log "couldn't make $SINK"
+			exit 1
+		fi
+		usleep 250000
+	done
+	tell $SINK
+	log "a TV with sound: $SINK"
+else
+	tell off
+	[ -n "$old" ] || exit 0
+	pa unload-module "$old"
+	log "no TV: $SINK dropped"
+fi
