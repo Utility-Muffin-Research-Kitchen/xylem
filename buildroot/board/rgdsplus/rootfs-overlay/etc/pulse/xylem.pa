@@ -9,6 +9,11 @@
 .fail
 load-module module-device-restore
 load-module module-stream-restore restore_device=false
+# Before the sinks, so it's unloaded after them: PulseAudio unloads in reverse
+# order, and as this module goes it wakes every sleeping sink. Loaded last, it
+# started both amplifiers at every shutdown just before their sink closed, and
+# with the clock gone they held PulseAudio, and so a restart, for over 3 s.
+load-module module-suspend-on-idle
 .nofail
 load-module module-alsa-sink device=hw:aw88166 sink_name=leaf_speaker control=LeafSoftwareVolume sink_properties=device.description=Speaker
 load-module module-alsa-sink device=hw:rk817hp sink_name=leaf_headphones control=LeafSoftwareVolume sink_properties=device.description=Headphones
@@ -18,4 +23,3 @@ set-default-sink leaf_speaker
 .fail
 load-module module-native-protocol-unix socket=/run/pulse/native auth-anonymous=1
 load-module module-always-sink
-load-module module-suspend-on-idle
