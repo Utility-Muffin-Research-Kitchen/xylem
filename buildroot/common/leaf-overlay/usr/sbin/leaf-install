@@ -9,6 +9,13 @@
 #                         do; 2: a zip was there and wasn't installed (the
 #                         screen and xylem.log say why); 3: busy or no card
 #   leaf-install recover  only finish or undo an interrupted install
+#   leaf-install takes ZIP
+#                         install nothing, only say whether the zip at the path
+#                         ZIP, which isn't on the card (the image's own), would
+#                         replace the Leaf there. Exit 0: yes; 1: no, it's no
+#                         newer, or not for this board or xylem; 2: it's newer,
+#                         but the card lacks room for its copy and the install,
+#                         by the MB on stdout; 3: busy or no card
 #
 # The zip is Leaf's `make xylem-zip`, at the root of the LEAF drive, named
 # Leaf-VERSION-xylem-BOARD.zip (anything after BOARD, such as a browser's
@@ -413,6 +420,35 @@ candidates() {
 
 # ── Installing ──────────────────────────────────────────────────────────────
 
+# Room for the unpacked tree of the zip at $1 beside the installed one: every
+# file takes whole clusters. Sets $total (bytes), $entries, and $need and $free
+# (KiB).
+room() {
+	mkdir -p "$RUN"
+	list=$RUN/install-list
+	unzip -l "$1" > "$list" 2> /dev/null
+	total=$(tail -n 1 "$list" | awk '{ print $1 }')
+	entries=$(tail -n 1 "$list" | awk '{ print $2 }')
+	need=$(( (${total:-0} + ${entries:-0} * CLUSTER) / 1024 + 16384 ))
+	free=$(df -Pk "$CARD" | awk 'NR == 2 { print $4 }')
+	free=${free:-0}
+}
+
+# leaf-install takes ZIP
+takes() {
+	rel=$(unzip -p "$1" "$RELEASE" 2> /dev/null)
+	build=$(echo "$rel" | field build)
+	case $build in ""|*[!0-9]*) return 1 ;; esac
+	[ "$(echo "$rel" | field platform)" = "$PLATFORM" ] || return 1
+	[ "$build" -gt "$(installed_build)" ] || return 1
+	xylem_ok "$(echo "$rel" | sed -n 's/^min_xylem_version=//p' | head -n 1)" || return 1
+	room "$1"
+	need=$((need + $(size_of "$1") / 1024 + 1))
+	[ "$free" -lt "$need" ] || return 0
+	echo $(( (need - free) / 1024 + 1 ))
+	return 2
+}
+
 # The bar until unzip's status is in $1: how much of the unpacked tree ($2
 # KiB, clusters counted) is on the card, every POLL_US. Not from unzip's own
 # lines: piped, it writes them in 4 KiB blocks.
@@ -436,17 +472,8 @@ install() {
 	rel=$(unzip -p "$zip" "$RELEASE" 2> /dev/null)
 	version=$(echo "$rel" | field version)
 	label="Leaf ${version:-$build}"
-	mkdir -p "$RUN"
-	list=$RUN/install-list
-
-	# Room for the unpacked tree beside the installed one: every file takes
-	# whole clusters
-	unzip -l "$zip" > "$list" 2> /dev/null
-	total=$(tail -n 1 "$list" | awk '{ print $1 }')
-	entries=$(tail -n 1 "$list" | awk '{ print $2 }')
-	need=$(( (${total:-0} + ${entries:-0} * CLUSTER) / 1024 + 16384 ))
-	free=$(df -Pk "$CARD" | awk 'NR == 2 { print $4 }')
-	if [ "${free:-0}" -lt "$need" ]; then
+	room "$zip"
+	if [ "$free" -lt "$need" ]; then
 		more=$(( (need - free) / 1024 + 1 ))
 		skip "$name"
 		log "$name: needs $((need / 1024)) MiB free, the card has $((free / 1024)) MiB"
@@ -505,6 +532,7 @@ install() {
 main() {
 	mountpoint -q "$CARD" 2> /dev/null || [ -n "${LEAF_CARD:-}" ] || return 3
 	mkdir -p "$RUN"
+	[ "${1:-}" != takes ] || { takes "${2:-}"; return; }
 	recover || return 3
 	[ "${1:-}" != recover ] || return 0
 	have=$(installed_build)
