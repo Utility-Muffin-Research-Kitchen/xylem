@@ -1,0 +1,69 @@
+From: Kevin Vranken <29517264+Helaas@users.noreply.github.com>
+Subject: [PATCH] init: wait for processes to exit, not a fixed second
+
+On reboot, poweroff and halt init sleeps a second after SIGTERM and another
+after SIGKILL, however soon the processes are gone. Wait for them instead,
+and go on when none is left.
+
+Every process descends from init, and init inherits those whose parent exits
+first, so wait() answering ECHILD means nobody is left. That needs no /proc,
+which the shutdown actions may have unmounted. Kernel threads are kthreadd's
+children and don't count.
+
+A process that won't exit gets what it got before: about a second to act on
+SIGTERM, then SIGKILL, then about a second at most to go.
+
+The second pause was also there for the last message to reach a serial
+console. xylem's kernel has none (the debug UART isn't wired).
+
+Not upstream.
+---
+diff --git a/init/init.c b/init/init.c
+--- a/init/init.c
++++ b/init/init.c
+@@ -730,13 +730,34 @@
+ #endif
+ }
+ 
++/* Wait until every process we signaled has exited, for about a second at most
++ * (we used to sleep one). We are the ancestor of them all, and inherit those
++ * whose parent exits first: when we have no children, nobody is left.
++ * (Kernel threads don't count, they are kthreadd's children.)
++ */
++static void wait_for_all_to_exit(void)
++{
++	int i;
++
++	for (i = 0; i < 100; i++) {
++		pid_t wpid;
++
++		do
++			wpid = wait_any_nohang(NULL);
++		while (wpid > 0);
++		if (wpid < 0) /* ECHILD */
++			return;
++		msleep(10);
++	}
++}
++
+ static void pause_and_low_level_reboot(unsigned magic) NORETURN;
+ static void pause_and_low_level_reboot(unsigned magic)
+ {
+ 	pid_t pid;
+ 
+-	/* Allow time for last message to reach serial console, etc */
+-	sleep1();
++	/* Let the processes which got SIGKILL go */
++	wait_for_all_to_exit();
+ 
+ 	/* We have to fork here, since the kernel calls do_exit(EXIT_SUCCESS)
+ 	 * in linux/kernel/sys.c, which can cause the machine to panic when
+@@ -768,7 +789,7 @@
+ 	kill(-1, SIGTERM);
+ 	message(L_CONSOLE, "Sent SIG%s to all processes", "TERM");
+ 	sync();
+-	sleep1();
++	wait_for_all_to_exit();
+ 
+ 	kill(-1, SIGKILL);
+ 	message(L_CONSOLE, "Sent SIG%s to all processes", "KILL");
