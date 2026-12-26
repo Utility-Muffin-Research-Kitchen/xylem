@@ -823,6 +823,13 @@
 			rockchip,resistor-sense-micro-ohms = <10000>;
 			rockchip,sleep-enter-current-microamp = <150000>;
 			rockchip,sleep-filter-current-microamp = <100000>;
+			/*
+			 * xylem: the PMIC misses a cable that comes while
+			 * otg_switch is on, which is as long as USB host runs.
+			 * Above this voltage there is one: the switch gives out
+			 * the boost's 4.7 V (kernel patch 0070).
+			 */
+			xylem,otg-cable-microvolt = <4850000>;
 		};
 	};
 
