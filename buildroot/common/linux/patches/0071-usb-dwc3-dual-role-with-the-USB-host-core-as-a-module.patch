@@ -1,0 +1,41 @@
+From: xylem
+Subject: [PATCH] usb: dwc3: dual role with the USB host core as a module
+
+The controller is built in, so the cable network is up as early as the kernel
+allows. For USB-C headphones on the MLP1's top port it has to be a host at
+times too, which Kconfig only offers with the whole USB host core built in.
+That core and xHCI aren't needed until an accessory comes, and a boot without
+one shouldn't read them off the card.
+
+Only one thing in dwc3's host half comes from that core: usb_hcd_is_primary_hcd(),
+a comparison of two pointers, in a callback that xHCI's platform driver makes.
+Written out here, dwc3 needs nothing of it: becoming a host adds the
+"xhci-hcd" platform device, and the driver for that may load whenever it
+likes.
+---
+--- a/drivers/usb/dwc3/Kconfig
++++ b/drivers/usb/dwc3/Kconfig
+@@ -44,7 +44,7 @@
+ 
+ config USB_DWC3_DUAL_ROLE
+ 	bool "Dual Role mode"
+-	depends on ((USB=y || USB=USB_DWC3) && (USB_GADGET=y || USB_GADGET=USB_DWC3))
++	depends on (USB && (USB_GADGET=y || USB_GADGET=USB_DWC3))
+ 	help
+ 	  This is the default mode of working of DWC3 controller where
+ 	  both host and gadget features are enabled.
+--- a/drivers/usb/dwc3/host.c
++++ b/drivers/usb/dwc3/host.c
+@@ -68,7 +68,11 @@
+ 	struct platform_device *pdev;
+ 	struct dwc3 *dwc;
+ 
+-	if (!usb_hcd_is_primary_hcd(hcd))
++	/*
++	 * xylem: usb_hcd_is_primary_hcd(), written out: the one thing here that
++	 * lives in the USB host core, which is a module while this is built in
++	 */
++	if (hcd->primary_hcd && hcd != hcd->primary_hcd)
+ 		return;
+ 
+ 	pdev = to_platform_device(hcd->self.controller);

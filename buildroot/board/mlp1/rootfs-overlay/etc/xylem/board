@@ -21,3 +21,7 @@ XYLEM_USB_PORT="top USB-C port"
 # The device tree's name on the boot partition, which the boot script loads
 # and the updater writes a slot's copy of (/usr/sbin/xylem-update)
 XYLEM_DTB=rk3566-miniloong-pocket1.dtb
+# What lets accessories (USB-C headphones) have that port: 1 written to this file
+# once the first frame is up (xylem-weston; kernel patch 0072). Until then, and
+# in USB storage mode, the port is a computer's only.
+XYLEM_USB_HOST=/sys/bus/platform/devices/fe8a0000.usb2phy/usb_host

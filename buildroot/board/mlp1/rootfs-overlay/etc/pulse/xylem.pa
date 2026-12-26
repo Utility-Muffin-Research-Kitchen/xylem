@@ -11,5 +11,10 @@ load-module module-card-restore
 load-module module-alsa-card device_id=0 rate=48000
 load-module module-native-protocol-unix socket=/run/pulse/native auth-anonymous=1
 load-module module-default-device-restore
+# The default by name: without one, PulseAudio moves the sound to a USB card's
+# sink the moment that appears, at full level, before a frontend can set its own.
+.nofail
+set-default-sink alsa_output.0.stereo-fallback
+.fail
 load-module module-always-sink
 load-module module-suspend-on-idle

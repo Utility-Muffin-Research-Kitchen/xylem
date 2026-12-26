@@ -1,0 +1,8 @@
+# The top USB-C port changes roles (kernel patch 0072).
+#
+# Host, for an accessory: the USB drivers, loaded the first time one comes.
+SUBSYSTEM=="platform", KERNEL=="xhci-hcd.*", ACTION=="add", RUN+="/sbin/modprobe -a xhci-plat-hcd snd-usb-audio"
+# Device again: the gadget comes back by itself, unless something took it off
+# the port meanwhile (ADB turned on or off). Not for udevadm trigger's events, at
+# boot, which carry a SYNTH_UUID.
+SUBSYSTEM=="udc", ACTION=="add", ENV{SYNTH_UUID}=="", RUN+="/usr/sbin/xylem-usb port"

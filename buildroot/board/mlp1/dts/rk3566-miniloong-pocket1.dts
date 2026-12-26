@@ -122,15 +122,38 @@
 };
 
 /*
- * The USB-C port as a USB device only, for networking over the cable and USB
- * storage mode.
+ * The top USB-C port: a USB device for a computer (networking over the cable,
+ * USB storage mode), a host for an accessory such as USB-C headphones. The
+ * PHY's driver decides which (0072): VBUS from outside is a computer, always;
+ * its ID input low without any is an accessory, and only then does the port's
+ * own 5 V go on. Stock LoongOS goes by the same input (its tree: dr_mode "otg",
+ * the PHY as extcon).
  */
 &usb_host0_xhci {
-	dr_mode = "peripheral";
+	dr_mode = "otg";
 	phys = <&usb2phy0_otg>;
 	phy-names = "usb2-phy";
 	maximum-speed = "high-speed";
 	status = "okay";
+};
+
+/*
+ * The port's 5 V: a switch (GPIO0 C7, stock's typec-5v-en-gpio) behind the
+ * RK817's boost converter. ROCKNIX's tree gave it to the PHY's other port, which
+ * goes nowhere on this board.
+ */
+&usb2phy0_otg {
+	vbus-supply = <&vcc5v0_host>;
+};
+
+&usb2phy0_host {
+	/delete-property/ phy-supply;
+};
+
+/* USB's 5 V, not the 4.7 V the converter starts at (a port has 4.75 V at least) */
+&dcdc_boost {
+	regulator-min-microvolt = <5000000>;
+	regulator-max-microvolt = <5000000>;
 };
 
 /*
