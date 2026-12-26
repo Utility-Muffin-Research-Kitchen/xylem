@@ -9,7 +9,11 @@
 #    process throughout, and has each module once (off leaves them in);
 # 3. a stuck PulseAudio (SIGSTOP stands in for the hang): bluetooth on still
 #    exits 0, within 15 s, with a new PulseAudio that answers and has the
-#    modules, and the radio lock is free after;
+#    modules, and the radio lock is free after. On the RG DS Plus the USB sound
+#    card's sink, leaf_usb, is back too. With no USB card in, the headphone
+#    jack's card poses as one until the test ends: a usbid of its own in a copy
+#    of /proc/asound laid over the real one, and no leaf_headphones in the new
+#    PulseAudio, which would hold the card in its first seconds;
 # 4. S50pulseaudio stop takes a stuck PulseAudio down (SIGKILL after its 5 s).
 #
 #   scripts/test-radio-sound.sh host
@@ -102,6 +106,22 @@ check "the same PulseAudio" "[ \"\$(pidof pulseaudio)\" = $pid ]"
 check "each module once" "[ \$(count module-bluetooth-discover) = 1 ] && [ \$(count module-bluetooth-policy) = 1 ]"
 
 echo "== 3. a stuck PulseAudio: on starts it again"
+U=/usr/sbin/xylem-usb-audio posing=
+usb_sink() { mods | grep -q "sink_name=leaf_usb"; }
+if [ -x $U ]; then
+	if ! ls /proc/asound/card*/usbid > /dev/null 2>&1; then
+		posing=0
+		mkdir -p /tmp/asound
+		cp -r /proc/asound/. /tmp/asound/ 2> /dev/null
+		echo 0000:0000 > /tmp/asound/card$posing/usbid
+		mount --bind /tmp/asound /proc/asound
+		grep -v leaf_headphones /etc/pulse/xylem.pa > /tmp/xylem.pa
+		mount --bind /tmp/xylem.pa /etc/pulse/xylem.pa
+		echo "     no USB sound card in: card $posing poses as one"
+	fi
+	$U scan
+	check "leaf_usb is there before" usb_sink
+fi
 old=$(pidof pulseaudio)
 kill -STOP $old
 t=$(now); $R bluetooth on; rc=$?; took=$(since "$t")
@@ -110,7 +130,14 @@ check "on exits 0" "[ $rc = 0 ]"
 check "within 15 s ($took s)" "awk -v t=$took 'BEGIN { exit !(t < 15) }'"
 check "a new PulseAudio ($old, now $new)" "[ -n \"$new\" ] && [ \"$new\" != $old ]"
 check "it answers, with the modules" "answers && [ \$(count module-bluetooth-discover) = 1 ]"
+[ ! -x $U ] || check "leaf_usb is back" usb_sink
 check "the radio lock is free" "timeout 15 $R bluetooth off"
+if [ -n "$posing" ]; then
+	umount /proc/asound && rm -r /tmp/asound
+	umount /etc/pulse/xylem.pa && rm /tmp/xylem.pa
+	$U remove $posing
+	check "leaf_usb is gone with its card" "! usb_sink"
+fi
 
 echo "== 4. S50pulseaudio stop on a stuck PulseAudio"
 kill -STOP $(pidof pulseaudio)
@@ -120,6 +147,7 @@ $S start
 n=0
 while ! answers && [ $n -lt 50 ]; do usleep 100000; n=$((n + 1)); done
 check "started again" answers
+[ ! -x $U ] || $U scan
 
 [ "$was" = on ] && $R bluetooth on || $R bluetooth off
 echo "== $pass passed, $fail failed (Bluetooth $($R bluetooth status), as it was: $was)"

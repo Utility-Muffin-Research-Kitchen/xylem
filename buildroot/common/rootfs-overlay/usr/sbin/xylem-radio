@@ -145,6 +145,9 @@ pulse_restart() {
 	wait_for 20 sh -c '! pidof pulseaudio > /dev/null'
 	/etc/init.d/S50pulseaudio start 9>&-
 	wait_for 50 pa_up || { log "PulseAudio didn't come back"; return 1; }
+	# A USB sound card's sink isn't in xylem.pa: udev loads it (RG DS Plus)
+	[ ! -x /usr/sbin/xylem-usb-audio ] || /usr/sbin/xylem-usb-audio scan 9>&-
+	return 0
 }
 
 # PulseAudio's Bluetooth modules, loaded the first time Bluetooth comes on and
