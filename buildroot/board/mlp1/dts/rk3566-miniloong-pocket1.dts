@@ -41,6 +41,29 @@
 	};
 
 	/*
+	 * Deep sleep as stock's kernel asks BL31 for it (kernel patch 0053), and
+	 * as the RG DS Plus has it. Without this BL31 keeps to a fallback in which
+	 * the RK817 never gets its sleep signal, so none of the
+	 * regulator-state-mem settings in rk3566-miniloong.dtsi take effect.
+	 *
+	 * Both numbers are stock's (1.3.0.32 and 1.4.0.52). 0x5ec: the centre and
+	 * the CPUs' and logic's supplies off, the PMIC in low power, PLLs and the
+	 * 24 MHz oscillator off, the PMU on a 32 kHz clock of its own. Wakeup
+	 * 0x10: any GPIO0 interrupt, which covers the power key and the RTC's
+	 * alarm (both the RK817's interrupt, PA3).
+	 *
+	 * The clocks are UART2's, BL31's console. It prints there in every sleep
+	 * and waits for each letter, so the port must keep its clocks. 8250_dw,
+	 * which S12mlp1modules loads, gates them while the port is idle.
+	 */
+	rockchip-suspend {
+		compatible = "rockchip,pm-rk3568";
+		clocks = <&cru SCLK_UART2>, <&cru PCLK_UART2>;
+		rockchip,sleep-mode-config = <0x5ec>;
+		rockchip,wakeup-config = <0x10>;
+	};
+
+	/*
 	 * The rumble motor, as a force feedback input device ("pwm-vibrator"), as
 	 * on the RG DS Plus. 1 ms is ROCKNIX's period for it, and stock Leaf's.
 	 */
@@ -65,8 +88,12 @@
  * The RK817 cuts the power on poweroff. ROCKNIX's tree doesn't say so, and
  * without it Linux's poweroff fell to PSCI, which stopped the CPU and left
  * the PMIC on.
+ *
+ * pmic_pins puts GPIO0 PA2 on the PMIC's sleep signal, as stock does for a
+ * sleep: with it the RK817 takes the regulator-state-mem settings.
  */
 &rk817 {
+	pinctrl-0 = <&i2s1m0_mclk>, <&pmic_int_l>, <&pmic_pins>;
 	system-power-controller;
 };
 
