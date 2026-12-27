@@ -6,43 +6,80 @@
 # The RG DS Plus's for now: the MLP1 has no USB host yet.
 #
 #   xylem-usb-audio add|remove CARD
+#   xylem-usb-audio scan
 #
-# CARD is the ALSA card's number (udev's %n for controlC<n>). PulseAudio runs
+# CARD is the ALSA card's number (udev's %n for controlC<n>). scan is for a
+# PulseAudio that was started again (xylem-radio): the sink went with the old
+# one, and udev has no new event for a card that never left. PulseAudio runs
 # as one system server (S50pulseaudio); pactl finds it by client.conf. Each call
 # is bounded, so udev is never held up by a server that doesn't answer.
 SINK=leaf_usb
 pa() { timeout -s KILL 3 pactl "$@" 2> /dev/null; }
 log() { echo "xylem-usb-audio: $*" > /dev/kmsg; }
 
+# The sink's module: its number, and the card it plays on
 module_of() {
 	pa list short modules | awk -v s="sink_name=$SINK" 'index($0, s) { print $1; exit }'
 }
+card_of() {
+	pa list short modules | sed -n "/sink_name=$SINK/s/.*device=hw:\([0-9]*\).*/\1/p" | head -n 1
+}
+
+# A microphone or a webcam is a USB sound card too, with nothing to play on.
+# (/proc/asound/card*/pcm* isn't there to ask: SND_VERBOSE_PROCFS is off.)
+plays() { [ -e "/dev/snd/pcmC${1}D0p" ]; }
+
+add() {
+	name=$(cat "/proc/asound/card$1/id" 2> /dev/null)
+	plays "$1" || { log "card $1 ($name): nothing to play on"; return 0; }
+	old=$(module_of)
+	[ -z "$old" ] || pa unload-module "$old"
+	if pa load-module module-alsa-sink "device=hw:$1" "sink_name=$SINK" \
+		"sink_properties=device.description=USB-C" > /dev/null; then
+		log "card $1 ($name): sink $SINK"
+	else
+		log "card $1 ($name): couldn't load sink $SINK"
+		return 1
+	fi
+}
+
+# The USB card that came last and can play, if there is no sink yet.
+# snd-usb-audio gives each of its cards a usbid.
+scan() {
+	[ -z "$(module_of)" ] || return 0
+	for c in $(ls -t /dev/snd 2> /dev/null); do
+		case $c in controlC*) c=${c#controlC} ;; *) continue ;; esac
+		[ -e "/proc/asound/card$c/usbid" ] && plays "$c" || continue
+		add "$c"
+		return
+	done
+	return 0
+}
 
 action=$1 card=$2
-case $card in
-"" | *[!0-9]*) log "no card number: $card"; exit 1 ;;
+case $action in
+add | remove)
+	case $card in
+	"" | *[!0-9]*) log "no card number: $card"; exit 1 ;;
+	esac
+	;;
 esac
 
 case $action in
 add)
-	name=$(cat "/proc/asound/card$card/id" 2> /dev/null)
-	old=$(module_of)
-	[ -z "$old" ] || pa unload-module "$old"
-	if pa load-module module-alsa-sink "device=hw:$card" "sink_name=$SINK" \
-		"sink_properties=device.description=USB-C" > /dev/null; then
-		log "card $card ($name): sink $SINK"
-	else
-		log "card $card ($name): couldn't load sink $SINK"
-		exit 1
-	fi
+	add "$card"
 	;;
 remove)
-	old=$(module_of)
-	[ -z "$old" ] || pa unload-module "$old"
+	# Only the sink of the card that went: another one's stays
+	[ "$(card_of)" = "$card" ] || exit 0
+	pa unload-module "$(module_of)"
 	log "card $card gone: sink $SINK unloaded"
 	;;
+scan)
+	scan
+	;;
 *)
-	log "usage: xylem-usb-audio add|remove CARD"
+	log "usage: xylem-usb-audio add|remove CARD, scan"
 	exit 1
 	;;
 esac

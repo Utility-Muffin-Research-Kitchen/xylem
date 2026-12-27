@@ -12,7 +12,9 @@
 # Or a tester copies a Leaf zip (Leaf's `make xylem-zip`) to the card's LEAF
 # drive: before each start, /usr/sbin/leaf-install installs a zip there that's
 # newer than the Leaf on the card, with Weston off the panel so its progress
-# shows. With no Leaf and no zip, the screen says to copy one (xylem-screen).
+# shows. An image can carry a zip of its own, which goes to the card the first
+# time it starts there (seed_bundle). With no Leaf and no zip, the screen says to
+# copy one (xylem-screen).
 #
 #   leaf run             init's entry (inittab, respawn): one start, then it ends
 #                        when the session does, and init starts it again
@@ -75,30 +77,68 @@ installable() {
 	return 1
 }
 
-# A single-file image's own Leaf zip (LEAF_ZIP): with no Leaf on the card, it's
-# copied to the LEAF drive, as a tester's copy would be, and leaf-install takes
-# it from there. Once per card: the mark on the data partition, so a zip
-# leaf-install refused isn't copied again at every start. Under a hidden name
-# until it's all there, so the installer never sees half of it; a cut copy is
-# made again at the next start.
+# A single-file image's own Leaf zip (LEAF_ZIP): with no Leaf on the card, or an
+# older one (an image written over a card that was in use keeps its games
+# partition, Leaf included), it's copied to the LEAF drive, as a tester's copy
+# would be, and leaf-install takes it from there. Leaf's own rule for what is
+# older: the zip's build is newer, or the Leaf there came from no zip. Never
+# over a newer one, so an older image written back keeps the Leaf there.
+#
+# Once per card: the mark on the data partition, which writing the image makes
+# new, so a zip leaf-install refused isn't copied again at every start, and a
+# Leaf put there later is left alone. Without room for it over an older Leaf,
+# that one starts, the screen says so once, and each start looks again. Under a
+# hidden name until it's all there, so the installer never sees half of it; a
+# cut copy is made again at the next start.
 BUNDLE=/usr/share/xylem/leaf-bundle
 SEEDED=/data/xylem/leaf-bundle-copied
+NO_ROOM=/data/xylem/leaf-bundle-no-room
 seed_bundle() {
-	[ -e "$SEEDED" ] && return 0
+	[ -d "$BUNDLE" ] && [ ! -e "$SEEDED" ] || return 0
 	mountpoint -q "$CARD" || return 0
 	for z in "$BUNDLE/"[Ll]eaf*-xylem-"$PLATFORM"*.zip; do
 		[ -f "$z" ] || return 0
 		name=${z##*/}
+		# Copied there by hand already: leaf-install has it
+		[ ! -f "$CARD/$name" ] || return 0
+		if [ -f "$ENTRY" ]; then
+			# Without the data partition there is no once
+			mountpoint -q /data || return 0
+			more=$(/usr/sbin/leaf-install takes "$z")
+			case $? in
+			0) log "the Leaf on the card is older than the image's" ;;
+			1) mkdir -p "${SEEDED%/*}" && : > "$SEEDED"; return 0 ;;
+			2) bundle_no_room "$more"; return 0 ;;
+			*) return 0 ;;
+			esac
+			weston_stop
+		fi
 		log "copying the image's Leaf zip $name to the LEAF drive"
 		xylem-screen "Installing Leaf" "Getting Leaf ready..." > /dev/null 2>&1
 		if cp "$z" "$CARD/.$name.part" && sync && mv "$CARD/.$name.part" "$CARD/$name" && sync; then
 			mkdir -p "${SEEDED%/*}" && : > "$SEEDED"
+			rm -f "$NO_ROOM"
 		else
 			log "couldn't copy $name to the LEAF drive"
 			rm -f "$CARD/.$name.part"
 		fi
 		return 0
 	done
+}
+
+# The image's Leaf is newer, and the card is $1 MB short for it: said on the
+# screen for 10 s and in xylem.log, once per card
+bundle_no_room() {
+	log "the image's Leaf is newer than the card's, which is $1 MB short of room for it"
+	[ -e "$NO_ROOM" ] && return 0
+	mkdir -p "${NO_ROOM%/*}" && : > "$NO_ROOM" || return 0
+	echo "== $(date '+%Y-%m-%d %H:%M:%S'), boot $(cut -c1-8 /proc/sys/kernel/random/boot_id)
+This image's newer Leaf wasn't installed: the LEAF drive needs $1 MB more free space. Free it up, then restart." >> "$CARD/xylem.log"
+	weston_stop
+	xylem-screen "Not enough space for the new Leaf" \
+		"The LEAF drive needs $1 MB more free space. The older Leaf starts now." \
+		"" "Free it up, then restart." > /dev/null 2>&1
+	sleep 10
 }
 
 # Whether leaf-install runs now
@@ -307,7 +347,7 @@ run() {
 		# A zip first, when Leaf may start or only isn't there
 		case $why in
 		""|"no Leaf on the card"*)
-			case $why in "no Leaf on the card"*) seed_bundle ;; esac
+			seed_bundle
 			if installable; then
 				boot_done "installing Leaf from a zip"
 				unwatch_keys

@@ -1,0 +1,7 @@
+# The link to a computer, made anew once the charger has a cable in DC/USB.
+# While USB host runs, the PMIC's 5 V is on DC/USB too, so the USB controller
+# isn't told when a cable goes. It then has only the quiet bus to go by, and
+# often misses that: it stays in the link that is gone, and a computer the
+# cable goes back into sees nothing. The charger does notice a cable. udevd
+# runs whenever USB host does.
+SUBSYSTEM=="power_supply", KERNEL=="rk817-charger", ACTION=="change", ENV{POWER_SUPPLY_ONLINE}=="1", RUN+="/bin/sh -c 'cd /sys/class/udc/fcc00000.usb && echo disconnect > soft_connect; echo connect > soft_connect'"
