@@ -1,0 +1,273 @@
+From 3d3f56d5f4679cad1942c93d61cacf0c429454a4 Mon Sep 17 00:00:00 2001
+From: Kevin Vranken <29517264+Helaas@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 22:04:03 +0100
+Subject: [PATCH] Leave the host's new connection alone after a sleep
+
+A sleep freezes the daemon, and suspending the UDC disconnects the gadget.
+If the host has configured it again by the time the daemon runs, the
+kernel's event queue holds only ENABLE, as queueing it drops the DISABLE
+before it. The endpoints work again, but for a new connection, while the old
+transport is open until the monitor has read that ENABLE. Two things went
+wrong in between:
+
+- FunctionFS ends a read or write that was blocked at the freeze with EINTR,
+  and it was retried at once. A read then took the first bytes of the host's
+  CNXN, which were lost when the transport was closed.
+- A write that began after the sleep, say a shell's output, sent a piece of
+  the old connection to the host.
+
+With keep_bus nothing makes the host start over after that: adb said offline,
+or listed nothing, or listed the device and hung. The log of the first case:
+
+  usb: ENABLE
+  session ended: usb: transport closed
+  session ended: wire: bad magic
+  session ended: usb: host did not connect
+
+So give the monitor settleDelay to close the transport first. After a sleep,
+which shows as a step between CLOCK_BOOTTIME and CLOCK_MONOTONIC, and after
+an EINTR that isn't Close's own: every other signal is blocked during a
+transfer, so that means the task was frozen or stopped. If nothing closes the
+transport, the connection outlived the sleep and the transfer goes on.
+---
+ internal/usb/ffs_linux_test.go | 118 +++++++++++++++++++++++++++++++++
+ internal/usb/usb_linux.go      |  39 ++++++++++-
+ 2 files changed, 155 insertions(+), 2 deletions(-)
+
+diff --git a/internal/usb/ffs_linux_test.go b/internal/usb/ffs_linux_test.go
+index 5163362..cc393f8 100644
+--- a/internal/usb/ffs_linux_test.go
++++ b/internal/usb/ffs_linux_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"os"
+ 	"sync"
++	"sync/atomic"
+ 	"testing"
+ 	"time"
+ 
+@@ -435,6 +436,123 @@ func TestFFSKeepBusFirstSilentHostOpensAgainWithoutReconnect(t *testing.T) {
+ 	}
+ }
+ 
++func TestFFSReadInterruptedBySleepLeavesNextConnectionAlone(t *testing.T) {
++	for _, tc := range []struct {
++		name     string
++		enableAt int32
++	}{
++		{"ENABLE seen after the header", 3},
++		{"ENABLE seen after the message", 0},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			f := newFakeFFS(t)
++			dev, host := seqpacket(t)
++			t.Cleanup(func() { unix.Close(dev); unix.Close(host) })
++			asleep, thawed := make(chan struct{}), make(chan struct{})
++			enable := sync.OnceFunc(func() { f.send(evEnable) })
++			var reads atomic.Int32
++			f.e.open = func(gen uint64) (*transport, error) {
++				fd, err := unix.FcntlInt(uintptr(dev), unix.F_DUPFD_CLOEXEC, 0)
++				if err != nil {
++					return nil, err
++				}
++				tr := newFFSTransport(fd, fd, f.e.devnull)
++				tr.gen = gen
++				tr.read = func(fd int, p []byte) (int, error) {
++					i := reads.Add(1)
++					if i == 2 {
++						close(asleep)
++						<-thawed
++						return -1, unix.EINTR
++					}
++					n, err := unix.Read(fd, p)
++					if i == tc.enableAt {
++						enable()
++					}
++					return n, err
++				}
++				return tr, nil
++			}
++			f.send(evEnable)
++			t1 := f.next(context.Background())
++			sendRecord(t, host, encode(t, wire.Message{Command: wire.OKAY, Arg0: 1, Arg1: 2}))
++			readWithin(t, t1)
++			errc := make(chan error, 1)
++			go func() {
++				_, err := t1.Read()
++				errc <- err
++			}()
++			<-asleep
++			raw := encode(t, wire.Message{Command: wire.CNXN, Arg0: wire.Version, Arg1: wire.MaxPayload, Data: []byte("host::features=shell_v2,cmd")})
++			sendRecord(t, host, raw[:headerLen])
++			sendRecord(t, host, raw[headerLen:])
++			close(thawed)
++			time.Sleep(20 * time.Millisecond)
++			enable()
++			if err := <-errc; err != errClosed {
++				t.Errorf("Read across the sleep = %v, want %v", err, errClosed)
++			}
++			m := readWithin(t, f.next(context.Background()))
++			if m.Command != wire.CNXN || string(m.Data) != string(raw[headerLen:]) {
++				t.Fatalf("first message after the sleep %x %q", m.Command, m.Data)
++			}
++		})
++	}
++}
++
++func TestTransferStartedAfterSleepWaitsForTheMonitor(t *testing.T) {
++	for _, op := range []string{"read", "write"} {
++		t.Run(op, func(t *testing.T) {
++			f := newFakeFFS(t)
++			var asleep atomic.Int64
++			f.send(evEnable)
++			t1 := f.next(context.Background())
++			t1.timeAsleep = func() time.Duration { return time.Duration(asleep.Load()) }
++			t1.asleep.Store(0)
++			host := f.host(0)
++			sendRecord(t, host, encode(t, wire.Message{Command: wire.OKAY, Arg0: 1, Arg1: 2}))
++			readWithin(t, t1)
++			asleep.Store(int64(time.Second))
++			sendRecord(t, host, encode(t, wire.Message{Command: wire.CNXN, Arg0: wire.Version, Arg1: wire.MaxPayload}))
++			errc := make(chan error, 1)
++			go func() {
++				if op == "write" {
++					errc <- t1.Write(wire.Message{Command: wire.OKAY, Arg0: 1, Arg1: 2})
++					return
++				}
++				_, err := t1.Read()
++				errc <- err
++			}()
++			time.Sleep(20 * time.Millisecond)
++			f.send(evEnable)
++			if err := <-errc; err != errClosed {
++				t.Errorf("%s after the sleep = %v, want %v", op, err, errClosed)
++			}
++			if n, _, err := unix.Recvfrom(host, make([]byte, chunk), unix.MSG_DONTWAIT); n > 0 {
++				t.Errorf("the host got %d bytes of the old connection (%v)", n, err)
++			}
++		})
++	}
++}
++
++func TestReadGoesOnAfterSleepThatKeptTheConnection(t *testing.T) {
++	dev, host := seqpacket(t)
++	defer unix.Close(host)
++	reads := 0
++	tr := newFFSTransport(dev, dev, devNull(t))
++	defer tr.Close()
++	tr.read = func(fd int, p []byte) (int, error) {
++		if reads++; reads == 1 {
++			return -1, unix.EINTR
++		}
++		return unix.Read(fd, p)
++	}
++	sendRecord(t, host, encode(t, wire.Message{Command: wire.OKAY, Arg0: 1, Arg1: 2}))
++	if m := readWithin(t, tr); m.Command != wire.OKAY {
++		t.Fatalf("message %x", m.Command)
++	}
++}
++
+ func TestWriteDescriptorsFallsBack(t *testing.T) {
+ 	attempts := []descriptorAttempt{{"a", "", []byte{1}}, {"b", "", []byte{2}}, {"c", "", []byte{3}}}
+ 	for _, tc := range []struct {
+diff --git a/internal/usb/usb_linux.go b/internal/usb/usb_linux.go
+index e83bb51..c3c0b7a 100644
+--- a/internal/usb/usb_linux.go
++++ b/internal/usb/usb_linux.go
+@@ -23,6 +23,7 @@ const (
+ 	haltRetries  = 50
+ 	haltDelay    = 20 * time.Millisecond
+ 	reapInterval = 20 * time.Millisecond
++	sleepStep    = 100 * time.Millisecond
+ )
+ 
+ var (
+@@ -94,6 +95,7 @@ type transport struct {
+ 	rfd, wfd   int
+ 	devnull    int
+ 	read       func(fd int, p []byte) (int, error)
++	timeAsleep func() time.Duration
+ 	writeChunk int
+ 	readChunk  int
+ 	gen        uint64
+@@ -105,23 +107,49 @@ type transport struct {
+ 
+ 	writeSince atomic.Int64
+ 	spoke      atomic.Bool
++	asleep     atomic.Int64
+ 
+ 	mu     sync.Mutex
+ 	closed bool
+ 	cause  error
+ 	tids   map[int]struct{}
+ 	once   sync.Once
++	ended  chan struct{}
+ 	done   chan struct{}
+ }
+ 
+ func newTransport(rfd, wfd, devnull, readChunk, writeChunk int) *transport {
+-	return &transport{
+-		rfd: rfd, wfd: wfd, devnull: devnull, read: unix.Read,
++	t := &transport{
++		rfd: rfd, wfd: wfd, devnull: devnull, read: unix.Read, timeAsleep: timeAsleep,
+ 		readChunk: readChunk, writeChunk: writeChunk,
+ 		checksum: true,
+ 		tids:     map[int]struct{}{},
++		ended:    make(chan struct{}),
+ 		done:     make(chan struct{}),
+ 	}
++	t.asleep.Store(int64(t.timeAsleep()))
++	return t
++}
++
++func timeAsleep() time.Duration {
++	var awake, total unix.Timespec
++	unix.ClockGettime(unix.CLOCK_MONOTONIC, &awake)
++	unix.ClockGettime(unix.CLOCK_BOOTTIME, &total)
++	return time.Duration(total.Nano() - awake.Nano())
++}
++
++func (t *transport) outlivesSleep(interrupted bool) bool {
++	asleep := int64(t.timeAsleep())
++	if !interrupted && asleep-t.asleep.Load() < int64(sleepStep) {
++		return true
++	}
++	select {
++	case <-t.ended:
++		return false
++	case <-time.After(settleDelay):
++		t.asleep.Store(asleep)
++		return true
++	}
+ }
+ 
+ func (t *transport) io(fd int, p []byte, write bool) (int, error) {
+@@ -145,7 +173,12 @@ func (t *transport) io(fd int, p []byte, write bool) (int, error) {
+ 		t.mu.Unlock()
+ 	}()
+ 	halts := 0
++	interrupted := false
+ 	for {
++		if !t.outlivesSleep(interrupted) {
++			return 0, t.closedErr()
++		}
++		interrupted = false
+ 		var n int
+ 		var err error
+ 		start := time.Now()
+@@ -158,6 +191,7 @@ func (t *transport) io(fd int, p []byte, write bool) (int, error) {
+ 			return 0, t.closedErr()
+ 		}
+ 		if err == unix.EINTR {
++			interrupted = true
+ 			continue
+ 		}
+ 		if err == unix.EPIPE && !write && !t.inMessage {
+@@ -311,6 +345,7 @@ func (t *transport) Close() error {
+ 		t.mu.Lock()
+ 		t.closed = true
+ 		t.mu.Unlock()
++		close(t.ended)
+ 		unix.Dup3(t.devnull, t.rfd, unix.O_CLOEXEC)
+ 		if t.wfd != t.rfd {
+ 			unix.Dup3(t.devnull, t.wfd, unix.O_CLOEXEC)
