@@ -107,9 +107,10 @@ chosen() {
 }
 
 # At every Weston start, so one awk for all of it (30 ms as separate tools,
-# 2026-12-06): the table, then the board's file copied with mode= put in
-# [output] after its name= (the board's file has one output). A choice the
-# table doesn't offer, or a file with no name= there, gives the panel's own.
+# 2026-12-06): the table, then the board's file copied with mode= put in the
+# first [output] after its name= (the panel; the MLP1's file has its HDMI port
+# after it). A choice the table doesn't offer, or a file with no name= there,
+# gives the panel's own.
 # The module goes in [core] (a [core] of its own at the end when the board's
 # file has none), and only when the image has it, so the line and the file
 # can't part.
