@@ -1,0 +1,44 @@
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 21 Nov 2026 16:57:18 +0000
+Subject: [PATCH v6 5/5] arm64: dts: rockchip: rk356x: Clock the vdec at 400 MHz
+Link: https://lore.kernel.org/r/11b23bbdd9b1e2e351978ed87ed87bfbb7a00076.1795279680.git.daniel@makrotopia.org
+
+The decoder AXI, core and CABAC clocks are assigned 297 MHz, the rate
+the vendor kernel derives as a quarter of its 1188 MHz GPLL. This dtsi
+runs the GPLL at 1200 MHz, from which the closest rate below 297 MHz
+is 240 MHz.
+
+Assign 400 MHz, a third of the GPLL. The vendor kernel clocks the
+decoder at a third of its GPLL for streams above 1920x1088 and lists
+400 MHz at 900 mV as the highest decoder operating point. The rkvdec
+driver scales neither the clocks nor the supply, so the rate applies
+to every stream.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+
+[ xylem: patch 5/5 of v6 of Daniel Golle's series (2026-11-21, patchwork series
+  1218195), not merged upstream yet; applies to 7.1.2 unchanged. ]
+---
+v6: no changes
+v5: state that the rate applies to all streams; no changes to the dtsi
+v4: new patch
+
+---
+ arch/arm64/boot/dts/rockchip/rk356x-base.dtsi | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
+index 411c9ed62d4ac..6305a57258b4c 100644
+--- a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
++++ b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
+@@ -666,8 +666,8 @@ vdec: video-codec@fdf80100 {
+ 				  <&cru CLK_RKVDEC_CORE>,
+ 				  <&cru CLK_RKVDEC_CA>,
+ 				  <&cru CLK_RKVDEC_HEVC_CA>;
+-		assigned-clock-rates = <297000000>, <297000000>,
+-				       <297000000>, <600000000>;
++		assigned-clock-rates = <400000000>, <400000000>,
++				       <400000000>, <600000000>;
+ 		iommus = <&vdec_mmu>;
+ 		power-domains = <&power RK3568_PD_RKVDEC>;
+ 		resets = <&cru SRST_A_RKVDEC>, <&cru SRST_H_RKVDEC>,
