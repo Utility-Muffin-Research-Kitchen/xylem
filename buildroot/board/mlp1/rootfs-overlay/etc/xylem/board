@@ -9,6 +9,8 @@ XYLEM_BOARD=mlp1
 XYLEM_ROMS_MMC=fe000000.mmc
 # The panel's DRM connector
 XYLEM_TOP_CONNECTOR=DSI-1
+# The HDMI port's, for a TV (xylem-display hdmi)
+XYLEM_HDMI_CONNECTOR=HDMI-A-1
 # The sound card S50pulseaudio waits for
 XYLEM_PA_CARDS=rk817ext
 # The boot screen (xylem-splash) a quarter turn on the portrait panel, as the

@@ -3,7 +3,7 @@
  * xylem-kmsgrab [-c CRTC]: the picture a CRTC is showing, as a PPM on stdout.
  *
  * Takes the framebuffer on the CRTC (the first one showing something, or
- * CRTC), exports its buffer as a dma-buf and reads it, so it sees what the
+ * CRTC; one that feeds an HDMI port only when no other shows anything), exports its buffer as a dma-buf and reads it, so it sees what the
  * panel shows whoever drew it (a port on KMSDRM, the boot screen), with no
  * help from the client. Says on stderr what it read: CRTC, size, format and
  * modifier. Only linear XRGB8888, ARGB8888, XBGR8888 and ABGR8888 are read;
@@ -76,9 +76,51 @@ static int open_display(uint32_t *crtcs, uint32_t *ncrtcs)
 	return -1;
 }
 
+/* The CRTC an HDMI connector is fed from, for each that has one, as a mask
+ * over crtcs. count_modes set, so the kernel answers from what it knows and
+ * doesn't ask the TV */
+static uint32_t hdmi_crtcs(int fd, const uint32_t *crtcs, uint32_t ncrtcs)
+{
+	struct drm_mode_card_res res;
+	uint32_t conns[MAX_CRTCS], i, k, mask = 0;
+
+	memset(&res, 0, sizeof(res));
+	if (xioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0 ||
+	    res.count_connectors > MAX_CRTCS)
+		return 0;
+	k = res.count_connectors;
+	memset(&res, 0, sizeof(res));
+	res.connector_id_ptr = (uintptr_t)conns;
+	res.count_connectors = k;
+	if (xioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0)
+		return 0;
+	for (i = 0; i < k; i++) {
+		struct drm_mode_modeinfo mode;
+		struct drm_mode_get_connector c;
+		struct drm_mode_get_encoder e;
+		uint32_t n;
+
+		memset(&c, 0, sizeof(c));
+		c.connector_id = conns[i];
+		c.count_modes = 1;
+		c.modes_ptr = (uintptr_t)&mode;
+		if (xioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) < 0 ||
+		    c.connector_type != DRM_MODE_CONNECTOR_HDMIA || !c.encoder_id)
+			continue;
+		memset(&e, 0, sizeof(e));
+		e.encoder_id = c.encoder_id;
+		if (xioctl(fd, DRM_IOCTL_MODE_GETENCODER, &e) < 0)
+			continue;
+		for (n = 0; n < ncrtcs; n++)
+			if (crtcs[n] == e.crtc_id)
+				mask |= 1u << n;
+	}
+	return mask;
+}
+
 int main(int argc, char **argv)
 {
-	uint32_t crtcs[MAX_CRTCS], ncrtcs = 0, want = 0, i, fb_id = 0, crtc_id = 0;
+	uint32_t crtcs[MAX_CRTCS], ncrtcs = 0, want = 0, i, k, fb_id = 0, crtc_id = 0, tv = 0;
 	struct drm_mode_fb_cmd2 fb;
 	struct drm_prime_handle prime;
 	struct drm_gem_close gclose;
@@ -106,10 +148,14 @@ int main(int argc, char **argv)
 		fprintf(stderr, "xylem-kmsgrab: no display device\n");
 		return 1;
 	}
-	for (i = 0; i < ncrtcs && !fb_id; i++) {
+	/* The panel first: a TV beside it shows the same picture, larger */
+	if (!want)
+		tv = hdmi_crtcs(fd, crtcs, ncrtcs);
+	for (k = 0; k < 2 * ncrtcs && !fb_id; k++) {
 		struct drm_mode_crtc c;
 
-		if (want && crtcs[i] != want)
+		i = k % ncrtcs;
+		if ((want && crtcs[i] != want) || !!(tv & (1u << i)) != (k >= ncrtcs))
 			continue;
 		memset(&c, 0, sizeof(c));
 		c.crtc_id = crtcs[i];
