@@ -1,0 +1,177 @@
+From: xylem
+Subject: [PATCH] media: rockchip: rkvenc: make H.264 work on the RK356x
+
+The driver knows the RK3566's and RK3568's encoder, the vepu540, by its
+compatible, but drives it exactly as the RV1126's vepu541. The picture is then
+wrong from its second row of macroblocks on, with no error from the hardware.
+
+Two things differ, both taken from Rockchip's MPP (hal_h264e_vepu541.c):
+
+ - sli_crs_en in SLI_CFG has to be set, also for a picture of one slice. This
+   is what repairs the picture.
+ - ME_RAM also takes the width of the coarse motion search's line buffer, and
+   its RAM height follows from 1296 units instead of the vepu541's table.
+
+HEVC and pictures over 1920 wide need more than this on the vepu540, so they
+aren't offered there.
+
+Measured on a Miniloong Pocket 1 (RK3566) against the source frames: 11 dB
+PSNR before; 50 to 53 dB on average and 41 dB at worst after, at 512x384,
+640x480 and 960x720, 8 Mbit/s.
+---
+ .../media/platform/rockchip/rkvenc/rkvenc-v4l2.c   | 12 ++++++++--
+ .../platform/rockchip/rkvenc/rkvenc-vepu541-h264.c | 27 +++++++++++++++++++++-
+ .../platform/rockchip/rkvenc/rkvenc-vepu541-regs.h |  4 ++++
+ .../platform/rockchip/rkvenc/rkvenc-vepu541.h      |  1 +
+ drivers/media/platform/rockchip/rkvenc/rkvenc.c    |  3 +++
+ 5 files changed, 44 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+index 8cb36a8..8768a43 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-v4l2.c
+@@ -45,6 +45,12 @@ rkvenc_find_fmt(const struct rkvenc_fmt *fmts, unsigned int n, u32 fourcc)
+ 	return NULL;
+ }
+ 
++/* HEVC is second, and not done yet for the vepu540 */
++static unsigned int rkvenc_num_capture_fmts(const struct rkvenc_dev *dev)
++{
++	return dev->variant->vepu540 ? 1 : ARRAY_SIZE(rkvenc_capture_fmts);
++}
++
+ static bool rkvenc_is_h264(u32 fourcc)
+ {
+ 	return fourcc == V4L2_PIX_FMT_H264;
+@@ -423,6 +429,7 @@ static void rkvenc_device_run(void *priv)
+ 	ctx->cur_prepend = hdr_len;
+ 
+ 	f.codec = ctx->codec;
++	f.vepu540 = dev->variant->vepu540;
+ 	f.intra = idr;
+ 	f.referenced = true;
+ 	f.src.width = ctx->width;
+@@ -672,7 +679,8 @@ static int rkvenc_enum_fmt(struct file *file, void *priv,
+ {
+ 	const struct rkvenc_fmt *fmts = capture ? rkvenc_capture_fmts
+ 						: rkvenc_output_fmts;
+-	unsigned int n = capture ? ARRAY_SIZE(rkvenc_capture_fmts)
++	struct rkvenc_ctx *ctx = fh_to_rkvenc_ctx(file->private_data);
++	unsigned int n = capture ? rkvenc_num_capture_fmts(ctx->dev)
+ 				 : ARRAY_SIZE(rkvenc_output_fmts);
+ 
+ 	if (f->index >= n)
+@@ -730,7 +738,7 @@ static void rkvenc_try_fmt_vid_cap(struct rkvenc_ctx *ctx, struct v4l2_format *f
+ 	const struct rkvenc_fmt *fmt;
+ 
+ 	fmt = rkvenc_find_fmt(rkvenc_capture_fmts,
+-			      ARRAY_SIZE(rkvenc_capture_fmts),
++			      rkvenc_num_capture_fmts(ctx->dev),
+ 			      pix->pixelformat);
+ 	if (!fmt) {
+ 		fmt = &rkvenc_capture_fmts[0];
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
+index 2023916..4289651 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-h264.c
+@@ -18,6 +18,21 @@ static const u16 h264_rama_h_width[] = {
+ 	3584, 3136, 2816, 2560, 2368, 2176, 2048, 1856, 1792,
+ };
+ 
++/*
++ * The vepu540 is told how wide the line buffer of the coarse motion search is,
++ * and its RAM holds 1296 units (after Rockchip's MPP).
++ */
++static u32 h264_vepu540_rama_h(u32 w64)
++{
++	u32 h = 1;
++
++	while (1296 > (h - 1) * w64 * 4 + (18 - h) * 28 && h < 17)
++		h++;
++	if (1296 < (h - 1) * w64 * 4 + (18 - h) * 28)
++		h--;
++	return h;
++}
++
+ static void h264_me_build(const struct rkvenc_frame *f, struct rkvenc_img *img)
+ {
+ 	const struct rkvenc_h264_seq *seq = f->h264.seq;
+@@ -52,12 +67,18 @@ static void h264_me_build(const struct rkvenc_frame *f, struct rkvenc_img *img)
+ 			break;
+ 		}
+ 	}
++	if (f->vepu540)
++		rama_h = h264_vepu540_rama_h(w64);
+ 	v = 2 * srch_v + 1;
+ 	hc = (srch_h * 4 + 15) / 16 * 2 + 1;
++	if (f->vepu540 && w64 < hc)
++		hc = w64 * 2;
+ 	rkvenc_img_l1(img, RKVENC_ME_RAM,
+ 		      FIELD_PREP(RKVENC_ME_RAM_CME_RAMA_MAX,
+ 				 (min(v, rama_h) - 1) * w64 + hc) |
+-		      FIELD_PREP(RKVENC_ME_RAM_CME_RAMA_H, rama_h));
++		      FIELD_PREP(RKVENC_ME_RAM_CME_RAMA_H, rama_h) |
++		      FIELD_PREP(RKVENC_ME_RAM_CME_LINEBUF_W,
++				 f->vepu540 ? w64 : 0));
+ }
+ 
+ static void h264_syntax_build(const struct rkvenc_frame *f,
+@@ -196,6 +217,10 @@ void rkvenc_vepu541_h264_build(const struct rkvenc_frame *f,
+ 
+ 	rkvenc_img_l1(img, RKVENC_DTRNS_CFG, RKVENC_DTRNS_CFG_DSPR_OTSD);
+ 
++	/* Without it a vepu540 picture is wrong from its second MB row on */
++	if (f->vepu540)
++		rkvenc_img_l1(img, RKVENC_SLI_CFG, RKVENC_H264_SLI_CRS_EN);
++
+ 	rkvenc_img_l1(img, RKVENC_KLUT_OFST, f->intra ? 0 : 3);
+ 	for (i = 0; i < RKVENC_KLUT_WORDS; i++)
+ 		rkvenc_img_l1(img, RKVENC_KLUT_WGT(i), rkvenc_h264_klut[i]);
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
+index 9abe662..4e404d7 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541-regs.h
+@@ -67,6 +67,9 @@
+ #define RKVENC_SRC_PROC				0x058
+ #define   RKVENC_SRC_PROC_TXA_EN		BIT(29)
+ 
++#define RKVENC_SLI_CFG				0x05c
++#define   RKVENC_H264_SLI_CRS_EN		BIT(31)
++
+ #define RKVENC_KLUT_OFST			0x064
+ #define RKVENC_KLUT_WGT(n)			(0x068 + 4 * (n))
+ #define   RKVENC_KLUT_WORDS			24
+@@ -136,6 +139,7 @@
+ #define   RKVENC_ME_RAM_CME_RAMA_MAX		GENMASK(10, 0)
+ #define   RKVENC_ME_RAM_CME_RAMA_H		GENMASK(15, 11)
+ #define   RKVENC_ME_RAM_CACH_L2_MAP		GENMASK(17, 16)
++#define   RKVENC_ME_RAM_CME_LINEBUF_W		GENMASK(25, 18)	/* vepu540 */
+ 
+ #define RKVENC_IPRD_CSTS			0x194
+ #define   RKVENC_IPRD_CSTS_VTHD_Y		GENMASK(11, 0)
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.h b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.h
+index 33a1340..16fa1f3 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.h
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc-vepu541.h
+@@ -101,6 +101,7 @@ struct rkvenc_rc {
+ 
+ struct rkvenc_frame {
+ 	enum rkvenc_codec codec;
++	bool vepu540;
+ 	bool intra;
+ 	bool referenced;
+ 	struct rkvenc_src src;
+diff --git a/drivers/media/platform/rockchip/rkvenc/rkvenc.c b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
+index 121293c..eb0f5c5 100644
+--- a/drivers/media/platform/rockchip/rkvenc/rkvenc.c
++++ b/drivers/media/platform/rockchip/rkvenc/rkvenc.c
+@@ -434,6 +434,9 @@ static int rkvenc_probe(struct platform_device *pdev)
+ 		rkvenc->max_height = 2304;
+ 		break;
+ 	}
++	/* Wider pictures need slices, which isn't done yet for the vepu540 */
++	if (variant->vepu540)
++		rkvenc->max_width = min(rkvenc->max_width, 1920);
+ 	if (pic_size != 0)
+ 		dev_info(dev, "RKVENC VERSION 0x%08x (pic_size %u)\n",
+ 			 ver, pic_size);

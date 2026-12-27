@@ -1,0 +1,81 @@
+From: Igor Velkov <iav@iav.lv>
+Date: Fri, 30 Oct 2026 18:02:04 +0000
+Subject: [PATCH v2] media: rkvdec: Do not keep the clocks enabled from probe
+Link: https://lore.kernel.org/r/20261030-rkvdec-runtime-pm-clocks-v2-1-8ff510a231de@iav.lv
+
+Since commit 6a846f7d72c7 ("media: rkvdec: Enable all clocks without
+naming them") the clocks are fetched with devm_clk_bulk_get_all_enabled(),
+which keeps them enabled from probe until unbind. rkvdec_runtime_suspend()
+disables them on top of that, so their enable count never drops to zero
+and the clock gates stay open while the decoder is idle.
+
+On RK3399 this also breaks restore from hibernation when the boot kernel
+has not enabled these clocks, for example with rkvdec built as a module:
+the gates are closed when the restored kernel takes over, while it still
+counts the clocks as enabled. Powering on the vdu power domain then finds
+the count at 1 and leaves the gates closed, and the first QoS register
+write of the domain never returns.
+
+Get the clocks without enabling them and let runtime PM enable them while
+the decoder is in use, as before that commit. Without CONFIG_PM the
+runtime PM callbacks are not registered, so keep the clocks enabled from
+probe in that case, as etnaviv and v3d do.
+
+Fixes: 6a846f7d72c7 ("media: rkvdec: Enable all clocks without naming them")
+Cc: stable@vger.kernel.org # v7.0+
+Signed-off-by: Igor Velkov <iav@iav.lv>
+
+[ xylem: v2, applied to the media tree as 3c51e909f29f on 2026-11-30 and
+  not in 7.1.y. Without it the VDPU346's clock gates stay open from the
+  module's load until a restart, decoding or not (CRU CLKGATE_CON25 read
+  0x000 on an idle MLP1, 0x1f3 before the load). ]
+---
+Tested on ROCK Pi 4A (RK3399) with v7.3, rkvdec and panfrost built as
+modules, panfrost not loaded:
+- idle decoder: the vdu clocks have enable_count 0 (1 without the patch);
+- hibernate, power cycle, restore: 3 of 3 (0 of 3 without the patch, the
+  restored kernel stops after bringing the secondary CPUs up);
+- H.264 decode with GStreamer v4l2slh264dec, 300 frames of 720p High
+  profile: output identical to avdec_h264 (md5 of all frames).
+The QoS hang was traced with debug prints in rockchip_pd_power() on a
+7.3-based kernel.
+
+This is separate from the unbind leak in Jonas's patch that Francesco
+posted [1]: here the extra enable comes from probe.
+
+[1] https://lore.kernel.org/all/20260717154505.83935-1-pavone.lawyer@gmail.com/
+---
+Changes in v2:
+- Keep the clocks enabled from probe when CONFIG_PM is disabled: the
+  runtime PM callbacks are not registered then (Nicolas).
+- Retested on the same setup: idle enable_count 0, hibernate 3 of 3,
+  H.264 output identical to avdec_h264. Builds without warnings with
+  CONFIG_PM=n (arm64 allnoconfig + COMPILE_TEST, W=1).
+- Link to v1: https://lore.kernel.org/r/20261030-rkvdec-runtime-pm-clocks-v1-1-fb2c5b629e79@iav.lv
+---
+ drivers/media/platform/rockchip/rkvdec/rkvdec.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+
+---
+base-commit: c03c1a14507dfaf8b856c2608f9ac216021fc222
+change-id: 20261030-rkvdec-runtime-pm-clocks-41adcf141271
+
+Best regards,
+
+diff --git a/drivers/media/platform/rockchip/rkvdec/rkvdec.c b/drivers/media/platform/rockchip/rkvdec/rkvdec.c
+index 061281f903f3..81cf3c1ba7fb 100644
+--- a/drivers/media/platform/rockchip/rkvdec/rkvdec.c
++++ b/drivers/media/platform/rockchip/rkvdec/rkvdec.c
+@@ -1788,7 +1788,10 @@ static int rkvdec_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = devm_clk_bulk_get_all_enabled(&pdev->dev, &rkvdec->clocks);
++	if (IS_ENABLED(CONFIG_PM))
++		ret = devm_clk_bulk_get_all(&pdev->dev, &rkvdec->clocks);
++	else
++		ret = devm_clk_bulk_get_all_enabled(&pdev->dev, &rkvdec->clocks);
+ 	if (ret < 0)
+ 		return ret;
+ 

@@ -1,6 +1,6 @@
 ################################################################################
 #
-# xylem-outputs: xylem's Weston module, the panel's colour temperature
+# xylem-outputs: xylem's Weston module, the panel's colour temperature and a TV
 #
 ################################################################################
 

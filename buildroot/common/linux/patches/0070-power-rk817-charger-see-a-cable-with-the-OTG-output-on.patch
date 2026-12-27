@@ -1,0 +1,170 @@
+From: xylem
+Subject: [PATCH] power: supply: rk817: see a cable with the OTG output on
+
+While the RK817 gives 5 V out on its OTG switch, it doesn't notice a cable
+that comes into its own input: PLUG_IN stays 0, there is no interrupt, and
+nothing charges until the switch goes off. A cable it noticed before the
+switch went on stays noticed. Rockchip's own driver has the switch on only
+for a USB host cable in the same socket, so there the two never meet.
+
+On the RG DS Plus they are separate sockets, and the switch is the supply of
+the OTG port's PHY, on for as long as USB host runs, headphones or not. The
+5 V of both sockets is one net there. So the PHY of the input's socket is no
+help: it reports a cable all the time, from the PMIC's own output. A cable
+also carries whatever is in the OTG port, so the switch can go off while
+there is one.
+
+What does tell is the voltage. The PMIC's output is the boost's 4.7 V (the
+gauge reads 4.74 V), and a cable lifts the net to its own (5.16 V on a dock).
+So a board's charger node can give a limit, xylem,otg-cable-microvolt. Above
+it without PLUG_IN, take the switch off, look every 5 ms, and give it back
+200 ms after PLUG_IN is there, or after 0.5 s without it, three times at most
+then. The PMIC sees the cable after about 0.1 s, but loses it again if the
+switch goes on within some 40 ms of that. The driver looks every 2 seconds,
+starts and wakes included, and not from probe, so nothing at boot waits.
+
+A charger that gives less than the limit with nothing to carry isn't found.
+---
+--- a/drivers/power/supply/rk817_charger.c	2026-12-26 23:00:34
++++ b/drivers/power/supply/rk817_charger.c	2026-12-26 23:00:34
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include <linux/unaligned.h>
++#include <linux/delay.h>
+ #include <linux/devm-helpers.h>
+ #include <linux/mfd/rk808.h>
+ #include <linux/irq.h>
+@@ -58,6 +59,12 @@
+ 	int fast_polls;
+ 	bool monitor_ready;
+ 
++	/* xylem: a cable that comes with the OTG output on, see rk817_find_cable() */
++	struct delayed_work otg_work;
++	u32 otg_cable_uv;
++	int otg_tries;
++	unsigned long unplugged_until;
++
+ 	/*
+ 	 * voltage_k and voltage_b values are used to calibrate the ADC
+ 	 * voltage readings. While they are documented in the BSP kernel and
+@@ -597,7 +604,101 @@
+ 		mod_delayed_work(system_percpu_wq, &charger->work,
+ 				 msecs_to_jiffies(500));
+ }
++
++/*
++ * xylem: while the PMIC gives 5 V out on its OTG switch, it doesn't notice a
++ * cable that comes into its input: PLUG_IN stays 0 and nothing charges. One it
++ * noticed before the switch went on stays noticed.
++ *
++ * That matters on a board with a socket for each, where the switch is on for as
++ * long as USB host runs (the RG DS Plus). Both sockets' 5 V is one net there,
++ * so nothing on the input's socket shows a cable: its PHY sees the PMIC's own
++ * output as one. But a cable's 5 V is higher than that output, and the gauge
++ * measures the net. Above the charger node's xylem,otg-cable-microvolt without
++ * PLUG_IN, take the switch off until the PMIC has seen the cable, some 0.1 s,
++ * and a little longer: it loses a cable again that it has only just seen. What
++ * is in the other socket runs on the cable's 5 V meanwhile.
++ */
++#define RK817_OTG_EN		BIT(2)
++#define RK817_OTG_EN_MASK	(RK817_OTG_EN | RK817_OTG_EN << 4)
++#define RK817_OTG_OFF_US	(500 * 1000)
++#define RK817_OTG_HOLD_MS	200
++#define RK817_OTG_TRIES		3
+ 
++static void rk817_find_cable(struct rk817_charger *charger)
++{
++	struct regmap *map = charger->rk808->regmap;
++	unsigned int en, sts;
++	ktime_t start;
++	u8 vol[2];
++	int mv, ret;
++
++	if (regmap_read(map, RK817_SYS_STS, &sts) ||
++	    regmap_read(map, RK817_POWER_EN_REG(3), &en) ||
++	    regmap_bulk_read(map, RK817_GAS_GAUGE_USB_VOL_H, vol, 2))
++		return;
++	/* As in rk817_read_props() */
++	mv = ((int)(charger->voltage_k * get_unaligned_be16(vol) / 1000) +
++	      (int)charger->voltage_b) * 60 / 46;
++	if (sts & RK817_PLUG_IN_STS || mv < (int)charger->otg_cable_uv / 1000) {
++		charger->otg_tries = 0;
++		return;
++	}
++	/* Just after a cable went, the gauge still has its voltage */
++	if (!(en & RK817_OTG_EN) || charger->otg_tries >= RK817_OTG_TRIES ||
++	    time_before(jiffies, charger->unplugged_until))
++		return;
++
++	/*
++	 * Not through the regulator, which stays on for its user (USB host's
++	 * PHY) as long as that runs.
++	 */
++	start = ktime_get();
++	regmap_write_bits(map, RK817_POWER_EN_REG(3), RK817_OTG_EN_MASK,
++			  RK817_OTG_EN << 4);
++	ret = regmap_read_poll_timeout(map, RK817_SYS_STS, sts,
++				       sts & RK817_PLUG_IN_STS, 5000,
++				       RK817_OTG_OFF_US);
++	if (!ret)
++		msleep(RK817_OTG_HOLD_MS);
++	regmap_write_bits(map, RK817_POWER_EN_REG(3), RK817_OTG_EN_MASK,
++			  RK817_OTG_EN_MASK);
++	dev_info(charger->dev, "xylem: %d mV in: cable %s after %lld ms without the OTG output\n",
++		 mv, ret ? "still not seen" : "seen",
++		 ktime_ms_delta(ktime_get(), start));
++	/* Once seen there is a cable, and trying again costs nothing */
++	charger->otg_tries = ret ? charger->otg_tries + 1 : 0;
++}
++
++static void rk817_otg_work(struct work_struct *work)
++{
++	struct rk817_charger *charger =
++		container_of(work, struct rk817_charger, otg_work.work);
++
++	rk817_find_cable(charger);
++	queue_delayed_work(system_freezable_power_efficient_wq,
++			   &charger->otg_work, 2 * HZ);
++}
++
++static int rk817_watch_for_cable(struct rk817_charger *charger)
++{
++	struct device_node *node;
++	int ret;
++
++	node = of_get_child_by_name(charger->dev->parent->of_node, "charger");
++	of_property_read_u32(node, "xylem,otg-cable-microvolt",
++			     &charger->otg_cable_uv);
++	of_node_put(node);
++	if (!charger->otg_cable_uv)
++		return 0;
++	ret = devm_delayed_work_autocancel(charger->dev, &charger->otg_work,
++					   rk817_otg_work);
++	if (!ret)
++		queue_delayed_work(system_freezable_power_efficient_wq,
++				   &charger->otg_work, 2 * HZ);
++	return ret;
++}
++
+ static irqreturn_t rk817_plug_in_isr(int irq, void *cg)
+ {
+ 	struct rk817_charger *charger;
+@@ -625,6 +726,7 @@
+ 	charger = (struct rk817_charger *)cg;
+ 	rk808 = charger->rk808;
+ 	charger->plugged_in = 0;
++	charger->unplugged_until = jiffies + HZ;
+ 	power_supply_changed(charger->bat_ps);
+ 	power_supply_changed(charger->chg_ps);
+ 
+@@ -1246,6 +1348,9 @@
+ 	if (ret)
+ 		return ret;
+ 	charger->monitor_ready = true;
++	ret = rk817_watch_for_cable(charger);
++	if (ret)
++		return ret;
+ 
+ 	/* Force the first update immediately. */
+ 	mod_delayed_work(system_percpu_wq, &charger->work, 0);

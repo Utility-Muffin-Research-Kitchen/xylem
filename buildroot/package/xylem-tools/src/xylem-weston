@@ -1,6 +1,6 @@
 #!/bin/sh
 # xylem-weston: Weston on the panel, the compositor every frontend runs in
-# (Buildroot's Weston 14 with xylem's two patches, the one stock LoongOS uses
+# (Buildroot's Weston 14 with xylem's patches, the one stock LoongOS uses
 # too). It runs until Weston ends. A frontend's start runs it, and runs it
 # again if Weston goes; by hand, over SSH, for a test.
 #
@@ -45,9 +45,10 @@ config=$(/usr/sbin/xylem-display weston-ini 2> /dev/null)
 # this start (two screens)
 shell=kiosk-shell.so
 [ ! -r /run/xylem/weston-shell ] || read -r shell < /run/xylem/weston-shell
-# The colour temperature the last Weston put on the panel: this one's module
-# answers anew (xylem-display info)
-rm -f /run/xylem/display/temperature-applied
+# What the last Weston's module answered (the colour temperature on the panel,
+# the TV): this one's answers anew (xylem-display info)
+rm -f /run/xylem/display/temperature-applied /run/xylem/display/hdmi-applied \
+	/run/xylem/display/hdmi-active
 
 # Whether a process this shell started has ended (gone, or not yet waited
 # for), from /proc with no program run: this is asked while Weston starts
@@ -57,6 +58,25 @@ ended() {
 	[ -z "$state" ] || [ "$state" = Z ]
 }
 uptime_s() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
+
+# The board's late modules (XYLEM_LATE_MODULES in /etc/xylem/board), once the
+# first frame is up: xylem-frame's watching half ends when it has stamped it
+# (10 s at most here). Drivers that would cost the boot if they started with
+# the kernel, like USB host on the RG DS Plus.
+late_modules() {
+	late=$(. /etc/xylem/board 2> /dev/null; echo "${XYLEM_LATE_MODULES:-}")
+	if [ -n "$late" ]; then
+		(
+			i=0
+			while pidof xylem-frame > /dev/null && [ $i -lt 200 ]; do
+				sleep 0.05
+				i=$((i + 1))
+			done
+			# shellcheck disable=SC2086
+			modprobe -a $late && xylem-mark late-modules
+		) &
+	fi
+}
 
 # Weston until it ends; its status is this function's. The wait for its
 # socket stops when Weston has ended without one.
@@ -71,6 +91,7 @@ run_weston() {
 		i=$((i + 1))
 	done
 	[ -S "$XDG/wayland-1" ] && xylem-mark weston-ready
+	late_modules
 	wait $weston_pid
 }
 
@@ -95,5 +116,6 @@ mv /run/xylem/weston.log /run/xylem/weston-two-screens.log 2> /dev/null
 config=$(/usr/sbin/xylem-display weston-ini 2> /dev/null)
 [ -f "$config" ] || config=/etc/xylem/weston.ini
 shell=kiosk-shell.so
-rm -f "$XDG/wayland-1" "$XDG/wayland-1.lock" /run/xylem/display/temperature-applied
+rm -f "$XDG/wayland-1" "$XDG/wayland-1.lock" /run/xylem/display/temperature-applied \
+	/run/xylem/display/hdmi-applied /run/xylem/display/hdmi-active
 run_weston

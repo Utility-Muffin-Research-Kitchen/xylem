@@ -290,7 +290,8 @@ check "one screen on this board that ends with an error: one start" '[ "$(cat /t
 forget
 cp $M/weston.ini $M/display-rates /etc/xylem/
 start_weston 1 1
-check "an MLP1 whose Weston ends with an error: one start, as before" '[ "$(cat /tmp/weston.calls)" = "$ONE" ]'
+check "an MLP1 whose Weston ends with an error: one start, as before" \
+	'[ "$(cat /tmp/weston.calls)" = "kiosk-shell.so $(grep -c "^\[output\]" $M/weston.ini) output(s)" ]'
 
 echo "== $pass passed, $fail failed"
 [ "$fail" = 0 ]
