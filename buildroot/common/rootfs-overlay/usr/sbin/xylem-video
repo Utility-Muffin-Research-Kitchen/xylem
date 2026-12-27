@@ -1,0 +1,66 @@
+#!/bin/sh
+# Hardware video decoding: loads the RK356x's two V4L2 stateless decoder
+# drivers, Hantro (hantro-vpu) and Rockchip's VDPU346 (rockchip-vdec). A
+# video player runs `on` before it looks for a decoder, each time it starts:
+# the choice isn't kept, and nothing of this runs at boot.
+#
+#   xylem-video on       load both drivers; return when both decoders are
+#                        there (exit 0 at once when already on; exit 1
+#                        naming what is missing after 2 s)
+#   xylem-video status   print on (both decoders are there) or off
+#
+# There is no `off`. Both drivers power their hardware down whenever no one
+# is decoding, so staying loaded costs memory only. Upstream still has open
+# bugs in unloading rkvdec. A restart unloads them. Messages go to the
+# kernel log.
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+log() { echo "xylem-video: $*" > /dev/kmsg; }
+fail() {
+	echo "xylem-video: $*" >&2
+	log "$*"
+	exit 1
+}
+
+# V4L2 node name in sysfs: "rkvdec", and Hantro's "*-vpu-dec" (not its
+# "*-vepu-enc" JPEG encoder)
+has_dec() {
+	for f in /sys/class/video4linux/*/name; do
+		[ -r "$f" ] || continue
+		v=
+		read -r v < "$f" 2> /dev/null
+		case "$v" in
+		$1) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+ready() { has_dec rkvdec && has_dec '*-vpu-dec'; }
+
+up() {
+	ready && return 0
+	for m in hantro-vpu rockchip-vdec; do
+		modprobe -q "$m" || log "modprobe $m failed"
+	done
+	n=20
+	while ! ready; do
+		[ "$n" -gt 0 ] || break
+		n=$((n - 1))
+		usleep 100000
+	done
+	miss=
+	has_dec rkvdec || miss=rkvdec
+	has_dec '*-vpu-dec' || miss="${miss:+$miss }hantro-vpu"
+	[ -z "$miss" ] || fail "decoder not ready: $miss"
+}
+
+case "$#:$1" in
+1:on) up ;;
+1:status) if ready; then echo on; else echo off; fi ;;
+*)
+	echo "usage: xylem-video on|status" >&2
+	exit 2
+	;;
+esac
