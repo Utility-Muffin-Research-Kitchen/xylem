@@ -114,17 +114,18 @@ cmd_state() {
 	done
 	if [ -s "$list" ]; then
 		if stat -c %a / > /dev/null 2>&1; then
-			tr '\n' '\0' < "$list" | xargs -0 stat -c '%n %a' > "$modes"
+			tr '\n' '\0' < "$list" | xargs -0 stat -c '%a %n' > "$modes"
 		else
 			: > "$modes"
 		fi
 		# The modes are read in BEGIN: with no stat (a busybox built without
 		# it) the file is empty, and an NR == FNR join would take the hashes
-		# for modes
+		# for modes. A path may have spaces (OpenAL's "Default HRTF.mhr"): the
+		# mode comes first in a modes line, and sha256sum's path starts at 67
 		tr '\n' '\0' < "$list" | xargs -0 sha256sum |
 			awk -v modes="$modes" -v root="$ROOT/" '
-				BEGIN { while ((getline l < modes) > 0) { split(l, a, " "); mode[a[1]] = a[2] } }
-				{ p = $2; m = (p in mode) ? mode[p] : "-"; p = substr(p, length(root) + 1); print "f", p, $1, m }'
+				BEGIN { while ((getline l < modes) > 0) { i = index(l, " "); mode[substr(l, i + 1)] = substr(l, 1, i - 1) } }
+				{ p = substr($0, 67); m = (p in mode) ? mode[p] : "-"; p = substr(p, length(root) + 1); print "f", p, $1, m }'
 	fi
 	mount_boot ro
 	c=$(chain)

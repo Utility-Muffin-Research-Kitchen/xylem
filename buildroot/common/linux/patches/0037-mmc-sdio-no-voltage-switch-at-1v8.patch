@@ -1,0 +1,41 @@
+From: xylem
+Subject: [PATCH] mmc: sdio: skip the 1.8 V switch when the host is already at
+ 1.8 V
+
+When an SDIO host's vqmmc-supply is a fixed 1.8 V rail, mmc_power_up() has
+already put the host at MMC_SIGNAL_VOLTAGE_180 before CMD5 is sent. SDIO 3.0
+section 3.1.2 asks a card already fed 1.8 V on VDDIO to answer CMD5 with
+S18A = 0 so no CMD11 voltage switch follows, and mmc_sdio_init_card() relies
+on that alone (unlike drivers/mmc/core/sd.c, which checks
+host->ios.signal_voltage != MMC_SIGNAL_VOLTAGE_180).
+
+The RG DS Plus's RTL8821CS on sdmmc2 (VCCIO6, fixed 1.8 V from RK817
+LDO_REG7, vcc_wifi always on) answers S18A = 1 anyway. Running
+mmc_set_uhs_voltage() against a rail that never drops from 3.3 V to 1.8 V
+costs 12 ms on every boot and resume and intermittently fails all ten
+retries (-EAGAIN, "mmc3: Skipping voltage switch"), clearing R4_18V_PRESENT
+so the card falls back to untuned high-speed mode and rtw88_8821cs firmware
+download times out (-110).
+
+Skip mmc_set_uhs_voltage() when the host is already signaling at 1.8 V,
+leaving R4_18V_PRESENT set in ocr so sdio_read_cccr() still brings the card
+up in UHS-I mode and tunes the sample clock. Hosts that start at 3.3 V and
+switch to 1.8 V still run CMD11 as before.
+---
+--- a/drivers/mmc/core/sdio.c
++++ b/drivers/mmc/core/sdio.c
+@@ -739,7 +739,13 @@ static int mmc_sdio_init_card(struct mmc_host *host, u32 ocr,
+ 	 * try to init uhs card. sdio_read_cccr will take over this task
+ 	 * to make sure which speed mode should work.
+ 	 */
+-	if (rocr & ocr & R4_18V_PRESENT) {
++	/*
++	 * xylem: a card on a fixed-1.8 V bus (such as the RG DS Plus's
++	 * RTL8821CS) may still set S18A in R4; don't run CMD11 when
++	 * mmc_power_up() already put the host at 1.8 V.
++	 */
++	if ((rocr & ocr & R4_18V_PRESENT) &&
++	    host->ios.signal_voltage != MMC_SIGNAL_VOLTAGE_180) {
+ 		err = mmc_set_uhs_voltage(host, ocr_card);
+ 		if (err == -EAGAIN) {
+ 			mmc_sdio_pre_init(host, ocr_card, card);

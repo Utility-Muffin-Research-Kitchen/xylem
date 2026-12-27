@@ -40,21 +40,36 @@ that comes in later brings its line in the same commit.
   plastron carries it. Five are mainline's, taken back to 7.1.2 with their
   authors and sign-offs: two fixes to the USB gadget's NCM function (`0024`,
   `0025`), Rockchip's IOMMU fix (`0027`, by Simon Xue) and two to FunctionFS
-  (`0034`, by Tyler Baker; `0035`, by Neill Kapron). The GPU node for
+  (`0034`, by Tyler Baker; `0035`, by Neill Kapron). One is **Rockchip's**, by
+  Elaine Zhang, adapted to 7.1.2 (`0047`: which of its clock chips have a
+  November 31st; https://github.com/rockchip-linux/kernel, commit
+  `36d3e741d94d`). The GPU node for
   Arm's Mali driver (`0023`) follows ROCKNIX's RK3566 patch for it, by Danil
   Zagoskin. Two are **ROCKNIX's** for the AW88166 speaker amplifiers, by
   Noxwell (https://github.com/ROCKNIX/distribution, `next` at `0f4806b59b`,
   `projects/ROCKNIX/devices/RK3566/patches/linux/`, its `0027` and `0031`),
-  the second adapted to 7.1.2 as its header says (`0029`, `0030`). The rest
-  are xylem's, each saying what it changes and why. The kernel's config starts
-  from ROCKNIX's (`buildroot/common/linux/linux.config.rocknix`).
+  the second adapted to 7.1.2 as its header says (`0029`, `0030`). Seven
+  bring in the RK356x's own video decoder: Christian Hewitt's and Daniel
+  Golle's series for it, version 6, which isn't merged upstream yet (`0038`
+  to `0042`; https://patchwork.kernel.org/series/1218195/), and two fixes to
+  its driver that are in the media tree and not in 7.1.y, by Alex Kazinsky
+  (`0043`) and Igor Velkov (`0044`). Two bring in the RK356x's video encoder:
+  Daniel Golle's RKVENC driver and its binding (`0048`, `0049`), from an RFC
+  series that isn't merged upstream
+  (https://patchwork.linuxtv.org/project/linux-media/list/?series=33967), in
+  the newer version that OpenWrt carries (https://github.com/openwrt/openwrt,
+  commit `5dfb7451eb`). The rest are xylem's, each saying what it changes and
+  why; two values in `0050` follow Rockchip's MPP
+  (https://github.com/rockchip-linux/mpp, Apache-2.0). The kernel's
+  config starts from ROCKNIX's (`buildroot/common/linux/linux.config.rocknix`).
 - **U-Boot** v2025.10 (GPL-2.0-or-later), https://u-boot.org, with the
   patches in `buildroot/common/u-boot`. Some follow **plastron's**
   (Eric Reinsmidt's TortOS distro, https://github.com/ericreinsmidt/plastron);
   each of those says so.
-- **Weston** 14.0.2 (MIT), Buildroot's, with two patches in
-  `buildroot/common/patches/weston`: xylem's overlay layer for the kiosk
-  shell, and Weston merge request 2314 by KeremSoke
+- **Weston** 14.0.2 (MIT), Buildroot's, with four patches in
+  `buildroot/common/patches/weston`: xylem's overlay layer and home output for
+  the kiosk shell, xylem's fix for an output turned off and straight on again,
+  and Weston merge request 2314 by KeremSoke
   (https://gitlab.freedesktop.org/wayland/weston/-/merge_requests/2314),
   taken back to 14.0.2.
 - **PulseAudio** 17.0 (LGPL-2.1-or-later), Buildroot's, with one patch of
