@@ -104,6 +104,8 @@ static void (*monitor)(struct work_struct *);
 static struct delayed_work *monitor_work;
 static bool monitor_queued;
 static int system_percpu_wq;
+static int __maybe_unused system_freezable_power_efficient_wq;
+#define HZ 1000
 #define msecs_to_jiffies(ms) (ms)
 static int devm_delayed_work_autocancel(struct device *d, struct delayed_work *w, void (*f)(struct work_struct *))
 {
@@ -114,6 +116,16 @@ static int devm_delayed_work_autocancel(struct device *d, struct delayed_work *w
 #define mod_delayed_work(q, w, ms) ((void)(q), (void)(ms), (void)(w), monitor_queued = true)
 #define queue_delayed_work(q, w, ms) mod_delayed_work(q, w, ms)
 static void cancel_delayed_work_sync(struct delayed_work *w) { monitor_queued = false; }
+
+/* For patch 0070's look for a cable, which only has to compile: time stands still */
+typedef int64_t ktime_t;
+static unsigned long __maybe_unused jiffies;
+#define time_before(a, b) ((long)((a) - (b)) < 0)
+static ktime_t ktime_get(void) { return 0; }
+static long long ktime_ms_delta(ktime_t later, ktime_t earlier) { return (later - earlier) / 1000000; }
+static void msleep(unsigned int ms) { }
+#define regmap_read_poll_timeout(m, reg, v, cond, sleep_us, timeout_us) \
+	({ regmap_read(m, reg, &(v)); (cond) ? 0 : -ETIMEDOUT; })
 
 /* The PMIC: its registers, and that a count written to Q_INIT is taken up */
 struct regmap { u8 r[256]; int transfers; };
@@ -215,9 +227,13 @@ struct of_node_stub { struct fwnode_handle fwnode; };
 static struct of_node_stub charger_node;
 static struct of_node_stub *of_get_child_by_name(void *n, const char *name) { return &charger_node; }
 static void of_node_put(struct of_node_stub *n) { }
-static int of_property_read_u32(struct of_node_stub *n, const char *name, int *v)
+/* The driver passes both int and u32 */
+static int of_property_read_u32(struct of_node_stub *n, const char *name, void *v)
 {
-	*v = strstr(name, "resistor") ? 10000 : strstr(name, "enter") ? 150000 : 100000;
+	/* Left out: without it the driver doesn't start patch 0070's look for a cable */
+	if (!strcmp(name, "xylem,otg-cable-microvolt"))
+		return -EINVAL;
+	*(int *)v = strstr(name, "resistor") ? 10000 : strstr(name, "enter") ? 150000 : 100000;
 	return 0;
 }
 
