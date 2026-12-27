@@ -823,6 +823,13 @@
 			rockchip,resistor-sense-micro-ohms = <10000>;
 			rockchip,sleep-enter-current-microamp = <150000>;
 			rockchip,sleep-filter-current-microamp = <100000>;
+			/*
+			 * xylem: the PMIC misses a cable that comes while
+			 * otg_switch is on, which is as long as USB host runs.
+			 * Above this voltage there is one: the switch gives out
+			 * the boost's 4.7 V (kernel patch 0070).
+			 */
+			xylem,otg-cable-microvolt = <4850000>;
 		};
 	};
 
@@ -1240,6 +1247,7 @@
 };
 
 &usb2phy1_otg {
+	phy-supply = <&otg_switch>;
 	status = "okay";
 };
 
@@ -1267,7 +1275,9 @@
 	};
 };
 
-/* Disabled due to PM issues */
+/* On for USB-C headphones and other USB sound cards on the port marked OTG,
+   which run at full speed: OHCI's bus, not EHCI's. ROCKNIX had it off
+   ("PM issues"); two deep sleeps with an adapter in came back fine. */
 &usb_host0_ohci {
-	status = "disabled";
+	status = "okay";
 };
