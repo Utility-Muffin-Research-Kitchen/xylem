@@ -50,9 +50,15 @@ that comes in later brings its line in the same commit.
   Golle's series for it, version 6, which isn't merged upstream yet (`0038`
   to `0042`; https://patchwork.kernel.org/series/1218195/), and two fixes to
   its driver that are in the media tree and not in 7.1.y, by Alex Kazinsky
-  (`0043`) and Igor Velkov (`0044`). The rest are xylem's, each saying what
-  it changes and why. The kernel's config starts from ROCKNIX's
-  (`buildroot/common/linux/linux.config.rocknix`).
+  (`0043`) and Igor Velkov (`0044`). Two bring in the RK356x's video encoder:
+  Daniel Golle's RKVENC driver and its binding (`0048`, `0049`), from an RFC
+  series that isn't merged upstream
+  (https://patchwork.linuxtv.org/project/linux-media/list/?series=33967), in
+  the newer version that OpenWrt carries (https://github.com/openwrt/openwrt,
+  commit `5dfb7451eb`). The rest are xylem's, each saying what it changes and
+  why; two values in `0050` follow Rockchip's MPP
+  (https://github.com/rockchip-linux/mpp, Apache-2.0). The kernel's
+  config starts from ROCKNIX's (`buildroot/common/linux/linux.config.rocknix`).
 - **U-Boot** v2025.10 (GPL-2.0-or-later), https://u-boot.org, with the
   patches in `buildroot/common/u-boot`. Some follow **plastron's**
   (Eric Reinsmidt's TortOS distro, https://github.com/ericreinsmidt/plastron);
