@@ -1,16 +1,21 @@
 #!/bin/sh
-# Hardware video decoding: loads the RK356x's two V4L2 stateless decoder
-# drivers, Hantro (hantro-vpu) and Rockchip's VDPU346 (rockchip-vdec). A
-# video player runs `on` before it looks for a decoder, each time it starts:
-# the choice isn't kept, and nothing of this runs at boot.
+# Hardware video: loads the RK356x's two V4L2 stateless decoder drivers,
+# Hantro (hantro-vpu) and Rockchip's VDPU346 (rockchip-vdec), or its V4L2
+# stateful H.264 encoder (rockchip-rkvenc). A video player runs `on` before
+# it looks for a decoder, and a recorder `on encoder` before it looks for the
+# encoder, each time it starts: the choice isn't kept, and nothing of this
+# runs at boot.
 #
 #   xylem-video on       load both drivers; return when both decoders are
 #                        there (exit 0 at once when already on; exit 1
 #                        naming what is missing after 2 s)
 #   xylem-video status   print on (both decoders are there) or off
+#   xylem-video on encoder
+#   xylem-video status encoder
+#                        the same for the encoder alone
 #
-# There is no `off`. Both drivers power their hardware down whenever no one
-# is decoding, so staying loaded costs memory only. Upstream still has open
+# There is no `off`. The drivers power their hardware down whenever no one
+# is using it, so staying loaded costs memory only. Upstream still has open
 # bugs in unloading rkvdec. A restart unloads them. Messages go to the
 # kernel log.
 
@@ -24,8 +29,8 @@ fail() {
 }
 
 # V4L2 node name in sysfs: "rkvdec", and Hantro's "*-vpu-dec" (not its
-# "*-vepu-enc" JPEG encoder)
-has_dec() {
+# "*-vepu-enc" JPEG encoder); "rkvenc" for the encoder
+has_node() {
 	for f in /sys/class/video4linux/*/name; do
 		[ -r "$f" ] || continue
 		v=
@@ -37,30 +42,51 @@ has_dec() {
 	return 1
 }
 
-ready() { has_dec rkvdec && has_dec '*-vpu-dec'; }
+decoders_ready() { has_node rkvdec && has_node '*-vpu-dec'; }
+encoder_ready() { has_node rkvenc; }
 
-up() {
-	ready && return 0
-	for m in hantro-vpu rockchip-vdec; do
-		modprobe -q "$m" || log "modprobe $m failed"
-	done
+# wait_for CHECK: up to 2 s
+wait_for() {
 	n=20
-	while ! ready; do
+	while ! "$1"; do
 		[ "$n" -gt 0 ] || break
 		n=$((n - 1))
 		usleep 100000
 	done
+}
+
+load() {
+	for m in "$@"; do
+		modprobe -q "$m" || log "modprobe $m failed"
+	done
+}
+
+decoders_on() {
+	decoders_ready && return 0
+	load hantro-vpu rockchip-vdec
+	wait_for decoders_ready
 	miss=
-	has_dec rkvdec || miss=rkvdec
-	has_dec '*-vpu-dec' || miss="${miss:+$miss }hantro-vpu"
+	has_node rkvdec || miss=rkvdec
+	has_node '*-vpu-dec' || miss="${miss:+$miss }hantro-vpu"
 	[ -z "$miss" ] || fail "decoder not ready: $miss"
 }
 
-case "$#:$1" in
-1:on) up ;;
-1:status) if ready; then echo on; else echo off; fi ;;
+encoder_on() {
+	encoder_ready && return 0
+	load rockchip-rkvenc
+	wait_for encoder_ready
+	encoder_ready || fail "encoder not ready: rkvenc"
+}
+
+say() { if "$1"; then echo on; else echo off; fi; }
+
+case "$#:$*" in
+1:on) decoders_on ;;
+1:status) say decoders_ready ;;
+"2:on encoder") encoder_on ;;
+"2:status encoder") say encoder_ready ;;
 *)
-	echo "usage: xylem-video on|status" >&2
+	echo "usage: xylem-video on|status [encoder]" >&2
 	exit 2
 	;;
 esac
