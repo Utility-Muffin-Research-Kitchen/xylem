@@ -56,6 +56,17 @@ wanted() {
 exec 9> $RUN/hdmi-audio.lock
 flock 9
 
+# Nothing to make and nothing to drop: no TV wants a sink, and none was made
+# (its file says off, or isn't there yet). That is the run at every start, when
+# the card comes with the late modules and no TV has been looked at yet, so
+# PulseAudio isn't asked then. Inside the lock: a run that is making the sink
+# has told off until it's made, and its sink is dropped by the one after it.
+if ! wanted; then
+	said=off
+	[ ! -f $TELL ] || read -r said < $TELL
+	[ "$said" != off ] || exit 0
+fi
+
 n=0
 while ! pa info > /dev/null; do
 	# Nothing to do without a sound server; it calls this when it starts
