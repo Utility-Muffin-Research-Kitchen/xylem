@@ -36,6 +36,11 @@ start() {
 	done
 	[ -r /etc/xylem/mixer ] && sh /etc/xylem/mixer
 	mkdir -p /run/pulse/home/.config
+	# A TV's sink, when PulseAudio is started again with one on: only the
+	# sinks in xylem.pa come back by themselves. At boot there is no TV yet.
+	if [ -f /run/xylem/display/hdmi-active ] && [ -x /usr/sbin/xylem-hdmi-audio ]; then
+		{ sleep 1; xylem-hdmi-audio; } &
+	fi
 	export HOME=/run/pulse/home
 	exec setsid /usr/bin/pulseaudio -n -F /etc/pulse/xylem.pa \
 		--daemonize=no --exit-idle-time=-1 --disallow-exit \

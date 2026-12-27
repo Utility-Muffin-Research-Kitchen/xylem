@@ -56,7 +56,8 @@
  * (patches/weston/0003) keeps the windows living on the panel's output.
  *
  * What it took goes in /run/xylem/display/hdmi-applied (the choice) and
- * hdmi-active (off, or "tv 1280x720@60").
+ * hdmi-active (off, or "tv 1280x720@60"). When that changes the TV's sound has
+ * to follow, which is xylem-hdmi-audio's: started here, not waited for.
  *
  * The TV's picture off, for a frontend that turns its screen off: "off" in
  * /run/xylem/display/hdmi-picture, until "on" is. The TV gets no signal, and
@@ -67,10 +68,14 @@
  * Weston starts with the picture on. What was taken goes in
  * hdmi-picture-applied.
  */
+#define _GNU_SOURCE	/* POSIX_SPAWN_SETSID */
+
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
 #include <math.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -95,6 +100,8 @@
 #define RUN_PICTURE RUN_DIR "/hdmi-picture"
 #define RUN_PICTURE_APPLIED RUN_DIR "/hdmi-picture-applied"
 #define BOARD_FILE "/etc/xylem/board"
+#define HDMI_AUDIO "/usr/sbin/xylem-hdmi-audio"
+#define HDMI_AUDIO_LOCK "/run/xylem/hdmi-audio.lock"
 
 #define NEUTRAL_K 6500
 #define MIN_K 4000
@@ -123,6 +130,7 @@ struct xylem_outputs {
 	struct wl_event_source *ask_source;
 	int asked;		/* how often the TV was asked again */
 	bool picture_off;	/* the TV's, for now: no screen is turned on */
+	char active[64];	/* what hdmi-active says; empty: not told yet */
 	struct wl_event_source *pace_source;
 	int64_t pace_ns;	/* when programs are next told; 0: Weston does it */
 	struct wl_listener heads_changed;
@@ -583,6 +591,52 @@ keep_pace(struct xylem_outputs *xo, bool wanted)
 	wl_event_source_timer_update(xo->pace_source, wanted ? 1 : 0);
 }
 
+/* The TV's sound follows. Not waited for: Weston's own SIGCHLD handler reaps
+ * it, and Weston's signals are blocked, which a child would inherit */
+static void
+start_hdmi_audio(void)
+{
+	char *argv[] = { HDMI_AUDIO, NULL };
+	char *envp[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
+	posix_spawn_file_actions_t files;
+	posix_spawnattr_t attr;
+	sigset_t none;
+	pid_t pid;
+
+	if (access(HDMI_AUDIO, X_OK) != 0)
+		return;
+	sigemptyset(&none);
+	posix_spawnattr_init(&attr);
+	posix_spawnattr_setsigmask(&attr, &none);
+	posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSID);
+	posix_spawn_file_actions_init(&files);
+	posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDWR, 0);
+	posix_spawn_file_actions_adddup2(&files, 0, 1);
+	posix_spawn_file_actions_adddup2(&files, 0, 2);
+	if (posix_spawn(&pid, HDMI_AUDIO, &files, &attr, argv, envp) != 0)
+		weston_log("xylem-outputs: couldn't start %s\n", HDMI_AUDIO);
+	posix_spawn_file_actions_destroy(&files);
+	posix_spawnattr_destroy(&attr);
+}
+
+/* What the screens show now, for xylem-display and a frontend */
+static void
+tell_active(struct xylem_outputs *xo, const char *line)
+{
+	/* "off" at Weston's start matters only when the last Weston had a TV,
+	 * whose sink may still be there */
+	bool first = !xo->active[0];
+	bool changed = strcmp(xo->active, line) != 0;
+
+	write_line(RUN_HDMI_ACTIVE, line);
+	if (!xo->drawn || !changed)
+		return;
+	snprintf(xo->active, sizeof(xo->active), "%s", line);
+	if (first && strcmp(line, "off\n") == 0 && access(HDMI_AUDIO_LOCK, F_OK) != 0)
+		return;
+	start_hdmi_audio();
+}
+
 /* The screens' power and what xylem-display reads, from the choice, whether
  * a TV is there and whether its picture is off */
 static void
@@ -629,7 +683,7 @@ settle(struct xylem_outputs *xo)
 			 (tv->current_mode->refresh + 500) / 1000);
 	else
 		snprintf(line, sizeof(line), "off\n");
-	write_line(RUN_HDMI_ACTIVE, line);
+	tell_active(xo, line);
 }
 
 static void
