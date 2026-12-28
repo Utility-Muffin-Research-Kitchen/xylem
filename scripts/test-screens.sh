@@ -270,6 +270,21 @@ $ONE" ]'
 	check "and the failed start's log is kept beside the new one" \
 		'[ "$(cat /run/xylem/weston-two-screens.log)" = "log of kiosk-two-panels-shell.so" ] && [ "$(cat /run/xylem/weston.log)" = "log of kiosk-shell.so" ]'
 done
+# The choice can't be put back when /data is read-only or full: one screen all
+# the same, and the choice stays two, to be tried again at the next start
+for data in ro size=4k; do
+	umount /data
+	mount -t tmpfs -o size=1m none /data
+	xylem-display screens 2
+	mount -o remount,$data /data
+	start_weston 1
+	check "two screens that end by themselves, /data $data: one screen all the same" \
+		'[ "$(cat /tmp/weston.calls)" = "$TWO
+$ONE" ] && [ "$(cat /run/xylem/display-screens)" = 1 ] && [ ! -e /run/xylem/weston-shell ]'
+	check "and the choice couldn't be put back" '[ "$(xylem-display screens)" = 2 ]'
+done
+umount /data
+mount -t tmpfs none /data
 xylem-display screens 2
 for ends in 0 143 137; do
 	start_weston $ends

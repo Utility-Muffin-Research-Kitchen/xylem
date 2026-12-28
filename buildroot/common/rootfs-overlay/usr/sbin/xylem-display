@@ -78,6 +78,8 @@
 #                              temperature's module in [core] when the image
 #                              has the module: Weston doesn't start when a
 #                              module it is given fails to load.
+#   xylem-display weston-ini 1 the same for one screen, whatever is chosen:
+#                              xylem-weston's, when two didn't start
 #
 # HZ and K are plain numbers, with no leading zero.
 # `rate HZ` exits 1 with a message when HZ isn't offered, the choice couldn't
@@ -204,14 +206,16 @@ set_screens() {
 # The module goes in [core] (a [core] of its own at the end when the board's
 # file has none), and only when the image has it, so the line and the file
 # can't part. On a board with two panels to use, the board's file is the one for
-# the screens chosen (no rate table goes with a two-panel one so far).
+# the screens chosen (no rate table goes with a two-panel one so far), or the
+# one-panel file when $1 is 1.
 weston_ini() {
 	[ -d "$RUNDIR" ] || mkdir -p "$RUNDIR" || return 1
 	mod=
 	[ -f "$MODULE" ] && mod=${MODULE##*/}
 	base=$BASE
 	if two_screens_here; then
-		n=$(screens_chosen)
+		n=1
+		[ "${1:-}" = 1 ] || n=$(screens_chosen)
 		if [ "$n" = 2 ]; then
 			base=$BASE2
 			echo "$SHELL2" > "$SHELL_FILE"
@@ -489,7 +493,7 @@ restart)
 	esac
 	;;
 weston-ini)
-	weston_ini || fail "couldn't write $INI"
+	weston_ini "${2:-}" || fail "couldn't write $INI"
 	;;
 *)
 	echo "usage: xylem-display rates|rate [HZ]|temperature [K]|hdmi [off|tv|both]|hdmi-picture [on|off]|screens [1|2]|restart|info|weston-ini" >&2
