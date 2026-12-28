@@ -147,8 +147,19 @@ check "without the shell module there is one screen" \
 : > /usr/lib/weston/kiosk-two-panels-shell.so
 check "the package is in the board's config" 'grep -qx BR2_PACKAGE_WESTON_KIOSK_TWO_PANELS_XYLEM=y $D/rgdsplus.config'
 check "the touchscreen is the bottom panel's" 'grep -q "Goodix.*WL_OUTPUT}=\"DSI-1\"" $D/rootfs-overlay/etc/udev/rules.d/90-xylem-touch.rules'
-check "Leaf's second-screen window: on the bottom panel, never focused" \
-	'[ "$(sed -n "/^name=DSI-1$/{n;p;}" /etc/xylem/weston-two-screens.ini)" = app-ids=jawaka-second-screen ] && grep -qx passive-app-ids=jawaka-second-screen /etc/xylem/weston-two-screens.ini && ! grep -q jawaka-second-screen /etc/xylem/weston.ini'
+# A list key of the two-panel file, one name a line; app-ids is the bottom panel's
+ids() { sed -n "s/^$1=//p" /etc/xylem/weston-two-screens.ini | tr , '\n'; }
+bottom=$(sed -n '/^name=DSI-1$/,/^$/s/^app-ids=//p' /etc/xylem/weston-two-screens.ini | tr , '\n')
+for id in jawaka-second-screen two-screens-bottom; do
+	check "$id: on the bottom panel, never focused" \
+		'echo "$bottom" | grep -qx "$id" && ids passive-app-ids | grep -qx "$id" && ! ids place-app-ids | grep -qx "$id"'
+done
+for id in two-screens dsperate drastic; do
+	check "$id: each window where it asks to be, and focused" \
+		'ids place-app-ids | grep -qx "$id" && ! ids passive-app-ids | grep -qx "$id" && ! echo "$bottom" | grep -qx "$id"'
+done
+check "the lists hold names and commas, no spaces" '! grep -E "^(app|place|passive)[a-z-]*ids=.*( |,,|,\$)" /etc/xylem/weston-two-screens.ini'
+check "one screen knows none of the names" '! grep -v "^#" /etc/xylem/weston.ini | grep -qE "jawaka-second-screen|two-screens|dsperate|drastic"'
 check "everything else: on the board's top panel" \
 	'[ "$(sed -n "s/^default-output=//p" /etc/xylem/weston-two-screens.ini)" = "$(sed -n "s/^XYLEM_TOP_CONNECTOR=//p" $D/rootfs-overlay/etc/xylem/board)" ]'
 check "screens is 1 out of the box" '[ "$(xylem-display screens)" = 1 ]'
