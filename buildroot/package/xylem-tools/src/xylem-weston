@@ -64,8 +64,12 @@ uptime_s() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
 # The board's late modules (XYLEM_LATE_MODULES in /etc/xylem/board), once the
 # first frame is up: xylem-frame's watching half ends when it has stamped it
 # (10 s at most here). Drivers that would cost the boot if they started with
-# the kernel, like USB host on the RG DS Plus.
+# the kernel, like USB host on the RG DS Plus. Once: a second Weston, on one
+# screen, has nothing to load again.
+late_asked=
 late_modules() {
+	[ -z "$late_asked" ] || return 0
+	late_asked=1
 	late=$(. /etc/xylem/board 2> /dev/null; echo "${XYLEM_LATE_MODULES:-}")
 	if [ -n "$late" ]; then
 		(
@@ -114,6 +118,10 @@ esac
 [ $(($(uptime_s) - started)) -lt 30 ] || exit $status
 echo "xylem-weston: two screens didn't start (Weston ended with status $status; its log is /run/xylem/weston-two-screens.log); back to one screen" > /dev/kmsg
 mv /run/xylem/weston.log /run/xylem/weston-two-screens.log 2> /dev/null
+# What this says itself, and what it runs, goes to the new log from here if it
+# went to the one just moved (a frontend's start sends it there)
+[ "$(readlink /proc/$$/fd/1)" != /run/xylem/weston-two-screens.log ] ||
+	exec >> /run/xylem/weston.log 2>&1
 /usr/sbin/xylem-display screens 1 > /dev/null 2>&1 ||
 	echo "xylem-weston: one screen for now: the choice is still two, for the next start" > /dev/kmsg
 config=$(/usr/sbin/xylem-display weston-ini 1 2> /dev/null)
