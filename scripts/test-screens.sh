@@ -158,7 +158,7 @@ for id in two-screens dsperate drastic; do
 	check "$id: each window where it asks to be, and focused" \
 		'ids place-app-ids | grep -qx "$id" && ! ids passive-app-ids | grep -qx "$id" && ! echo "$bottom" | grep -qx "$id"'
 done
-check "the lists hold names and commas, no spaces" '! grep -E "^(app|place|passive)[a-z-]*ids=.*( |,,|,\$)" /etc/xylem/weston-two-screens.ini'
+check "the lists hold names and commas: no blanks, none empty" '! grep -E "^(app|place|passive)[a-z-]*ids=(,|\$|.*([[:space:]]|,,|,\$))" /etc/xylem/weston-two-screens.ini'
 check "one screen knows none of the names" '! grep -v "^#" /etc/xylem/weston.ini | grep -qE "jawaka-second-screen|two-screens|dsperate|drastic"'
 check "everything else: on the board's top panel" \
 	'[ "$(sed -n "s/^default-output=//p" /etc/xylem/weston-two-screens.ini)" = "$(sed -n "s/^XYLEM_TOP_CONNECTOR=//p" $D/rootfs-overlay/etc/xylem/board)" ]'
