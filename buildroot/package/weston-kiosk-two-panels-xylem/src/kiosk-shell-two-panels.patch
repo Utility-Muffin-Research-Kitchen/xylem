@@ -17,7 +17,9 @@ It also fixes a use-after-free of the stock 14.0.2 shell with two outputs:
 kiosk_shell_surface_destroy leaves an output's active_surface_tree pointing
 at the freed surface, so the second two-window program started lost its top
 window. The fix keeps the focus on a window when one on the other output
-closes, and never gives focus to a passive window that becomes visible.
+closes, and never gives focus to a passive window that becomes visible. When
+the window that closes had the focus and no other on its output can take it,
+the window that shows on the other output gets it.
 
 Goes on top of the patches in common/patches/weston. Not one of them: it is
 applied to a copy of Weston's tree (weston-kiosk-two-panels-xylem.mk), and the
@@ -36,7 +38,7 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
  
  static struct weston_output *
  kiosk_shell_surface_find_best_output_for_xwayland(struct kiosk_shell_surface *shsurf)
-@@ -269,6 +271,17 @@
+@@ -290,6 +292,17 @@
  	if (root->output)
  		return root->output;
  
@@ -54,7 +56,7 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
  	output = weston_shell_utils_get_focused_output(shsurf->shell->compositor);
  	if (output)
  		return output;
-@@ -456,6 +469,14 @@
+@@ -482,6 +495,14 @@
  static void
  kiosk_shell_surface_destroy(struct kiosk_shell_surface *shsurf)
  {
@@ -69,29 +71,43 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
  	wl_signal_emit(&shsurf->destroy_signal, shsurf);
  	wl_list_remove(&shsurf->surface_tree_link);
  
-@@ -965,19 +986,54 @@
+@@ -970,12 +991,10 @@
+ 	 * always the same as the focused surface, which could result in picking
+ 	 * and *activating* the wrong window.
+ 	 *
+-	 * Apply that only on the same output to avoid incorrectly picking an
+-	 * invalid surface, which could happen if the view being destroyed
+-	 * is on a output different than the focused_surface output */
+-	if (seat && kiosk_seat && kiosk_seat->focused_surface &&
+-	    (kiosk_seat->focused_surface == surface ||
+-	    surface->output != kiosk_seat->focused_surface->output)) {
++	 * Only the window that had the focus hands it on. When one closes on
++	 * the other output, its successor there is shown below, and the
++	 * focused window keeps the focus. */
++	if (seat && kiosk_seat && kiosk_seat->focused_surface == surface) {
+ 		struct kiosk_shell_surface *successor;
+ 		struct kiosk_shell_output *shoutput;
+ 
+@@ -993,19 +1012,74 @@
  				kiosk_shell_output_set_active_surface_tree(shoutput,
  									   shroot);
  			}
 -			kiosk_shell_surface_activate(successor, kiosk_seat,
 -						     WESTON_ACTIVATE_FLAG_NONE);
--		} else {
 +			if (!kiosk_shell_surface_app_id_in(successor,
 +							   shell->passive_app_ids))
 +				kiosk_shell_surface_activate(successor, kiosk_seat,
 +							     WESTON_ACTIVATE_FLAG_NONE);
-+			else if (kiosk_seat->focused_surface == surface)
++			else
 +				kiosk_seat->focused_surface = NULL;
-+		} else if (kiosk_seat->focused_surface == surface) {
-+			/* The focus goes with the window that had it: a window
-+			 * on another output keeps it */
+ 		} else {
  			kiosk_seat->focused_surface = NULL;
 -			if (shoutput)
 -				kiosk_shell_output_set_active_surface_tree(shoutput,
 -									   NULL);
- 		}
- 	}
- 
++		}
++	}
++
 +	/* The output it was showing on must not keep its tree, whoever has the
 +	 * focus: show the window hidden under it, or nothing */
 +	{
@@ -112,8 +128,30 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
 +			kiosk_shell_output_set_active_surface_tree(shoutput,
 +								   shroot);
 +		}
-+	}
 +
++		/* Nobody left on its output to take the focus: the window that
++		 * shows on another one gets it, so that the buttons go on
++		 * working there */
++		wl_list_for_each(shoutput, &shell->output_list, link) {
++			struct kiosk_shell_surface *top;
++
++			if (!seat || !kiosk_seat || kiosk_seat->focused_surface)
++				break;
++			if (!shoutput->active_surface_tree ||
++			    shoutput->active_surface_tree ==
++			    &shsurf->surface_tree_list)
++				continue;
++
++			top = container_of(shoutput->active_surface_tree->next,
++					   struct kiosk_shell_surface,
++					   surface_tree_link);
++			if (top != shsurf &&
++			    !kiosk_shell_surface_app_id_in(top, shell->passive_app_ids))
++				kiosk_shell_surface_activate(top, kiosk_seat,
++							     WESTON_ACTIVATE_FLAG_NONE);
+ 		}
+ 	}
+ 
  	kiosk_shell_surface_destroy(shsurf);
  }
  
@@ -130,7 +168,7 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
  /* Whether a window is listed as an overlay (by app id or by title) */
  static bool
  kiosk_shell_surface_is_overlay(struct kiosk_shell_surface *shsurf)
-@@ -1093,7 +1149,9 @@
+@@ -1121,7 +1195,9 @@
  								   shsurf);
  		}
  
@@ -141,13 +179,13 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
  			kiosk_shell_surface_activate(shsurf, kiosk_seat,
  						     WESTON_ACTIVATE_FLAG_NONE);
  	}
-@@ -1164,7 +1222,61 @@
+@@ -1192,6 +1268,60 @@
  	kiosk_shell_surface_set_parent(shsurf, shsurf_parent);
  }
  
 +/* Put a root window on an output it asked for, before or after it maps. The
 + * output it leaves shows the last window hidden there, if any. */
- static void
++static void
 +kiosk_shell_surface_move_to_output(struct kiosk_shell_surface *shsurf,
 +				   struct weston_output *output)
 +{
@@ -199,11 +237,10 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
 +	weston_surface_damage(surface);
 +}
 +
-+static void
+ static void
  desktop_surface_fullscreen_requested(struct weston_desktop_surface *desktop_surface,
  				     bool fullscreen,
- 				     struct weston_output *output, void *shell)
-@@ -1184,6 +1296,17 @@
+@@ -1212,6 +1342,17 @@
  	 * WM surface state itself, rather letting the shell make the decision.
  	 */
  
@@ -221,7 +258,7 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
  	if (!shsurf->parent || fullscreen)
  		kiosk_shell_surface_set_fullscreen(shsurf, output);
  	else
-@@ -1299,6 +1422,11 @@
+@@ -1327,6 +1468,11 @@
  	if (!shsurf || !kiosk_seat || shsurf->is_overlay)
  		return;
  
@@ -233,7 +270,7 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
  	kiosk_shell_surface_activate(shsurf, kiosk_seat, flags);
  }
  
-@@ -1474,6 +1602,9 @@
+@@ -1502,6 +1648,9 @@
  	kiosk_shell_destroy_surfaces_on_layer(&shell->normal_layer);
  	kiosk_shell_destroy_surfaces_on_layer(&shell->inactive_layer);
  	kiosk_shell_destroy_surfaces_on_layer(&shell->overlay_layer);
@@ -242,8 +279,8 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
 +	free(shell->passive_app_ids);
  	free(shell->overlay_app_ids);
  	free(shell->overlay_titles);
- 
-@@ -1559,6 +1690,12 @@
+ 	free(shell->home_output);
+@@ -1588,6 +1737,12 @@
  			weston_config_get_section(wet_get_config(ec), "shell",
  						  NULL, NULL);
  
@@ -258,9 +295,9 @@ overlay-titles, so that a patch adding a key at the end doesn't break this one.
  		weston_config_section_get_string(section, "overlay-titles",
 --- a/kiosk-shell/kiosk-shell.h
 +++ b/kiosk-shell/kiosk-shell.h
-@@ -49,6 +49,13 @@
- 	char *overlay_app_ids;
- 	char *overlay_titles;
+@@ -52,6 +52,13 @@
+ 	 * whatever other outputs show it as well */
+ 	char *home_output;
  
 +	/* Two panels: [shell] default-output (a name: every window nothing
 +	 * else places), place-app-ids (windows that go to the output they ask
