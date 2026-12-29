@@ -116,7 +116,7 @@ that comes in later brings its line in the same commit.
   `buildroot/common/patches-portmaster/sdl2` from PortMaster-mlp1 when
   `PORTMASTER=1` or `LIB32=1`.
 - **ewdb** (Apache-2.0), https://github.com/BrandonKowalski/ewdb at commit
-  `ac38e29`: the ADB daemon, `/usr/sbin/ewdbd`, which runs only once ADB is
+  `4b21922`: the ADB daemon, `/usr/sbin/ewdbd`, which runs only once ADB is
   turned on. Linked into it: Go's standard library and
   `golang.org/x/sys` (BSD-3-Clause), and `github.com/creack/pty` (MIT).
 - **Realtek's Wi-Fi and Bluetooth firmware** from linux-firmware (rtw88's,
