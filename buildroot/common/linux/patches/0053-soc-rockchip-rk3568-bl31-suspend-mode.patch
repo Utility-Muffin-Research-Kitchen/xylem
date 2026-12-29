@@ -34,7 +34,7 @@ rockchip,sleep-debug-en to BL31 through ROCKCHIP_SIP_SUSPEND_MODE
 +obj-$(CONFIG_ROCKCHIP_GRF) += rk3568_pm_config.o
 --- /dev/null
 +++ b/drivers/soc/rockchip/rk3568_pm_config.c
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,82 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Pass Rockchip RK3568 deep-sleep mode and wakeup masks to BL31 via SIP SMC.
@@ -81,8 +81,9 @@ rockchip,sleep-debug-en to BL31 through ROCKCHIP_SIP_SUSPEND_MODE
 +	 * it for ever. Without them BL31 gets no mode, and keeps its fallback.
 +	 */
 +	ret = devm_clk_bulk_get_all_enabled(dev, &clks);
-+	if (ret < 0)
-+		return dev_err_probe(dev, ret, "no clocks for BL31's console\n");
++	if (ret <= 0)	/* 0: the node names none */
++		return dev_err_probe(dev, ret ?: -ENOENT,
++				     "no clocks for BL31's console\n");
 +
 +	/*
 +	 * The wakeup sources first: once BL31 has a mode it sleeps deeper, and
