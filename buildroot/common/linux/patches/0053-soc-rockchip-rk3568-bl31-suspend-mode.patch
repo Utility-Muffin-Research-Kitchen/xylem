@@ -14,7 +14,7 @@ rockchip,sleep-debug-en to BL31 through ROCKCHIP_SIP_SUSPEND_MODE
  (https://github.com/Bananalinux/BananaLinux, pull request 429, merge
  1ac959b). Changed: the wakeup sources go to BL31 before the mode, a refusal
  stops there and fails the probe, and the log names only what BL31 took. A
- board without the node, the MLP1, never probes it.
+ board without the node never probes it.
 
  Added: the node's clocks, held on from before BL31 gets its mode. BL31 (v1.46,
  read in its code) prints a few letters on its console, UART2, on the way into
