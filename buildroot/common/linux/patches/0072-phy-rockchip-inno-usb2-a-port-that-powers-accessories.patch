@@ -26,6 +26,14 @@ rockchip_usb2phy_otg_role() has the rules. Measured on an MLP1 (Black,
 The 5 V is off through a sleep, and back on waking only if the accessory is
 still there and nothing else brings VBUS.
 
+A computer that shuts down, sleeps or restarts takes its VBUS away with the
+cable still in. On a boot where ID is low with a computer's cable in (0032),
+that looks like an accessory, and the port's 5 V would go into the computer
+and hide the computer's own when it comes back. So once VBUS came from outside
+with ID low, the port is no host again until ID has been high: the cable is
+out. A hub whose charger is pulled has to be plugged in again for the same
+reason. Found by Eric Reinsmidt, reading xylem#50.
+
 Off until user space writes 1 to the PHY's usb_host attribute, so nothing about
 the boot changes: the port starts as a device, and the first frame is up before
 an accessory is looked at. Ports without a vbus-supply (the RG DS Plus's) work
@@ -54,12 +62,15 @@ as before.
  
  struct rockchip_usb2phy;
  
-@@ -203,6 +210,13 @@
+@@ -203,6 +210,16 @@
   * @event_nb: hold event notification callback.
   * @state: define OTG enumeration states before device reset.
   * @mode: the dr_mode of the controller.
 + * @vbus: xylem: the 5 V this port can give (vbus-supply), or NULL.
 + * @vbus_on: xylem: whether this driver has that 5 V on.
++ * @vbus_off: xylem: when it last switched that 5 V off.
++ * @outside: xylem: VBUS came from outside while ID was low, and ID hasn't been
++ *	high since: a computer (or a charger), also while it gives no VBUS.
 + * @host_allowed: xylem: whether accessories may have the port (usb_host).
 + * @asleep: xylem: the system sleeps, and that 5 V stays off.
 + * @id_low: xylem: ID is low with no VBUS, since @id_low_since.
@@ -68,12 +79,14 @@ as before.
   */
  struct rockchip_usb2phy_port {
  	struct phy	*phy;
-@@ -222,6 +236,13 @@
+@@ -222,6 +239,15 @@
  	struct notifier_block	event_nb;
  	enum usb_otg_state	state;
  	enum usb_dr_mode	mode;
 +	struct regulator	*vbus;
 +	bool			vbus_on;
++	unsigned long		vbus_off;
++	bool			outside;
 +	bool			host_allowed;
 +	bool			asleep;
 +	bool			id_low;
@@ -82,11 +95,10 @@ as before.
  };
  
  /**
-@@ -668,7 +689,117 @@
- #define XYLEM_VBUS_LOOK_S	10
+@@ -669,6 +695,135 @@
  static unsigned long xylem_no_vbus_since;
  static bool xylem_look_told, xylem_vbus_told;
-+
+ 
 +/* xylem: a port's 5 V, on or off; its own boost converter feeds it */
 +static int rockchip_usb2phy_set_vbus(struct rockchip_usb2phy_port *rport, bool on)
 +{
@@ -102,9 +114,11 @@ as before.
 +		return ret;
 +	}
 +	rport->vbus_on = on;
++	if (!on)
++		rport->vbus_off = jiffies;
 +	return 0;
 +}
- 
++
 +/*
 + * xylem: the role of a port that can power what is plugged into it (an
 + * otg-port with a vbus-supply; dr_mode "otg"). The MLP1's top USB-C port,
@@ -115,13 +129,17 @@ as before.
 + *
 + *   VBUS from outside	a computer (or a charger): always the device, and the
 + *			port's own 5 V stays off
-+ *   ID low, no VBUS	for XYLEM_HOST_DELAY: an accessory. 5 V on, host
++ *   ID low, no VBUS	for XYLEM_HOST_DELAY: an accessory. 5 V on, host.
++ *			Unless VBUS came from outside since ID was last high:
++ *			that is a computer that shut down, sleeps or restarts,
++ *			and the port's 5 V would go into it
 + *   ID high as host	it was pulled out. 5 V off at once, device again
 + *
 + * While the port gives 5 V, VBUS says nothing about a computer, so only the
 + * ID input ends the host role. It is looked at every OTG_SCHEDULE_DELAY too,
 + * should its interrupt get lost. An accessory with a charger of its own in it
-+ * counts as a computer: it brings VBUS.
++ * counts as a computer: it brings VBUS. With that charger pulled it has to be
++ * plugged in again to be an accessory.
 + *
 + * Accessories get the port only once user space writes 1 to the PHY's usb_host
 + * attribute, so the boot has the cable network first and nothing about host
@@ -136,14 +154,25 @@ as before.
 +{
 +	bool id_low = !property_enabled(rphy->grf, &rport->port_cfg->utmi_id);
 +
++	/* The port's own 5 V, just switched off, can still read as VBUS */
++	if (!id_low) {
++		rport->outside = false;
++	} else if (vbus_attach && !rport->vbus_on && !rport->outside &&
++		   time_after(jiffies, rport->vbus_off + XYLEM_HOST_DELAY)) {
++		rport->outside = true;
++		dev_info(&rport->phy->dev,
++			 "xylem: VBUS from outside with ID low: no 5 V until it is out\n");
++	}
++
 +	if (rport->state == OTG_STATE_A_HOST) {
 +		/* Back from sleep with its 5 V still off: a computer's now? */
 +		if (id_low && !rport->vbus_on && !vbus_attach)
 +			rockchip_usb2phy_set_vbus(rport, true);
 +
 +		if (id_low && rport->vbus_on && rport->host_allowed) {
-+			mod_delayed_work(system_percpu_wq, &rport->otg_sm_work,
-+					 OTG_SCHEDULE_DELAY);
++			/* Not mod_: an ID interrupt meanwhile wants it at once */
++			queue_delayed_work(system_percpu_wq, &rport->otg_sm_work,
++					   OTG_SCHEDULE_DELAY);
 +			return true;
 +		}
 +
@@ -154,20 +183,20 @@ as before.
 +		dev_info(&rport->phy->dev, "xylem: the accessory left, 5 V off\n");
 +		extcon_set_state_sync(rphy->edev, EXTCON_USB_HOST, false);
 +		/* The PHY stays on while the controller becomes a device */
-+		mod_delayed_work(system_percpu_wq, &rport->otg_sm_work,
-+				 OTG_SCHEDULE_DELAY);
++		queue_delayed_work(system_percpu_wq, &rport->otg_sm_work,
++				   OTG_SCHEDULE_DELAY);
 +		return true;
 +	}
 +
 +	if (rport->state != OTG_STATE_B_IDLE)
 +		return false;
 +
-+	if (!id_low || vbus_attach || !rport->host_allowed) {
++	if (!id_low || vbus_attach || !rport->host_allowed || rport->outside) {
 +		rport->id_low = false;
 +		if (!vbus_attach && !rport->suspended) {
 +			if (time_before(jiffies, rport->host_end + HZ))
-+				mod_delayed_work(system_percpu_wq, &rport->otg_sm_work,
-+						 OTG_SCHEDULE_DELAY);
++				queue_delayed_work(system_percpu_wq, &rport->otg_sm_work,
++						   OTG_SCHEDULE_DELAY);
 +			else
 +				rockchip_usb2phy_power_off(rport->phy);
 +		}
@@ -179,8 +208,8 @@ as before.
 +		rport->id_low_since = jiffies;
 +	}
 +	if (time_before(jiffies, rport->id_low_since + XYLEM_HOST_DELAY)) {
-+		mod_delayed_work(system_percpu_wq, &rport->otg_sm_work,
-+				 rport->id_low_since + XYLEM_HOST_DELAY - jiffies);
++		queue_delayed_work(system_percpu_wq, &rport->otg_sm_work,
++				   rport->id_low_since + XYLEM_HOST_DELAY - jiffies);
 +		return true;
 +	}
 +	rport->id_low = false;
@@ -194,24 +223,26 @@ as before.
 +	rport->state = OTG_STATE_A_HOST;
 +	dev_info(&rport->phy->dev, "xylem: an accessory, 5 V on\n");
 +	extcon_set_state_sync(rphy->edev, EXTCON_USB_HOST, true);
++	queue_delayed_work(system_percpu_wq, &rport->otg_sm_work,
++			   OTG_SCHEDULE_DELAY);
 +	return true;
 +}
 +
  static void rockchip_usb2phy_otg_sm_work(struct work_struct *work)
  {
  	struct rockchip_usb2phy_port *rport =
-@@ -678,6 +809,10 @@
- 	static unsigned int cable;
+@@ -679,6 +834,10 @@
  	unsigned long delay;
  	bool vbus_attach, sch_work, notify_charger;
-+
+ 
 +	/* xylem: nothing changes in a sleep; waking looks at the port again */
 +	if (READ_ONCE(rport->asleep))
 +		return;
- 
++
  	vbus_attach = property_enabled(rphy->grf,
  				       &rport->port_cfg->utmi_bvalid);
-@@ -710,6 +845,9 @@
+ 
+@@ -710,6 +869,9 @@
  		}
  	}
  
@@ -221,7 +252,7 @@ as before.
  	switch (rport->state) {
  	case OTG_STATE_UNDEFINED:
  		rport->state = OTG_STATE_B_IDLE;
-@@ -1140,7 +1278,11 @@
+@@ -1140,7 +1302,11 @@
  	/* clear bvalid detect irq pending status */
  	property_enable(rphy->grf, &rport->port_cfg->bvalid_det_clr, true);
  
@@ -234,7 +265,7 @@ as before.
  
  	return IRQ_HANDLED;
  }
-@@ -1166,6 +1308,13 @@
+@@ -1166,6 +1332,13 @@
  	if (rport->mode == USB_DR_MODE_PERIPHERAL)
  		return IRQ_HANDLED;
  
@@ -248,7 +279,7 @@ as before.
  	id = property_enabled(rphy->grf, &rport->port_cfg->utmi_id);
  	extcon_set_state_sync(rphy->edev, EXTCON_USB_HOST, !id);
  
-@@ -1406,6 +1555,21 @@
+@@ -1406,6 +1579,22 @@
  	INIT_DELAYED_WORK(&rport->chg_work, rockchip_chg_detect_work);
  	INIT_DELAYED_WORK(&rport->otg_sm_work, rockchip_usb2phy_otg_sm_work);
  
@@ -265,12 +296,13 @@ as before.
 +		}
 +		/* jiffies starts below 0, so 0 would be 5 minutes from now */
 +		rport->host_end = jiffies;
++		rport->vbus_off = jiffies;
 +	}
 +
  	ret = rockchip_usb2phy_port_irq_init(rphy, rport, child_np);
  	if (ret) {
  		dev_err(rphy->dev, "failed to init irq for host port\n");
-@@ -1444,14 +1608,129 @@
+@@ -1444,6 +1633,9 @@
  			 */
  			if (rport->mode == USB_DR_MODE_PERIPHERAL)
  				id = 1;
@@ -280,11 +312,10 @@ as before.
  			extcon_set_state_sync(rphy->edev, EXTCON_USB_HOST, !id);
  		}
  	}
- 
- out:
+@@ -1452,6 +1644,118 @@
  	return ret;
-+}
-+
+ }
+ 
 +/* xylem: the port with 5 V of its own, or NULL */
 +static struct rockchip_usb2phy_port *
 +rockchip_usb2phy_host_port(struct rockchip_usb2phy *rphy)
@@ -295,8 +326,8 @@ as before.
 +		if (rphy->ports[i].phy && rphy->ports[i].vbus)
 +			return &rphy->ports[i];
 +	return NULL;
- }
- 
++}
++
 +/*
 + * xylem: usb_host, whether an accessory may have the port with 5 V of its own:
 + * 0 (a computer only) from boot, 1 from user space
@@ -400,7 +431,7 @@ as before.
  static int rockchip_usb2phy_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -2422,6 +2701,8 @@
+@@ -2422,6 +2726,8 @@
  	.driver		= {
  		.name	= "rockchip-usb2phy",
  		.of_match_table = rockchip_usb2phy_dt_match,
