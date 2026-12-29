@@ -10,7 +10,7 @@ on that alone (unlike drivers/mmc/core/sd.c, which checks
 host->ios.signal_voltage != MMC_SIGNAL_VOLTAGE_180).
 
 The RG DS Plus's RTL8821CS on sdmmc2 (VCCIO6, fixed 1.8 V from RK817
-LDO_REG7, vcc_wifi always on) answers S18A = 1 anyway. Running
+LDO_REG7, which is always on) answers S18A = 1 anyway. Running
 mmc_set_uhs_voltage() against a rail that never drops from 3.3 V to 1.8 V
 costs 12 ms on every boot and resume and intermittently fails all ten
 retries (-EAGAIN, "mmc3: Skipping voltage switch"), clearing R4_18V_PRESENT

@@ -216,11 +216,14 @@ bt_down() {
 # the driver in, and never with it out (Green Genes' hardware pass). The
 # MLP1's RTL8723DS can hang the resume with it in (2026-12-07): its SDIO
 # function's resume waits for the card's host forever, which froze the unit
-# on a power-key wake, in deep and in s2idle alike.
+# on a power-key wake, in deep and in s2idle alike. It goes by the driver:
+# with wpa_supplicant gone, wifi_status says off and the driver is still in.
 suspend() {
 	rm -f "$RUN/resume-wifi"
-	if [ "$(wifi_status)" = on ]; then
-		: > "$RUN/resume-wifi"
+	if grep -q '^rtw88_core ' /proc/modules; then
+		if [ "$(wifi_status)" = on ] || [ "$(remembered wifi on)" = on ]; then
+			: > "$RUN/resume-wifi"
+		fi
 		wifi_down
 	fi
 	return 0
