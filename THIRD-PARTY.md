@@ -53,7 +53,11 @@ that comes in later brings its line in the same commit.
   Golle's series for it, version 6, which isn't merged upstream yet (`0038`
   to `0042`; https://patchwork.kernel.org/series/1218195/), and two fixes to
   its driver that are in the media tree and not in 7.1.y, by Alex Kazinsky
-  (`0043`) and Igor Velkov (`0044`). Two bring in the RK356x's video encoder:
+  (`0043`) and Igor Velkov (`0044`). Two make the other decoder, Hantro's,
+  survive damaged films: Arun Iyengar's series, version 7, which isn't merged
+  upstream yet (`0055`, `0056`;
+  https://patchwork.linuxtv.org/project/linux-media/list/?series=35773).
+  Two bring in the RK356x's video encoder:
   Daniel Golle's RKVENC driver and its binding (`0048`, `0049`), from an RFC
   series that isn't merged upstream
   (https://patchwork.linuxtv.org/project/linux-media/list/?series=33967), in
