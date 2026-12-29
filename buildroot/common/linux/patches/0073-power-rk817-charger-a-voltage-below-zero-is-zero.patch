@@ -1,0 +1,28 @@
+From: xylem
+Subject: [PATCH] power: supply: rk817-charger: a voltage below zero is zero, not
+ an error
+
+rk817_bat_voltage_uv() adds the calibration's offset to the register, and
+its callers take a result below zero for a failed read. The offset can be
+below zero itself: with VCALIB0 at 0x804a, a VCALIB1 of 0xdf00 makes it
+-28 mV, where an MLP1 with 0xdff2 has 12 mV. BAT_VOL is an average that
+starts from 0 at a power-on, so there the probe failed, and the unit had no
+battery, no charger and no plug interrupts until the next start.
+
+Return 0 for such a voltage. A failed read still gives its error. Upstream
+has the same line (0063). Found by Eric Reinsmidt, reading xylem#41.
+---
+--- a/drivers/power/supply/rk817_charger.c
++++ b/drivers/power/supply/rk817_charger.c
+@@ -379,8 +379,9 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	return (charger->voltage_k * get_unaligned_be16(bulk_reg)) +
+-		1000 * charger->voltage_b;
++	/* The offset can be below zero, and with it a register near 0 */
++	return max(0, (int)(charger->voltage_k * get_unaligned_be16(bulk_reg) +
++			    1000 * charger->voltage_b));
+ }
+ 
+ /*

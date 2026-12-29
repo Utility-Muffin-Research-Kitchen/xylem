@@ -242,10 +242,20 @@ static int of_property_read_u32(struct of_node_stub *n, const char *name, void *
 
 /* ── The battery and the unit ───────────────────────────────────────── */
 
-/* Gray's (an MLP1's) calibration, as its PMIC has it: 70 uV a count, 12 mV */
+/*
+ * Gray's (an MLP1's) calibration, as its PMIC has it: 70 uV a count, 12 mV.
+ * With low_calibration, one whose span is 1% smaller: 71 uV and -28 mV, so a
+ * register near 0 is a voltage below zero.
+ */
 #define VCALIB0 0x804a
-#define VCALIB1 0xdff2
-static int raw_of(int uv) { return (uv - 12000) / 70; }
+static int vcalib1 = 0xdff2;
+static void low_calibration(bool on) { vcalib1 = on ? 0xdf00 : 0xdff2; }
+static int raw_of(int uv)
+{
+	int k = (4025 - 2300) * 1000 / (vcalib1 - VCALIB0);
+
+	return (uv - (4025 - k * vcalib1 / 1000) * 1000) / k;
+}
 static void set16(int reg, int v) { pmic.r[reg] = v >> 8; pmic.r[reg + 1] = v; }
 
 /* The open circuit voltage at a percentage, from the board's own table */
@@ -317,7 +327,7 @@ static void pack(double pct)
 {
 	memset(&pmic, 0, sizeof(pmic));
 	set16(0x93, VCALIB0);
-	set16(0x95, VCALIB1);
+	set16(0x95, vcalib1);
 	put_unaligned_le24(FCC, &pmic.r[0xa0]);
 	pmic.r[0x6f] = 0x7a; /* OFF_CNT, as all three units read */
 	pmic.r[0xe6] = 0xc2;
@@ -381,15 +391,15 @@ static void sweep(const char *what, bool in, int offset_uv)
 /* A power-on: what the counter says, whatever BAT_VOL reads that early */
 static void power_on(const char *what, double soc, double count, int pwron_uv, bool in)
 {
-	int mv, got, worst = count;
+	int raw, got, worst = count;
 
-	for (mv = 15; mv < pwron_uv / 1000; mv += 15) {
+	for (raw = 0; raw < raw_of(pwron_uv); raw += 214) { /* 15 mV */
 		pack(count);
 		saved(soc * 1000);
 		charger(in, in ? 2 : 0);
 		set16(0x6b, raw_of(pwron_uv));
 		pmic.r[0x6f] = 0;
-		voltage(mv * 1000);
+		set16(0x78, raw);
 		got = boot();
 		if (!near(got, count, near(worst, count, 0.01) ? 0 : abs(worst - (int)count)))
 			worst = got;
@@ -467,6 +477,15 @@ int main(void)
 		power_on("a unit's: saved 64%, counter 96%, 4.164 V", 63.5, 95.7, 4164000, false);
 	else
 		power_on("a unit's: saved 57%, counter 89%, 4.190 V", 56.9, 89.1, 4190000, false);
+	/* On a unit whose calibration makes a register of 0 a voltage below zero */
+	low_calibration(true);
+	power_on("a calibration of -28 mV, power-on, saved and counter 60%", 60, 60, ocv_at(60), false);
+	power_on("the same, charged while off, on the charger still", 20, 90, ocv_at(90) + 80000, true);
+	pack(60);
+	set16(0x6b, 0);
+	got = boot();
+	result(near(got, 60, 1), "the same, PWRON_VOL 0: reads %d%%", got);
+	low_calibration(false);
 	pack(90);
 	counter(25);
 	saved(25000);
@@ -638,6 +657,56 @@ int main(void)
 	monitor_queued = true;
 	got = look();
 	result(near(got, 45, 1), "awake and at rest at 45%%, counter 59%%: reads %d%%", got);
+
+	/* A pair counts once: the PMIC can say "at rest" before it has a new one */
+	pack(40);
+	boot();
+	suspend();
+	counter(39);
+	rested(ocv_at(39), false);
+	resume();
+	look();
+	plug(true, 2);
+	look();
+	counter(99);
+	voltage(ocv_at(99) + 60000);
+	charger(true, 4);
+	monitor_queued = true;
+	was = look();
+	pmic.r[0x57] |= 2;
+	monitor_queued = true;
+	got = look();
+	result(was == 100 && got == 100 && saved_now() >= 99900,
+	       "rested at 39%% asleep, charged to %d%% awake, at rest: reads %d%%, saves %d", was, got, saved_now());
+
+	pack(50);
+	boot();
+	rested(ocv_at(50), false); /* the load came back before the monitor looked */
+	monitor_queued = true;
+	look();
+	counter(80);
+	pmic.r[0x57] |= 2;
+	monitor_queued = true;
+	got = look();
+	result(near(got, 80, 1), "rested at 50%% awake, then charged to 80%%, at rest: reads %d%%", got);
+	rested(ocv_at(55), true);
+	monitor_queued = true;
+	got = look();
+	result(near(got, 55, 1), "and the new pair, 55%%, is taken: reads %d%%", got);
+
+	/* A rested voltage a little off: a good counter stays, at every percentage */
+	for (i = 0, was = 0, got = 0; i <= 200; i++) {
+		int pct = i / 2, off = i % 2 ? 5000 : -5000;
+
+		pack(pct);
+		boot();
+		suspend();
+		rested(ocv_at(pct) + off, false);
+		resume();
+		if (abs(look() - pct) > abs(got - was))
+			was = pct, got = percent();
+	}
+	result(abs(got - was) <= 1, "rested voltages 5 mV off, 0 to 100%%: a good counter kept (worst: %d%% read %d%%)", was, got);
 
 	/* Down to empty: no jump, and 0% only at the end */
 	pack(100);

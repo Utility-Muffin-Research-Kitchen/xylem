@@ -70,8 +70,10 @@ done
 
 status=0
 for board; do
-	node=$(cat /src/buildroot/board/"$board"/dts/* | awk '/^\tbattery: battery \{/, /^\t\};/')
-	cell() { printf '%s\n' "$node" | sed -n "s/^[[:space:]]*$1 = <\([0-9]*\)>;.*/\1/p"; }
+	# The battery's node, then what the board changes in it (the last one counts)
+	node=$(cat /src/buildroot/board/"$board"/dts/* | awk '/^\tbattery: battery \{/, /^\t\};/'
+		cat /src/buildroot/board/"$board"/dts/* | awk '/^&battery \{/, /^\};/')
+	cell() { printf '%s\n' "$node" | sed -n "s/^[[:space:]]*$1 = <\([0-9]*\)>;.*/\1/p" | tail -n 1; }
 	table=$(printf '%s' "$node" | tr -d '\n' | sed -e 's/.*ocv-capacity-table-0 = *//' -e 's/;.*//' \
 		-e 's/<\([0-9]*\) \([0-9]*\)>/{ \1, \2 }/g')
 	[ -n "$table" ] || { echo "test-rk817-gauge: no battery in $board's device tree" >&2; exit 1; }
