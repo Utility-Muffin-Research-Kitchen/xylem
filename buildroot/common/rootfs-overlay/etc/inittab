@@ -29,14 +29,23 @@
 #
 # The kernel's random pool is credited from the seed the last boot left
 # (busybox seedrng), kept on the data partition: seedrng deletes the seed it
-# credits and writes the next one. Without it the pool is ready only when
-# something first reads /dev/urandom and waits about 1.5 s for the kernel's
-# jitter entropy: dropbear, making its host key at the first login (Green
-# Genes, 2026-11-24). "once" entries start when the sysinit ones are through,
-# so `storage start` has mounted the data partition. On a card without one
-# there is no seed and no fallback: the pool waits for the kernel's own
-# entropy, as on a card's first boot.
-::once:/bin/sh -c "mountpoint -q /data && mkdir -p /data/xylem && /usr/sbin/seedrng -d /data/xylem/seedrng > /dev/null 2>&1"
+# credits and writes the next one. Without a seed to credit, a board with no
+# hardware random generator (the MLP1) fills the pool only once something
+# waits for it: udevd does, and the first picture comes 0.6 s later
+# (2026-12-30).
+#
+# seedrng itself doesn't wait. While the pool isn't full it leaves
+# seed.no-credit, which the next boot mixes in but doesn't credit, so that
+# boot would leave another one, and so would every boot after it. When it
+# leaves one, this waits for the pool in the background (a read of
+# /dev/random) and runs it again, for a seed the next boot can credit. That
+# is a boot that found no seed, or one a power cut left as seed.no-credit;
+# in any other it is one test for a file.
+#
+# "once" entries start when the sysinit ones are through, so `storage start`
+# has mounted the data partition. On a card without one there is no seed and
+# no fallback: the pool waits for the kernel's own entropy at every boot.
+::once:/bin/sh -c "mountpoint -q /data && mkdir -p /data/xylem && /usr/sbin/seedrng -d /data/xylem/seedrng && [ -e /data/xylem/seedrng/seed.no-credit ] && head -c 1 /dev/random && /usr/sbin/seedrng -d /data/xylem/seedrng" > /dev/null 2>&1
 # Wi-Fi and Bluetooth as they were last, in the background, once the boot is
 # through (xylem-radio)
 ::once:/usr/sbin/xylem-radio boot
