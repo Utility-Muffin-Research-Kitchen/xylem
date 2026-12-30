@@ -91,13 +91,19 @@ bind() {
 		return
 	done
 }
+# The gadget back on the port, if there's a controller to put it on. While an
+# accessory has the port (USB-C headphones on the MLP1) there is none; `port`
+# does it once the accessory is out. So that is no failure, where on needs bind.
+rebind() {
+	bound || [ -z "$(ls /sys/class/udc)" ] || bind
+}
 # The network alone again. Windows keeps what it learned about a device by its
 # bcdDevice, so a gadget with ADB in it has a number of its own.
 without_adb() {
 	unbind
 	rm -f "$LINK"
 	echo 0x0100 > "$GADGET/bcdDevice"
-	bind
+	rebind
 }
 
 # ADB into the gadget, once the daemon has given FunctionFS its descriptors.
@@ -267,7 +273,7 @@ stop() {
 	# after detach has put the network back
 	(
 		flock 9
-		[ ! -e "$GADGET/configs/c.1/ncm.usb0" ] || bound || bind
+		[ ! -e "$GADGET/configs/c.1/ncm.usb0" ] || rebind
 	) 9> "$LOCK" || rc=1
 	if mountpoint -q "$FFS"; then
 		umount "$FFS" || rc=1
