@@ -40,7 +40,13 @@ that comes in later brings its line in the same commit.
   plastron carries it. Five are mainline's, taken back to 7.1.2 with their
   authors and sign-offs: two fixes to the USB gadget's NCM function (`0024`,
   `0025`), Rockchip's IOMMU fix (`0027`, by Simon Xue) and two to FunctionFS
-  (`0034`, by Tyler Baker; `0035`, by Neill Kapron). One is **Rockchip's**, by
+  (`0034`, by Tyler Baker; `0035`, by Neill Kapron). Seven more are on their
+  way there, from linux-power-supply's `for-next` branch: Chris Morgan's fixes
+  to the RK817 battery gauge (`0060` to `0066`). Two for the same gauge are
+  adapted from Jacob Cook's, each saying what xylem changed: `0067` from
+  ROCKNIX's (`next` at `f03ec13520`) and `0068` from **BananaLinux's**
+  (https://github.com/Bananalinux/BananaLinux, `4323ca9`, its
+  `5-mainline-rockchip-009`). One is **Rockchip's**, by
   Elaine Zhang, adapted to 7.1.2 (`0047`: which of its clock chips have a
   November 31st; https://github.com/rockchip-linux/kernel, commit
   `36d3e741d94d`). The GPU node for

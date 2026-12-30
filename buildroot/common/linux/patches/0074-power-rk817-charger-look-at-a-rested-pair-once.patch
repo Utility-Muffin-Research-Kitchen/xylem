@@ -1,0 +1,61 @@
+From: xylem
+Subject: [PATCH] power: supply: rk817-charger: look at a rested voltage pair once
+
+The update flags of the rested pair were only cleared at init and at
+suspend, so a pair stayed valid for as long as the unit was awake. A unit
+that rested at 39% asleep and was then charged to full, awake, comes to
+rest again: if RELAX_STS is up before the PMIC has taken a new pair, the
+old one counted as live, and 100% became 39% and was saved.
+
+Clear the flags once the monitor has looked at a pair, whether it was used
+or refused. A battery that goes on resting gets a new pair every 8 minutes.
+Found by Eric Reinsmidt, reading xylem#41.
+---
+--- a/drivers/power/supply/rk817_charger.c
++++ b/drivers/power/supply/rk817_charger.c
+@@ -387,10 +387,10 @@
+ /*
+  * Voltage the gauge latched while the battery was resting. Relax mode only
+  * samples below RELAX_THRE_CUR, so this is a true open circuit voltage with
+- * no resistance term. The update flags are cleared at init and at suspend, so
+- * a pair with them set postdates the last of those; live_only also requires
+- * the battery to be resting now. Returns 0 if there is no such pair inside
+- * the pack's design range.
++ * no resistance term. The update flags are cleared at init, at suspend and
++ * once a pair was looked at, so a pair with them set postdates the last of
++ * those; live_only also requires the battery to be resting now. Returns 0 if
++ * there is no such pair inside the pack's design range.
+  */
+ static int rk817_bat_relax_voltage_uv(struct rk817_charger *charger,
+ 				      bool live_only)
+@@ -1332,6 +1332,22 @@
+ 	       charger->fcc_mah * 10;
+ }
+ 
++/*
++ * xylem: a pair counts once, at the first look after the PMIC took it. Used or
++ * not, it says nothing about the next time the battery rests: RELAX_STS is set
++ * again by then, but the pair may still be the old one.
++ */
++static void rk817_bat_drop_relax_pair(struct rk817_charger *charger)
++{
++	struct regmap *regmap = charger->rk808->regmap;
++	unsigned int sts;
++
++	if (!regmap_read(regmap, RK817_GAS_GAUGE_GG_STS, &sts) &&
++	    (sts & RK817_RELAX_VOL_UPD))
++		regmap_write_bits(regmap, RK817_GAS_GAUGE_GG_STS,
++				  RK817_RELAX_VOL_UPD, 0);
++}
++
+ static void rk817_charging_monitor(struct work_struct *work)
+ {
+ 	struct rk817_charger *charger;
+@@ -1349,6 +1365,7 @@
+ 				rk817_bat_relax_voltage_uv(charger, false);
+ 	}
+ 	rk817_bat_ocv_recalibrate(charger);
++	rk817_bat_drop_relax_pair(charger);
+ 	if (rk817_bat_status(charger) != old_status)
+ 		power_supply_changed(charger->bat_ps);
+ 

@@ -1,0 +1,51 @@
+From: xylem
+Subject: [PATCH] power: supply: rk817-charger: keep a counter that the rested
+ voltage allows
+
+The counter was replaced when it was more than 5% from what the table says
+of the rested voltage. Where the table is flat that is a few millivolts:
+with the MLP1's (xylem#43), a voltage 5 mV off at 80% says 71% or 88%, and
+replaced a counter that was right.
+
+Keep the counter when the voltage, give or take 10 mV, allows it. On the
+steep parts of the table that is a percent or two, so nothing changes
+there. On the flat part a counter that is off by up to about 20% can now
+stay so until the battery rests at a voltage that says more. Suggested by
+Eric Reinsmidt, reading xylem#41.
+---
+--- a/drivers/power/supply/rk817_charger.c
++++ b/drivers/power/supply/rk817_charger.c
+@@ -976,9 +976,15 @@
+  * tracked soc by more than 5% (chosen arbitrarily), re-init the counter
+  * from it.
+  */
++/*
++ * xylem: how far off a rested voltage may be. The table's flat part has 20% in
++ * 13 mV (the MLP1's, 70 to 90%), so there a few millivolts are many percent.
++ */
++#define RK817_OCV_ERROR_UV 10000
++
+ static void rk817_bat_ocv_recalibrate(struct rk817_charger *charger)
+ {
+-	int ocv_soc;
++	int ocv_soc, low, high;
+ 
+ 	if (!charger->battery_present)
+ 		return;
+@@ -992,6 +998,16 @@
+ 	if (ocv_soc < 0 || abs(ocv_soc - charger->soc) <= 5000)
+ 		return;
+ 
++	/* A counter that this voltage allows is the better of the two */
++	low = power_supply_batinfo_ocv2cap(charger->bat_info,
++					   charger->relax_voltage_uv -
++					   RK817_OCV_ERROR_UV, 20) * 1000;
++	high = power_supply_batinfo_ocv2cap(charger->bat_info,
++					    charger->relax_voltage_uv +
++					    RK817_OCV_ERROR_UV, 20) * 1000;
++	if (charger->soc >= low && charger->soc <= high)
++		return;
++
+ 	dev_dbg(charger->dev,
+ 		"OCV %duV disagrees with soc, recalibrating (%d -> %d)\n",
+ 		charger->relax_voltage_uv, charger->soc, ocv_soc);
