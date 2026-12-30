@@ -9,11 +9,12 @@
 #    process throughout, and has each module once (off leaves them in);
 # 3. a stuck PulseAudio (SIGSTOP stands in for the hang): bluetooth on still
 #    exits 0, within 15 s, with a new PulseAudio that answers and has the
-#    modules, and the radio lock is free after. On the RG DS Plus the USB sound
-#    card's sink, leaf_usb, is back too. With no USB card in, the headphone
-#    jack's card poses as one until the test ends: a usbid of its own in a copy
-#    of /proc/asound laid over the real one, and no leaf_headphones in the new
-#    PulseAudio, which would hold the card in its first seconds;
+#    modules, and the radio lock is free after. The USB sound card's sink,
+#    leaf_usb, is back too. With no USB card in, the sound chip's card poses
+#    as one until the test ends: a usbid of its own in a copy of /proc/asound
+#    laid over the real one, and the new PulseAudio leaves that card alone
+#    (leaf_headphones, or the MLP1's rk817ext), or it would hold it in its
+#    first seconds;
 # 4. S50pulseaudio stop takes a stuck PulseAudio down (SIGKILL after its 5 s).
 #
 #   scripts/test-radio-sound.sh host
@@ -115,7 +116,7 @@ if [ -x $U ]; then
 		cp -r /proc/asound/. /tmp/asound/ 2> /dev/null
 		echo 0000:0000 > /tmp/asound/card$posing/usbid
 		mount --bind /tmp/asound /proc/asound
-		grep -v leaf_headphones /etc/pulse/xylem.pa > /tmp/xylem.pa
+		grep -v 'leaf_headphones\|device_id=rk817ext' /etc/pulse/xylem.pa > /tmp/xylem.pa
 		mount --bind /tmp/xylem.pa /etc/pulse/xylem.pa
 		echo "     no USB sound card in: card $posing poses as one"
 	fi

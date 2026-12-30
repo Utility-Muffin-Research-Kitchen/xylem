@@ -7,6 +7,8 @@
 #   xylem-usb adb off      ADB off, now and from the next start
 #   xylem-usb adb status   on or off: what was chosen
 #   xylem-usb adb boot     S55usbstorage's, on a normal boot with ADB on
+#   xylem-usb port         udev's, on a board whose port can be a host too: the
+#                          port is a device again, so the gadget belongs on it
 #
 # on and off exit 1 with a message when they fail. Either one takes the cable
 # off the computer and puts it back (a second or so), since a gadget's
@@ -277,6 +279,13 @@ stop() {
 } > /dev/kmsg 2>&1
 
 [ -d "$RUN" ] || mkdir -p "$RUN"
+if [ "${1:-}" = port ]; then
+	(
+		flock 9
+		[ ! -e "$GADGET/configs/c.1/ncm.usb0" ] || bound || bind
+	) 9> "$LOCK"
+	exit
+fi
 [ "${1:-}" = adb ] || set -- ''
 case "${2:-}" in
 on)
@@ -330,7 +339,7 @@ boot)
 	;;
 run) run ;;
 *)
-	echo "usage: xylem-usb adb on|off|status|boot" >&2
+	echo "usage: xylem-usb adb on|off|status|boot, port" >&2
 	exit 2
 	;;
 esac

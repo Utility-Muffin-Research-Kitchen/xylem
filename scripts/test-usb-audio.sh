@@ -1,6 +1,6 @@
 #!/bin/sh
-# Tests the RG DS Plus's USB sound card script (/usr/sbin/xylem-usb-audio,
-# buildroot/board/rgdsplus/rootfs-overlay) from the source tree, in a busybox
+# Tests the USB sound card script (/usr/sbin/xylem-usb-audio,
+# buildroot/common/rootfs-overlay) from the source tree, in a busybox
 # container with stand-ins for pactl, /proc/asound and /dev/snd. The cases: a
 # headset comes and goes; a microphone alone comes beside it and goes, and the
 # headset's sink stays; a second headset takes the sink over, and the first
@@ -21,7 +21,7 @@ fi
 U=/usr/sbin/xylem-usb-audio
 mkdir -p /usr/sbin /usr/bin /t/asound /t/snd
 sed 's,/proc/asound,/t/asound,g; s,/dev/snd,/t/snd,g; s,/dev/kmsg,/t/log,g; s,> /t/log,>> /t/log,' \
-	/src/buildroot/board/rgdsplus/rootfs-overlay$U > $U
+	/src/buildroot/common/rootfs-overlay$U > $U
 # PulseAudio's modules, a line each; it numbers them on and on
 cat > /usr/bin/pactl <<'EOF'
 #!/bin/sh
