@@ -1,8 +1,9 @@
 #!/bin/sh
 # Tests what /etc/init.d/leaf starts Weston with, from the source tree, in a
 # busybox container: each board's own file (XYLEM_DIRECT_SCANOUT), no board
-# file, and a WESTON_FORCE_RENDERER left in the environment. xylem-weston is a
-# stand-in that writes down whether the variable is set.
+# file, and a WESTON_FORCE_RENDERER or an XYLEM_DIRECT_SCANOUT left in the
+# environment. xylem-weston is a stand-in that writes down whether
+# WESTON_FORCE_RENDERER is set.
 #
 #   scripts/test-leaf-weston.sh
 set -u
@@ -45,6 +46,7 @@ started() {
 
 cp /src/buildroot/board/mlp1/rootfs-overlay/etc/xylem/board /etc/xylem/board
 check "MLP1: every window painted" "$(started A=1)" 1
+check "MLP1, with XYLEM_DIRECT_SCANOUT left in the environment" "$(started XYLEM_DIRECT_SCANOUT=1)" 1
 cp /src/buildroot/board/rgdsplus/rootfs-overlay/etc/xylem/board /etc/xylem/board
 check "RG DS Plus: windows may go to a panel" "$(started A=1)" unset
 check "RG DS Plus, with the variable left in the environment" "$(started WESTON_FORCE_RENDERER=1)" unset
