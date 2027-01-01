@@ -6,14 +6,17 @@
  * CRTC; one that feeds an HDMI port only when no other shows anything), exports its buffer as a dma-buf and reads it, so it sees what the
  * panel shows whoever drew it (a port on KMSDRM, the boot screen), with no
  * help from the client. Says on stderr what it read: CRTC, size, format and
- * modifier. Only linear XRGB8888, ARGB8888, XBGR8888 and ABGR8888 are read;
- * anything else is refused with its format and modifier.
+ * modifier. Only linear RGB buffers are read, in the formats the displays'
+ * primary planes show (formats below); anything else is refused with its
+ * format and modifier. A plane over that one isn't read: Weston never puts a
+ * window on one (its patch 0005).
  *
  * Called as kmsgrab, it speaks stock LoongOS's kmsgrab, which Leaf's in-game
  * menu and screenshot hotkey call (Jawaka's scanout_capture.h): with no
  * argument it names the CRTCs showing something ("Valid crtcs: ..."); with
- * --crtc N it writes the rows as they are in memory (B, G, R, X) and says
- * "fb handle=H size=WxH(PITCH)" on stderr.
+ * --crtc N it writes the rows in B, G, R, X, as they are in memory for
+ * XRGB8888, and says "fb handle=H size=WxH(PITCH)" on stderr, with the pitch of
+ * what it writes.
  *
  * Root only: the kernel hands out a framebuffer's buffer to the DRM master
  * or CAP_SYS_ADMIN. Like xylem-frame, it drops master at once if it got it, so
@@ -34,6 +37,44 @@
 #include <unistd.h>
 
 #define MAX_CRTCS 8
+
+/* Bytes in a pixel, and the bit each colour starts at in it (little-endian) */
+static const struct format {
+	uint32_t fourcc;
+	uint8_t bytes, r, g, b;
+} formats[] = {
+	{ DRM_FORMAT_XRGB8888, 4, 16, 8, 0 },
+	{ DRM_FORMAT_ARGB8888, 4, 16, 8, 0 },
+	{ DRM_FORMAT_XBGR8888, 4, 0, 8, 16 },
+	{ DRM_FORMAT_ABGR8888, 4, 0, 8, 16 },
+	{ DRM_FORMAT_RGB888, 3, 16, 8, 0 },
+	{ DRM_FORMAT_BGR888, 3, 0, 8, 16 },
+	{ DRM_FORMAT_RGB565, 2, 11, 5, 0 },
+	{ DRM_FORMAT_BGR565, 2, 0, 5, 11 },
+};
+
+/* A row of pixels as R, G, B, or as B, G, R, X */
+static void convert(const struct format *f, const uint8_t *src, uint8_t *dst, uint32_t width, int bgrx)
+{
+	uint32_t x, p, r, g, b;
+
+	for (x = 0; x < width; x++, src += f->bytes) {
+		p = src[0] | src[1] << 8 | (f->bytes > 2 ? src[2] << 16 : 0);
+		r = p >> f->r;
+		g = p >> f->g;
+		b = p >> f->b;
+		if (f->bytes == 2) {	/* 5, 6 and 5 bits, to 8 */
+			r = (r & 31) * 255 / 31;
+			g = (g & 63) * 255 / 63;
+			b = (b & 31) * 255 / 31;
+		}
+		*dst++ = bgrx ? b : r;
+		*dst++ = g;
+		*dst++ = bgrx ? r : b;
+		if (bgrx)
+			*dst++ = 255;
+	}
+}
 
 static int xioctl(int fd, unsigned long req, void *arg)
 {
@@ -125,9 +166,10 @@ int main(int argc, char **argv)
 	struct drm_prime_handle prime;
 	struct drm_gem_close gclose;
 	struct dma_buf_sync sync;
-	size_t len, x, y;
+	const struct format *f = NULL;
+	size_t len, y, out;
 	uint8_t *map, *row;
-	int fd, opt, swap_rb, stock;
+	int fd, opt, stock;
 	const char *name = strrchr(argv[0], '/');
 
 	name = name ? name + 1 : argv[0];
@@ -191,16 +233,10 @@ int main(int argc, char **argv)
 		fprintf(stderr, "xylem-kmsgrab: not a linear buffer; can't read it\n");
 		return 1;
 	}
-	switch (fb.pixel_format) {
-	case DRM_FORMAT_XRGB8888:
-	case DRM_FORMAT_ARGB8888:
-		swap_rb = 0;
-		break;
-	case DRM_FORMAT_XBGR8888:
-	case DRM_FORMAT_ABGR8888:
-		swap_rb = 1;
-		break;
-	default:
+	for (i = 0; i < sizeof(formats) / sizeof(formats[0]); i++)
+		if (formats[i].fourcc == fb.pixel_format)
+			f = &formats[i];
+	if (!f) {
 		fprintf(stderr, "xylem-kmsgrab: format not read\n");
 		return 1;
 	}
@@ -221,29 +257,24 @@ int main(int argc, char **argv)
 	sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
 	xioctl(prime.fd, DMA_BUF_IOCTL_SYNC, &sync);
 
-	if (stock) {
+	if (stock && f->bytes == 4 && f->b == 0) {
 		fprintf(stderr, "fb handle=%u size=%ux%u(%u)\n", fb.handles[0], fb.width, fb.height, fb.pitches[0]);
-		if (swap_rb) {
-			fprintf(stderr, "xylem-kmsgrab: format not read\n");
-			return 1;
-		}
 		fwrite(map + fb.offsets[0], fb.pitches[0], fb.height, stdout);
 		goto done;
 	}
-	printf("P6\n%u %u\n255\n", fb.width, fb.height);
-	row = malloc((size_t)fb.width * 3);
+	out = (size_t)fb.width * (stock ? 4 : 3);
+	/* A row is copied first: reading the buffer byte by byte is slow */
+	row = malloc(out + fb.pitches[0]);
 	if (!row)
 		return 1;
+	if (stock)
+		fprintf(stderr, "fb handle=%u size=%ux%u(%zu)\n", fb.handles[0], fb.width, fb.height, out);
+	else
+		printf("P6\n%u %u\n255\n", fb.width, fb.height);
 	for (y = 0; y < fb.height; y++) {
-		const uint8_t *src = map + fb.offsets[0] + y * fb.pitches[0];
-
-		for (x = 0; x < fb.width; x++) {
-			/* little-endian XRGB8888 is B, G, R, X in memory */
-			row[x * 3 + 0] = src[x * 4 + (swap_rb ? 0 : 2)];
-			row[x * 3 + 1] = src[x * 4 + 1];
-			row[x * 3 + 2] = src[x * 4 + (swap_rb ? 2 : 0)];
-		}
-		fwrite(row, 3, fb.width, stdout);
+		memcpy(row + out, map + fb.offsets[0] + y * fb.pitches[0], fb.pitches[0]);
+		convert(f, row + out, row, fb.width, stock);
+		fwrite(row, 1, out, stdout);
 	}
 done:
 	sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
