@@ -176,8 +176,11 @@ apply_setup() {
 		fi
 	fi
 	if [ -n "$screens" ]; then
+		xylem-display screens "$screens" > /dev/null 2>&1
+		kept=$?
+		# Asked afterwards: the display may start meanwhile, on either
 		running=$(xylem-display info 2> /dev/null | sed -n 's/^screens-running=//p')
-		if ! xylem-display screens "$screens" > /dev/null 2>&1; then
+		if [ $kept != 0 ]; then
 			card_log "screens $screens couldn't be kept (see the kernel log)"
 		elif [ -z "$running" ]; then
 			card_log "screens $screens"

@@ -288,6 +288,14 @@ blocked() {
 compositor() {
 	pidof weston > /dev/null && return 0
 	if [ -e "$RUN/weston-started" ]; then
+		# An xylem-weston without one is about to start it (two screens that
+		# didn't start, now one), or about to end
+		n=0
+		while pidof xylem-weston > /dev/null && [ "$n" -lt 100 ]; do
+			usleep 100000
+			n=$((n + 1))
+			pidof weston > /dev/null && return 0
+		done
 		log "Weston isn't running; starting it again"
 	fi
 	weston_start
@@ -307,7 +315,7 @@ weston_start() {
 # compositor: jawakad starts them again.
 WESTON_SOCKET=/run/xylem/xdg/wayland-1
 weston_restart() {
-	[ -e "$RUN/weston-started" ] && pidof weston > /dev/null || return 3
+	[ -e "$RUN/weston-started" ] && pidof weston xylem-weston > /dev/null || return 3
 	log "restarting Weston (refresh rate $(/usr/sbin/xylem-display rate 2> /dev/null) Hz, screens $(/usr/sbin/xylem-display screens 2> /dev/null))"
 	weston_stop
 	# A killed Weston leaves its socket: wait for the new one
@@ -468,8 +476,11 @@ stop() {
 	echo "leaf: stopped"
 }
 
-# Weston off the panel: at shutdown, and for leaf-install's screen
+# Weston off the panel: at shutdown, and for leaf-install's screen.
+# xylem-weston first: it may not have started Weston yet, and it takes a Weston
+# that crashes as it ends here for a start on two screens that failed
 weston_stop() {
+	pids=$(pidof xylem-weston) && kill $pids 2> /dev/null
 	pids=$(pidof weston) || return 0
 	log "stopping Weston"
 	kill $pids 2> /dev/null

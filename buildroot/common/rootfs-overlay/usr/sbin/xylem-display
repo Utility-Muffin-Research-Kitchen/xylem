@@ -226,7 +226,8 @@ weston_ini() {
 		elif [ -e "$SHELL_FILE" ]; then
 			rm -f "$SHELL_FILE"
 		fi
-		echo "$n" > "$RUNNING_SCREENS"
+		# Never empty for a program that reads it meanwhile
+		echo "$n" > "$RUNNING_SCREENS.new" && mv "$RUNNING_SCREENS.new" "$RUNNING_SCREENS"
 	fi
 	if [ ! -s "$TABLE" ]; then
 		rm -f "$RUNNING"

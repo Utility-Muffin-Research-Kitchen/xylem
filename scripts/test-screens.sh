@@ -258,12 +258,23 @@ echo "== 4. Weston's start, when two screens don't start"
 # called (its shell, and how many outputs its file leaves on), writes a line to
 # its log, and ends as $WESTON_ENDS says for the two-panel shell (an exit
 # status, "crash" for a SEGV of its own, or "stays" for one that runs until it
-# is stopped), and with $KIOSK_ENDS (0 unless set) for the kiosk shell. It says
+# is stopped), and with $KIOSK_ENDS (0 unless set) for the kiosk shell, which
+# comes up (its socket is there) unless that is an error. It says
 # a line on stderr, then adds one to its log, as Weston does; what xylem-weston
 # and its programs say goes to that same log, as Leaf's start has it, unless
 # $OUT names another file.
-mkdir -p /tmp/bin
-for t in xylem-frame xylem-mark xylem-gpu udevd udevadm; do printf '#!/bin/sh\nexit 0\n' > /tmp/bin/$t; done
+mkdir -p /tmp/bin /tmp/other
+for t in xylem-frame udevd udevadm; do printf '#!/bin/sh\nexit 0\n' > /tmp/bin/$t; done
+printf '#!/bin/sh\n[ "$1" != now ] || echo mali\n' > /tmp/bin/xylem-gpu
+# It says on stdout what it marked, as the real one does
+printf '#!/bin/sh\necho "mark $1"\n' > /tmp/bin/xylem-mark
+# The socket of a Weston that comes up: busybox makes one only as syslogd's
+syslogd -n -O /dev/null &
+syslogd=$!
+n=0
+while [ ! -S /dev/log ] && [ $n -lt 50 ]; do usleep 100000; n=$((n + 1)); done
+cp -a /dev/log /tmp/socket
+kill $syslogd
 printf '#!/bin/sh\necho "$*" >> /tmp/modprobe.calls\n' > /tmp/bin/modprobe
 cat > /tmp/bin/weston << 'WESTON'
 #!/bin/sh
@@ -271,16 +282,22 @@ for a in "$@"; do case $a in --shell=*) shell=${a#--shell=} ;; --config=*) confi
 echo "$shell $(($(grep -c "^name=" "$config") - $(grep -c "^mode=off" "$config"))) output(s)" >> /tmp/weston.calls
 echo "$shell says" >&2
 echo "log of $shell" >> "$log"
-[ "$shell" != kiosk-shell.so ] || exit "${KIOSK_ENDS:-0}"
+if [ "$shell" = kiosk-shell.so ]; then
+	[ "${KIOSK_ENDS:-0}" != 0 ] || { cp -a /tmp/socket /run/xylem/xdg/wayland-1; sleep 0.2; }
+	exit "${KIOSK_ENDS:-0}"
+fi
 case $WESTON_ENDS in
 stays) trap 'exit 0' TERM; echo $$ > /tmp/weston.pid; sleep 5 & wait ;;
 crash) kill -SEGV $$ ;;
+comes-up) cp -a /tmp/socket /run/xylem/xdg/wayland-1; exit 1 ;;
+crashes-at-stop) trap 'kill -SEGV $$' TERM; cp -a /tmp/socket /run/xylem/xdg/wayland-1; sleep 20 & wait ;;
 *) exit "$WESTON_ENDS" ;;
 esac
 WESTON
 chmod 755 /tmp/bin/*
 start_weston() {
-	rm -f /tmp/weston.calls /tmp/weston.pid /tmp/modprobe.calls /run/xylem/weston-two-screens.log
+	rm -f /tmp/weston.calls /tmp/weston.pid /tmp/modprobe.calls /run/xylem/weston-two-screens.log /run/xylem/xdg/wayland-1
+	[ -z "${SOCKET:-}" ] || cp -a /tmp/socket /run/xylem/xdg/wayland-1
 	WESTON_ENDS=$1 KIOSK_ENDS=${2:-0} PATH=/tmp/bin:$PATH sh $B/package/xylem-tools/src/xylem-weston > "${OUT:-/run/xylem/weston.log}" 2>&1
 	sleep 0.3 # the late modules' subshell
 }
@@ -296,9 +313,13 @@ $ONE" ]'
 	check "and one is the choice kept, so the next start has a picture" \
 		'[ "$(cat /data/xylem/display/screens)" = 1 ] && [ "$(xylem-display screens)" = 1 ] && [ "$(cat /run/xylem/display-screens)" = 1 ] && [ ! -e /run/xylem/weston-shell ]'
 	check "and the failed start's log is kept beside the new one, nothing of one in the other" \
-		'[ "$(cat /run/xylem/weston-two-screens.log)" = "kiosk-two-panels-shell.so says
+		'[ "$(cat /run/xylem/weston-two-screens.log)" = "mark udev-settled
+mark mali-loaded
+kiosk-two-panels-shell.so says
 log of kiosk-two-panels-shell.so" ] && [ "$(cat /run/xylem/weston.log)" = "kiosk-shell.so says
-log of kiosk-shell.so" ]'
+log of kiosk-shell.so
+mark weston-ready
+mark late-modules" ]'
 	check "and the late modules are loaded once" '[ "$(wc -l < /tmp/modprobe.calls)" = 1 ]'
 done
 # The choice can't be put back when /data is read-only or full: one screen all
@@ -319,6 +340,28 @@ mount -t tmpfs none /data
 xylem-display screens 2
 OUT=/tmp/weston.out start_weston 1
 check "started by hand, its messages stay where they went" 'grep -qx "kiosk-two-panels-shell.so says" /tmp/weston.out && grep -qx "kiosk-shell.so says" /tmp/weston.out'
+# One that makes its socket and ends at once was never ready
+xylem-display screens 2
+start_weston comes-up
+check "two screens that end right after their socket is there: not marked ready, then one" \
+	'[ "$(cat /tmp/weston.calls)" = "$TWO
+$ONE" ] && ! grep -q weston-ready /run/xylem/weston-two-screens.log && grep -q weston-ready /run/xylem/weston.log && [ "$(xylem-display screens)" = 1 ] && [ ! -e /run/xylem/display-screens.new ]'
+# What stops Weston on one screen too isn't the second screen's doing
+xylem-display screens 2
+start_weston 1 1
+check "two screens and one that end by themselves: two stays the choice" \
+	'[ "$(cat /tmp/weston.calls)" = "$TWO
+$ONE" ] && [ "$(xylem-display screens)" = 2 ]'
+# A Weston that runs already has the display and the socket: by hand, over SSH
+printf '#!/bin/sh\nsleep 20\n' > /tmp/other/weston
+chmod 755 /tmp/other/weston
+/tmp/other/weston &
+other=$!
+xylem-display screens 2
+SOCKET=keep start_weston 1
+check "another Weston runs: its socket stays, no second try, the choice kept" \
+	'[ "$(cat /tmp/weston.calls)" = "$TWO" ] && [ -S /run/xylem/xdg/wayland-1 ] && [ "$(xylem-display screens)" = 2 ]'
+kill $other
 xylem-display screens 2
 for ends in 0 143 137; do
 	start_weston $ends
@@ -332,6 +375,47 @@ kill "$(cat /tmp/weston.pid)"
 wait
 check "two screens that run until stopped: left stopped, the choice kept" \
 	'[ "$(cat /tmp/weston.calls)" = "$TWO" ] && [ "$(xylem-display screens)" = 2 ]'
+# Leaf stops Weston for a restart, and Weston crashes as it ends: that is no
+# start that failed, so there is one new Weston, and two stays the choice
+mkdir -p /etc/init.d
+cp $B/common/leaf-overlay/etc/init.d/leaf /etc/init.d/leaf
+cp $B/package/xylem-tools/src/xylem-weston /usr/bin/xylem-weston
+chmod 755 /etc/init.d/leaf /usr/bin/xylem-weston
+mkdir -p /run/xylem/leaf
+: > /run/xylem/leaf/weston-started
+xylem-display screens 2
+leaf_weston() { WESTON_ENDS=crashes-at-stop PATH=/tmp/bin:$PATH "$@" > /dev/null 2>&1; }
+rm -f /tmp/weston.calls /run/xylem/xdg/wayland-1
+leaf_weston setsid xylem-weston &
+n=0
+while [ ! -S /run/xylem/xdg/wayland-1 ] && [ $n -lt 50 ]; do usleep 100000; n=$((n + 1)); done
+usleep 300000
+leaf_weston /etc/init.d/leaf weston-restart
+check "Leaf restarts a Weston that crashes as it ends: started once, on two" \
+	'[ $? = 0 ] && sleep 1 && [ "$(cat /tmp/weston.calls)" = "$TWO
+$TWO" ] && [ "$(xylem-display screens)" = 2 ]'
+# Between two Westons there is only xylem-weston: a stop ends that as well, and
+# a Leaf that starts then leaves it to start the next one
+kill -9 $(pidof xylem-weston) $(pidof weston) 2> /dev/null
+printf '#!/bin/sh\nsleep 0.6\n' > /tmp/bin/xylem-gpu
+rm -f /tmp/weston.calls /run/xylem/xdg/wayland-1
+leaf_weston setsid xylem-weston &
+usleep 300000
+leaf_weston /etc/init.d/leaf shutdown
+sleep 2.5
+check "Leaf's shutdown while Weston is about to start: none starts" '[ ! -e /tmp/weston.calls ]'
+sed -n '/^compositor() {$/,/^}$/p' /etc/init.d/leaf > /tmp/compositor.sh
+leaf_compositor() { ( RUN=/run/xylem/leaf; log() { :; }; weston_start() { echo start >> /tmp/starts; }; . /tmp/compositor.sh; compositor ); }
+leaf_weston setsid xylem-weston &
+usleep 300000
+rm -f /tmp/starts
+leaf_compositor
+check "a Leaf that starts while Weston is about to: it waits for that one" '[ ! -e /tmp/starts ] && pidof weston > /dev/null'
+kill -9 $(pidof xylem-weston) $(pidof weston) 2> /dev/null
+usleep 200000
+leaf_compositor
+check "and with neither there, it starts one" '[ "$(cat /tmp/starts)" = start ]'
+printf '#!/bin/sh\n[ "$1" != now ] || echo mali\n' > /tmp/bin/xylem-gpu
 xylem-display screens 1
 start_weston 1 1
 check "one screen on this board that ends with an error: one start" '[ "$(cat /tmp/weston.calls)" = "$ONE" ]'
