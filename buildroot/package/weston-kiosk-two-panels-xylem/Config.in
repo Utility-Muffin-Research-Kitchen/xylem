@@ -8,8 +8,8 @@ config BR2_PACKAGE_WESTON_KIOSK_TWO_PANELS_XYLEM
 	  with two panels (the RG DS Plus). Weston itself and its own
 	  kiosk-shell.so stay as every board has them: the patch is
 	  applied to a copy of Weston's build tree, and only this module
-	  is built from it. Weston loads it when the unit is set to two
-	  screens (xylem-display screens 2).
+	  is built from it. Weston loads it unless the unit is set to one
+	  screen (xylem-display screens 1).
 
 comment "weston-kiosk-two-panels-xylem needs Weston with its kiosk shell"
 	depends on !BR2_PACKAGE_WESTON || !BR2_PACKAGE_WESTON_SHELL_KIOSK

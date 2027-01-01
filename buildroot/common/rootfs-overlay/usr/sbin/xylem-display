@@ -44,8 +44,8 @@
 #                              choice above, and not kept: a Weston starts with
 #                              the picture on
 #   xylem-display screens      1 or 2: how many panels Weston uses from its
-#                              next start. 1 until 2 is chosen, and always 1
-#                              on a board with one panel to use
+#                              next start. On a board with two panels to use, 2
+#                              until 1 is chosen; on any other, always 1
 #   xylem-display screens N    choose 1 or 2: kept on the data partition. It
 #                              takes effect when Weston next starts, at the
 #                              next boot or at `restart`: a Weston that runs
@@ -95,7 +95,8 @@
 # weston.ini with the kiosk shell, as on any board. With 2, weston-ini gives it
 # the two-panel configuration and names the module in /run/xylem/weston-shell,
 # which xylem-weston reads. The second panel's backlight is the frontend's to
-# drive, as the first one's is.
+# drive, as the first one's is. Such a board uses both unless 1 is chosen, so
+# the 1 xylem-weston keeps after a two-panel start that failed is a choice too.
 #
 # Only the panel Weston draws on (XYLEM_TOP_CONNECTOR) is corrected: the
 # RK356x has one gamma table, for one display at a time. Screenshots (kmsgrab)
@@ -177,8 +178,11 @@ chosen() {
 two_screens_here() { [ -f "$BASE2" ] && [ -f "/usr/lib/weston/$SHELL2" ]; }
 screens_chosen() {
 	n=1
-	two_screens_here && [ -f "$SCREENS" ] && read -r n < "$SCREENS"
-	[ "$n" = 2 ] || n=1
+	if two_screens_here; then
+		n=
+		[ ! -f "$SCREENS" ] || read -r n < "$SCREENS"
+		[ "$n" = 1 ] || n=2
+	fi
 	echo "$n"
 }
 

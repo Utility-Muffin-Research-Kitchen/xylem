@@ -157,9 +157,23 @@ check "Leaf's second-screen window: on the bottom panel, never focused" \
 	'[ "$(sed -n "/^name=DSI-1$/{n;p;}" /etc/xylem/weston-two-screens.ini)" = app-ids=jawaka-second-screen ] && grep -qx passive-app-ids=jawaka-second-screen /etc/xylem/weston-two-screens.ini && ! grep -q jawaka-second-screen /etc/xylem/weston.ini'
 check "everything else: on the board's top panel" \
 	'[ "$(sed -n "s/^default-output=//p" /etc/xylem/weston-two-screens.ini)" = "$(sed -n "s/^XYLEM_TOP_CONNECTOR=//p" $D/rootfs-overlay/etc/xylem/board)" ]'
-check "screens is 1 out of the box" '[ "$(xylem-display screens)" = 1 ]'
-check "info: screens=1, nothing running" 'xylem-display info | grep -qx screens=1 && xylem-display info | grep -qx screens-running='
+check "screens is 2 out of the box, with nothing kept" '[ "$(xylem-display screens)" = 2 ] && [ ! -e /data/xylem/display/screens ]'
+check "info: screens=2, nothing running" 'xylem-display info | grep -qx screens=2 && xylem-display info | grep -qx screens-running='
 check "info otherwise: the one before" '[ "$(xylem-display info | grep -v "^screens")" = "$(xylem-display-before info)" ]'
+p=$(xylem-display weston-ini)
+check "weston-ini out of the box: the two-panel file and shell, two screens running" \
+	'cmp -s "$p" /etc/xylem/weston-two-screens.ini && [ "$(shell_line)" = kiosk-two-panels-shell.so ] && [ "$(cat /run/xylem/display-screens)" = 2 ]'
+mkdir -p /data/xylem/display
+for kept in "" 0 3 both; do
+	echo "$kept" > /data/xylem/display/screens
+	check "a kept \"$kept\" is no choice: 2" '[ "$(xylem-display screens)" = 2 ]'
+done
+printf 1 > /data/xylem/display/screens
+check "a kept 1 without an end of line is one" '[ "$(xylem-display screens)" = 1 ]'
+rm -f /data/xylem/display/screens
+xylem-display screens 1; rc=$?
+check "screens 1 is kept" '[ $rc = 0 ] && [ "$(cat /data/xylem/display/screens)" = 1 ] && [ "$(xylem-display screens)" = 1 ]'
+check "Weston that runs keeps its two: screens-running=2" 'xylem-display info | grep -qx screens=1 && xylem-display info | grep -qx screens-running=2'
 p=$(xylem-display weston-ini)
 check "weston-ini: the top-only file" 'cmp -s "$p" /etc/xylem/weston.ini'
 check "the kiosk shell, one screen running" '[ "$(shell_line)" = kiosk-shell.so ] && [ "$(cat /run/xylem/display-screens)" = 1 ]'
@@ -214,14 +228,15 @@ xylem-display bogus 2> /tmp/err; rc=$?
 check "the usage names screens and restart" '[ $rc = 2 ] && grep -q "screens \[1|2\]|restart" /tmp/err'
 hook ""
 umount /data
-xylem-display screens 2 2> /tmp/err; rc=$?
+xylem-display screens 1 2> /tmp/err; rc=$?
 check "no data partition: refused" '[ $rc = 1 ] && grep -q "no data partition" /tmp/err'
-check "and screens reads 1" '[ "$(xylem-display screens)" = 1 ]'
+check "and screens reads 2" '[ "$(xylem-display screens)" = 2 ]'
 mount -t tmpfs none /data
 check "/data mounted again for the rest" 'mountpoint -q /data'
 
 echo "== 3. the setup file on an RG DS Plus"
 rm -f /run/xylem/display-screens
+xylem-display screens 1
 printf 'screens = 2\r\n' > $CARD/xylem-setup.txt
 xylem-setup boot
 check "screens=2 kept, logged, the file gone" \
@@ -272,13 +287,14 @@ start_weston() {
 TWO="kiosk-two-panels-shell.so 2 output(s)"
 ONE="kiosk-shell.so 1 output(s)"
 for ends in 1 crash; do
-	xylem-display screens 2
+	# With nothing chosen, as a new unit is, and with two chosen
+	if [ $ends = 1 ]; then rm -f /data/xylem/display/screens; else xylem-display screens 2; fi
 	start_weston $ends
 	check "two screens that end by themselves ($ends): started again on one" \
 		'[ "$(cat /tmp/weston.calls)" = "$TWO
 $ONE" ]'
-	check "and the choice is back to one, so the next start has a picture" \
-		'[ "$(xylem-display screens)" = 1 ] && [ "$(cat /run/xylem/display-screens)" = 1 ] && [ ! -e /run/xylem/weston-shell ]'
+	check "and one is the choice kept, so the next start has a picture" \
+		'[ "$(cat /data/xylem/display/screens)" = 1 ] && [ "$(xylem-display screens)" = 1 ] && [ "$(cat /run/xylem/display-screens)" = 1 ] && [ ! -e /run/xylem/weston-shell ]'
 	check "and the failed start's log is kept beside the new one, nothing of one in the other" \
 		'[ "$(cat /run/xylem/weston-two-screens.log)" = "kiosk-two-panels-shell.so says
 log of kiosk-two-panels-shell.so" ] && [ "$(cat /run/xylem/weston.log)" = "kiosk-shell.so says

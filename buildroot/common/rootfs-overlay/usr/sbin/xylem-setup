@@ -23,8 +23,8 @@
 #                                       computer sees the cable unplugged and
 #                                       plugged back in.
 #                       screens=1|2     on a device with two screens to use
-#                                       (the RG DS Plus): one, the top (the
-#                                       default), or both. Kept by
+#                                       (the RG DS Plus): one, the top, or
+#                                       both (the default). Kept by
 #                                       xylem-display, and in effect when the
 #                                       display next starts: this start, as a
 #                                       rule, since the file is read before
