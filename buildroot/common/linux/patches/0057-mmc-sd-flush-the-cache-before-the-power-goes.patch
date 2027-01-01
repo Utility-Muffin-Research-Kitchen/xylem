@@ -1,0 +1,40 @@
+From: xylem
+Subject: [PATCH] mmc: sd: flush the card's cache before its power goes
+
+An SD card's suspend tells the card that its power is about to go, and that
+empties the card's cache. It only does so for a card that knows the power-off
+notification. A card with a cache and without the notification was deselected
+and cut: what it had taken and not yet written was gone, with the filesystem
+and the page cache both counting it as written.
+
+That didn't matter for a boot card whose supply is always on. With 0054 a
+sleep cuts it, and CONFIG_SUSPEND_SKIP_SYNC leaves no sync before the sleep
+that would empty the cache.
+
+Flush the cache of such a card first. As with the notification, an error keeps
+the card powered and stops the sleep; an eMMC's suspend does the same. Nothing
+changes for a card without a cache. Found by Eric Reinsmidt, reading xylem#42.
+---
+--- a/drivers/mmc/core/sd.c
++++ b/drivers/mmc/core/sd.c
+@@ -1744,10 +1744,17 @@
+ 	if (mmc_card_suspended(card))
+ 		goto out;
+ 
+-	if (sd_can_poweroff_notify(card))
++	/*
++	 * xylem: the notification empties the card's cache. A card without it
++	 * can have a cache as well, and is about to lose its power.
++	 */
++	if (sd_can_poweroff_notify(card)) {
+ 		err = sd_poweroff_notify(card);
+-	else if (!mmc_host_is_spi(host))
+-		err = mmc_deselect_cards(host);
++	} else {
++		err = sd_flush_cache(host);
++		if (!err && !mmc_host_is_spi(host))
++			err = mmc_deselect_cards(host);
++	}
+ 
+ 	if (!err) {
+ 		mmc_power_off(host);

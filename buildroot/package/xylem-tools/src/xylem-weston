@@ -64,22 +64,27 @@ uptime_s() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
 # The board's late modules (XYLEM_LATE_MODULES in /etc/xylem/board), once the
 # first frame is up: xylem-frame's watching half ends when it has stamped it
 # (10 s at most here). Drivers that would cost the boot if they started with
-# the kernel, like USB host on the RG DS Plus. Once: a second Weston, on one
-# screen, has nothing to load again.
+# the kernel, like USB host on the RG DS Plus. On the MLP1, whose one USB port is
+# a computer's until then, 1 to the file that lets accessories have it too
+# (XYLEM_USB_HOST). Once: a second Weston, on one screen, has nothing to load
+# again.
 late_asked=
 late_modules() {
 	[ -z "$late_asked" ] || return 0
 	late_asked=1
 	late=$(. /etc/xylem/board 2> /dev/null; echo "${XYLEM_LATE_MODULES:-}")
-	if [ -n "$late" ]; then
+	usb_host=$(. /etc/xylem/board 2> /dev/null; echo "${XYLEM_USB_HOST:-}")
+	[ -w "$usb_host" ] || usb_host=
+	if [ -n "$late$usb_host" ]; then
 		(
 			i=0
 			while pidof xylem-frame > /dev/null && [ $i -lt 200 ]; do
 				sleep 0.05
 				i=$((i + 1))
 			done
+			[ -z "$usb_host" ] || echo 1 > "$usb_host"
 			# shellcheck disable=SC2086
-			modprobe -a $late && xylem-mark late-modules
+			[ -z "$late" ] || { modprobe -a $late && xylem-mark late-modules; }
 		) &
 	fi
 }

@@ -26,3 +26,7 @@ XYLEM_DTB=rk3566-miniloong-pocket1.dtb
 # Modules nothing on the way to the first frame needs, loaded once that frame
 # is up (xylem-weston): a TV's sound (linux-mlp1.config, xylem-hdmi-audio)
 XYLEM_LATE_MODULES="snd-soc-hdmi-codec dw-hdmi-i2s-audio"
+# What lets accessories (USB-C headphones) have that port: 1 written to this file
+# once the first frame is up (xylem-weston; kernel patch 0072). Until then, and
+# in USB storage mode, the port is a computer's only.
+XYLEM_USB_HOST=/sys/bus/platform/devices/fe8a0000.usb2phy/usb_host

@@ -40,7 +40,13 @@ that comes in later brings its line in the same commit.
   plastron carries it. Five are mainline's, taken back to 7.1.2 with their
   authors and sign-offs: two fixes to the USB gadget's NCM function (`0024`,
   `0025`), Rockchip's IOMMU fix (`0027`, by Simon Xue) and two to FunctionFS
-  (`0034`, by Tyler Baker; `0035`, by Neill Kapron). One is **Rockchip's**, by
+  (`0034`, by Tyler Baker; `0035`, by Neill Kapron). Seven more are on their
+  way there, from linux-power-supply's `for-next` branch: Chris Morgan's fixes
+  to the RK817 battery gauge (`0060` to `0066`). Two for the same gauge are
+  adapted from Jacob Cook's, each saying what xylem changed: `0067` from
+  ROCKNIX's (`next` at `f03ec13520`) and `0068` from **BananaLinux's**
+  (https://github.com/Bananalinux/BananaLinux, `4323ca9`, its
+  `5-mainline-rockchip-009`). One is **Rockchip's**, by
   Elaine Zhang, adapted to 7.1.2 (`0047`: which of its clock chips have a
   November 31st; https://github.com/rockchip-linux/kernel, commit
   `36d3e741d94d`). The GPU node for
@@ -53,13 +59,20 @@ that comes in later brings its line in the same commit.
   Golle's series for it, version 6, which isn't merged upstream yet (`0038`
   to `0042`; https://patchwork.kernel.org/series/1218195/), and two fixes to
   its driver that are in the media tree and not in 7.1.y, by Alex Kazinsky
-  (`0043`) and Igor Velkov (`0044`). Two bring in the RK356x's video encoder:
+  (`0043`) and Igor Velkov (`0044`). Two make the other decoder, Hantro's,
+  survive damaged films: Arun Iyengar's series, version 7, which isn't merged
+  upstream yet (`0055`, `0056`;
+  https://patchwork.linuxtv.org/project/linux-media/list/?series=35773).
+  Two bring in the RK356x's video encoder:
   Daniel Golle's RKVENC driver and its binding (`0048`, `0049`), from an RFC
   series that isn't merged upstream
   (https://patchwork.linuxtv.org/project/linux-media/list/?series=33967), in
   the newer version that OpenWrt carries (https://github.com/openwrt/openwrt,
-  commit `5dfb7451eb`). The rest are xylem's, each saying what it changes and
-  why; two values in `0050` follow Rockchip's MPP
+  commit `5dfb7451eb`). One is **BananaLinux's**, by Dmitry Rezvanov (`0053`,
+  the RK3568's deep sleep settings for Rockchip's firmware;
+  https://github.com/Bananalinux/BananaLinux, pull request 429, merge
+  `1ac959b`), changed as its header says. The rest are xylem's, each saying
+  what it changes and why; two values in `0050` follow Rockchip's MPP
   (https://github.com/rockchip-linux/mpp, Apache-2.0). The kernel's
   config starts from ROCKNIX's (`buildroot/common/linux/linux.config.rocknix`).
 - **U-Boot** v2025.10 (GPL-2.0-or-later), https://u-boot.org, with the
@@ -75,6 +88,9 @@ that comes in later brings its line in the same commit.
 - **PulseAudio** 17.0 (LGPL-2.1-or-later), Buildroot's, with one patch of
   xylem's in `buildroot/common/patches/pulseaudio`: an option for no A2DP sink
   endpoints.
+- **BusyBox** 1.37.0 (GPL-2.0-only), Buildroot's, with one patch of xylem's in
+  `buildroot/common/patches/busybox`: init waits at shutdown only until the
+  processes are gone.
 - **Mesa** 25.0.7 (MIT and others): its EGL, GLES and GBM headers and link
   libraries, built and not in the image. The recipe is **plastron's**
   `mesa3d-px2`.
@@ -109,7 +125,7 @@ that comes in later brings its line in the same commit.
   `buildroot/common/patches-portmaster/sdl2` from PortMaster-mlp1 when
   `PORTMASTER=1` or `LIB32=1`.
 - **ewdb** (Apache-2.0), https://github.com/BrandonKowalski/ewdb at commit
-  `ac38e29`: the ADB daemon, `/usr/sbin/ewdbd`, which runs only once ADB is
+  `4b21922`: the ADB daemon, `/usr/sbin/ewdbd`, which runs only once ADB is
   turned on. Linked into it: Go's standard library and
   `golang.org/x/sys` (BSD-3-Clause), and `github.com/creack/pty` (MIT).
 - **Realtek's Wi-Fi and Bluetooth firmware** from linux-firmware (rtw88's,
@@ -124,7 +140,8 @@ that comes in later brings its line in the same commit.
 
 - **Its device tree** (`buildroot/board/rgdsplus/dts`) is ROCKNIX's
   `rk3568-anbernic-rg-ds-plus.dts` and `rk3568-anbernic-rg-ds.dtsi`
-  (GPL-2.0-or-later or MIT), with xylem's changes.
+  (GPL-2.0-or-later or MIT), with xylem's changes. What it cuts in deep sleep
+  follows BananaLinux's pull request 429, by Dmitry Rezvanov (MIT).
 - **Awinic's speaker amplifier file** (`aw88166_acf.bin`, the tuning and DSP
   code for the speakers' two AW88166 amplifiers), as **ROCKNIX** ships it in
   https://github.com/ROCKNIX/extra-firmware (`RK3566/aw88166_acf.bin` at

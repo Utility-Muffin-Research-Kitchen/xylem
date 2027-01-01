@@ -26,8 +26,9 @@
 # held SSH back by 36 ms warm and 69 ms cold on the DS Plus. S51cable, after
 # dropbear, mounts it and runs `cable`, which restarts the gadget only when the
 # number kept there is another. The computer is still enumerating the first
-# gadget by then, so it sees only the kept number's. The port's controller is
-# peripheral-only in the device tree, so there's no USB role to switch.
+# gadget by then, so it sees only the kept number's. No USB role to switch
+# here: the port starts as a device on every board, and the MLP1's can only
+# become a host once xylem-weston allows it, after the first frame.
 # Loopback comes up here too, in place of ifupdown.
 #
 #   S10usbgadget start | stop | restart | cable

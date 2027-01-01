@@ -1,9 +1,8 @@
 #!/bin/sh
 # A USB sound card's sink (udev, 90-xylem-usb-audio.rules): on a USB card's
-# arrival, a PulseAudio sink named leaf_usb for it, beside leaf_speaker and
-# leaf_headphones (xylem.pa); on its departure, the sink unloaded again. One USB
-# sink, for the card that came last. The frontend routes to it by name.
-# The RG DS Plus's for now: the MLP1 has no USB host yet.
+# arrival, a PulseAudio sink named leaf_usb for it, beside the board's own
+# (xylem.pa); on its departure, the sink unloaded again. One USB sink, for the
+# card that came last. The frontend routes to it by name.
 #
 #   xylem-usb-audio add|remove CARD
 #   xylem-usb-audio scan

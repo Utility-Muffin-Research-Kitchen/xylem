@@ -10,7 +10,11 @@
 load-module module-device-restore
 load-module module-stream-restore restore_device=false
 .nofail
-load-module module-alsa-sink device=hw:aw88166 sink_name=leaf_speaker control=LeafSoftwareVolume sink_properties=device.description=Speaker
+# The speakers at 48 kHz, always: their I2S clock stays at 12.288 MHz (the
+# device tree's sound-speakers has no mclk-fs), so at PulseAudio's 44.1 kHz
+# default they played 8.8% fast and high. 48 kHz is also PulseAudio's alternate
+# rate, so the sink never switches, and 44.1 kHz sound is resampled.
+load-module module-alsa-sink device=hw:aw88166 rate=48000 sink_name=leaf_speaker control=LeafSoftwareVolume sink_properties=device.description=Speaker
 load-module module-alsa-sink device=hw:rk817hp sink_name=leaf_headphones control=LeafSoftwareVolume sink_properties=device.description=Headphones
 set-sink-volume leaf_speaker 0x6000
 set-sink-volume leaf_headphones 0x6000
