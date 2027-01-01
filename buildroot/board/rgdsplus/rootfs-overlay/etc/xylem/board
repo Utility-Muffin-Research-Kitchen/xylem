@@ -34,5 +34,6 @@ XYLEM_LATE_MODULES="ehci-platform ohci-platform snd-usb-audio"
 # 6 ms for each panel, one after the other, which is too long when both panels
 # refresh at the same moment, as they do after a sleep: an emulator with a
 # window on each then reached them about 35 times a second. For a board whose
-# panels aren't turned; a window that doesn't fit a plane is painted as before.
+# panels aren't turned; a window that isn't exactly the panel's size, or is
+# see-through, is painted as before (Weston's patch 0005).
 XYLEM_DIRECT_SCANOUT=1
