@@ -50,6 +50,7 @@
 
 CARD=/mnt/sdcard
 PLATFORM=mlp1
+XYLEM_DIRECT_SCANOUT=
 [ -f /etc/xylem/board ] && . /etc/xylem/board && PLATFORM=${XYLEM_BOARD:-mlp1}
 # The port a cable to a computer goes in, as the screens below name it:
 # XYLEM_USB_PORT in the board file; the MLP1's without it
@@ -282,8 +283,9 @@ blocked() {
 # Weston, by xylem-weston (udev, the GPU driver, Weston), once per boot; again
 # only if it has gone. In the background: the session waits for its socket.
 #
-# With every window composed by Weston's renderer (WESTON_FORCE_RENDERER),
-# none put on a display plane of its own.
+# With every window painted by Weston's renderer (WESTON_FORCE_RENDERER), none
+# put on a display plane of its own, except on a board that says its panels
+# can show a window's own buffers (XYLEM_DIRECT_SCANOUT in the board file).
 compositor() {
 	pidof weston > /dev/null && return 0
 	if [ -e "$RUN/weston-started" ]; then
@@ -295,7 +297,12 @@ compositor() {
 weston_start() {
 	mkdir -p /run/xylem
 	: > "$RUN/weston-started"
-	WESTON_FORCE_RENDERER=1 setsid /usr/bin/xylem-weston < /dev/null > /run/xylem/weston.log 2>&1 &
+	(
+		# Weston only looks whether it's set, whatever the value
+		unset WESTON_FORCE_RENDERER
+		[ "${XYLEM_DIRECT_SCANOUT:-}" = 1 ] || export WESTON_FORCE_RENDERER=1
+		exec setsid /usr/bin/xylem-weston < /dev/null > /run/xylem/weston.log 2>&1
+	) &
 }
 
 # Weston again, while Leaf runs on it, for a new refresh rate (xylem-display

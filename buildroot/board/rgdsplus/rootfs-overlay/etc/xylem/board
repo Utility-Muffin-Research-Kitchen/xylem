@@ -29,3 +29,11 @@ XYLEM_DTB=rk3568-anbernic-rg-ds-plus.dtb
 # is up (xylem-weston): USB host on the port marked OTG and USB sound, for
 # USB-C headphones (linux-rgdsplus.config)
 XYLEM_LATE_MODULES="ehci-platform ohci-platform snd-usb-audio"
+# 1: Weston may show a full-screen window's own buffers on a panel, without
+# painting them into its own first (/etc/init.d/leaf). Painting takes it 3.5 to
+# 6 ms for each panel, one after the other, which is too long when both panels
+# refresh at the same moment, as they do after a sleep: an emulator with a
+# window on each then reached them about 35 times a second. For a board whose
+# panels aren't turned; a window that isn't exactly the panel's size, or is
+# see-through, is painted as before (Weston's patch 0005).
+XYLEM_DIRECT_SCANOUT=1
