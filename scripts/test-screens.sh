@@ -290,6 +290,8 @@ fi
 case $WESTON_ENDS in
 stays) trap 'exit 0' TERM; echo $$ > /tmp/weston.pid; sleep 5 & wait ;;
 crash) kill -SEGV $$ ;;
+fails-late) usleep 300000; exit 1 ;;
+hangs) trap '' TERM; sleep 9 & while :; do wait; usleep 100000; done ;;
 crash-forked) /tmp/other/fork/weston & usleep 100000; kill -SEGV $$ ;;
 comes-up) cp -a /tmp/socket /run/xylem/xdg/wayland-1; exit 1 ;;
 crashes-at-stop) trap 'kill -SEGV $$' TERM; cp -a /tmp/socket /run/xylem/xdg/wayland-1; sleep 20 & wait ;;
@@ -300,7 +302,7 @@ chmod 755 /tmp/bin/*
 start_weston() {
 	rm -f /tmp/weston.calls /tmp/weston.pid /tmp/modprobe.calls /run/xylem/weston-two-screens.log /run/xylem/xdg/wayland-1
 	[ -z "${SOCKET:-}" ] || cp -a /tmp/socket /run/xylem/xdg/wayland-1
-	WESTON_ENDS=$1 KIOSK_ENDS=${2:-0} PATH=/tmp/bin:$PATH sh $B/package/xylem-tools/src/xylem-weston > "${OUT:-/run/xylem/weston.log}" 2>&1
+	WESTON_ENDS=$1 KIOSK_ENDS=${2:-0} PATH=/tmp/bin:$PATH sh ${XW:-$B/package/xylem-tools/src/xylem-weston} > "${OUT:-/run/xylem/weston.log}" 2>&1
 	sleep 0.3 # the late modules' subshell
 }
 TWO="kiosk-two-panels-shell.so 2 output(s)"
@@ -358,6 +360,24 @@ start_weston crash-forked
 check "a crash whose fork outlives it: one screen once the fork is gone" \
 	'[ "$(cat /tmp/weston.calls)" = "$TWO
 $ONE" ] && [ "$(xylem-display screens)" = 1 ]'
+# A socket left by a Weston that crashed is nobody's: this one isn't ready by it
+xylem-display screens 2
+SOCKET=dead start_weston fails-late
+check "a dead Weston's socket: this one isn't marked ready by it" \
+	'[ "$(cat /tmp/weston.calls)" = "$TWO
+$ONE" ] && ! grep -q "weston-ready\|late-modules" /run/xylem/weston-two-screens.log && grep -q weston-ready /run/xylem/weston.log'
+# One that hangs without a socket (20 s, one second here)
+sed 's/\$i -lt 400/$i -lt 20/' $B/package/xylem-tools/src/xylem-weston > /tmp/xylem-weston.short
+xylem-display screens 2
+XW=/tmp/xylem-weston.short start_weston hangs &
+hangs=$!
+n=0
+while kill -0 $hangs 2> /dev/null && [ $n -lt 70 ]; do usleep 100000; n=$((n + 1)); done
+check "two screens that hang without a socket: ended, then one" \
+	'[ $n -lt 70 ] && [ "$(cat /tmp/weston.calls)" = "$TWO
+$ONE" ] && [ "$(xylem-display screens)" = 1 ]'
+[ $n -lt 70 ] || kill -9 $(pidof weston)
+wait $hangs
 # What stops Weston on one screen too isn't the second screen's doing
 xylem-display screens 2
 start_weston 1 1
@@ -370,9 +390,13 @@ chmod 755 /tmp/other/weston
 /tmp/other/weston &
 other=$!
 xylem-display screens 2
+echo 1 > /run/xylem/display-screens
 SOCKET=keep start_weston 1
-check "another Weston runs: its socket stays, no second try, the choice kept" \
-	'[ "$(cat /tmp/weston.calls)" = "$TWO" ] && [ -S /run/xylem/xdg/wayland-1 ] && [ "$(xylem-display screens)" = 2 ]'
+check "another Weston runs: nothing started, its socket and its files stay, the choice kept" \
+	'[ ! -e /tmp/weston.calls ] && [ -S /run/xylem/xdg/wayland-1 ] && [ "$(cat /run/xylem/display-screens)" = 1 ] && [ "$(xylem-display screens)" = 2 ]'
+start_weston 1
+check "and one that isn't up yet: no second try, the choice kept" \
+	'[ "$(cat /tmp/weston.calls)" = "$TWO" ] && [ "$(xylem-display screens)" = 2 ]'
 kill $other
 xylem-display screens 2
 for ends in 0 143 137; do
@@ -402,9 +426,9 @@ leaf_weston setsid xylem-weston &
 n=0
 while [ ! -S /run/xylem/xdg/wayland-1 ] && [ $n -lt 50 ]; do usleep 100000; n=$((n + 1)); done
 usleep 300000
-leaf_weston /etc/init.d/leaf weston-restart
+leaf_weston /etc/init.d/leaf weston-restart; rc=$?
 check "Leaf restarts a Weston that crashes as it ends: started once, on two" \
-	'[ $? = 0 ] && sleep 1 && [ "$(cat /tmp/weston.calls)" = "$TWO
+	'[ $rc = 0 ] && sleep 1 && [ "$(cat /tmp/weston.calls)" = "$TWO
 $TWO" ] && [ "$(xylem-display screens)" = 2 ]'
 # Between two Westons there is only xylem-weston: a stop ends that as well, and
 # a Leaf that starts then leaves it to start the next one
@@ -428,6 +452,17 @@ usleep 200000
 leaf_compositor
 check "and with neither there, it starts one" '[ "$(cat /tmp/starts)" = start ]'
 printf '#!/bin/sh\n[ "$1" != now ] || echo mali\n' > /tmp/bin/xylem-gpu
+# What waits for the first frame to load the late modules is no xylem-weston:
+# Leaf would wait for it before it starts Weston again
+cp /tmp/other/weston /tmp/other/xylem-frame
+/tmp/other/xylem-frame &
+frame=$!
+xylem-display screens 1
+rm -f /run/xylem/xdg/wayland-1
+KIOSK_ENDS=1 PATH=/tmp/bin:$PATH xylem-weston > /dev/null 2>&1
+check "a Weston that ended before its first frame: no xylem-weston is left" \
+	'! pidof xylem-weston > /dev/null && pidof late-modules > /dev/null'
+kill $frame $(pidof late-modules)
 xylem-display screens 1
 start_weston 1 1
 check "one screen on this board that ends with an error: one start" '[ "$(cat /tmp/weston.calls)" = "$ONE" ]'

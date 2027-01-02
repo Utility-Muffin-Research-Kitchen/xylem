@@ -481,15 +481,15 @@ stop() {
 # that crashes as it ends here for a start on two screens that failed
 weston_stop() {
 	pids=$(pidof xylem-weston) && kill $pids 2> /dev/null
-	pids=$(pidof weston) || return 0
+	pidof weston xylem-weston > /dev/null || return 0
 	log "stopping Weston"
-	kill $pids 2> /dev/null
+	pids=$(pidof weston) && kill $pids 2> /dev/null
 	n=0
-	while pidof weston > /dev/null && [ "$n" -lt 30 ]; do
+	while pidof weston xylem-weston > /dev/null && [ "$n" -lt 30 ]; do
 		usleep 100000
 		n=$((n + 1))
 	done
-	pids=$(pidof weston) && kill -9 $pids 2> /dev/null
+	pids=$(pidof weston xylem-weston) && kill -9 $pids 2> /dev/null
 	return 0
 }
 
