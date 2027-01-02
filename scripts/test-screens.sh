@@ -283,12 +283,14 @@ echo "$shell $(($(grep -c "^name=" "$config") - $(grep -c "^mode=off" "$config")
 echo "$shell says" >&2
 echo "log of $shell" >> "$log"
 if [ "$shell" = kiosk-shell.so ]; then
+	[ ! -e /tmp/fork.runs ] || echo "the last one's fork has the display" >> /tmp/weston.calls
 	[ "${KIOSK_ENDS:-0}" != 0 ] || { cp -a /tmp/socket /run/xylem/xdg/wayland-1; sleep 0.2; }
 	exit "${KIOSK_ENDS:-0}"
 fi
 case $WESTON_ENDS in
 stays) trap 'exit 0' TERM; echo $$ > /tmp/weston.pid; sleep 5 & wait ;;
 crash) kill -SEGV $$ ;;
+crash-forked) /tmp/other/fork/weston & usleep 100000; kill -SEGV $$ ;;
 comes-up) cp -a /tmp/socket /run/xylem/xdg/wayland-1; exit 1 ;;
 crashes-at-stop) trap 'kill -SEGV $$' TERM; cp -a /tmp/socket /run/xylem/xdg/wayland-1; sleep 20 & wait ;;
 *) exit "$WESTON_ENDS" ;;
@@ -346,6 +348,16 @@ start_weston comes-up
 check "two screens that end right after their socket is there: not marked ready, then one" \
 	'[ "$(cat /tmp/weston.calls)" = "$TWO
 $ONE" ] && ! grep -q weston-ready /run/xylem/weston-two-screens.log && grep -q weston-ready /run/xylem/weston.log && [ "$(xylem-display screens)" = 1 ] && [ ! -e /run/xylem/display-screens.new ]'
+# The GPU driver forks Weston, and the fork outlives a crash for a moment: it is
+# no other Weston, but it has the display until it's gone
+mkdir -p /tmp/other/fork
+printf '#!/bin/sh\n: > /tmp/fork.runs\nsleep 0.5\nrm /tmp/fork.runs\n' > /tmp/other/fork/weston
+chmod 755 /tmp/other/fork/weston
+xylem-display screens 2
+start_weston crash-forked
+check "a crash whose fork outlives it: one screen once the fork is gone" \
+	'[ "$(cat /tmp/weston.calls)" = "$TWO
+$ONE" ] && [ "$(xylem-display screens)" = 1 ]'
 # What stops Weston on one screen too isn't the second screen's doing
 xylem-display screens 2
 start_weston 1 1

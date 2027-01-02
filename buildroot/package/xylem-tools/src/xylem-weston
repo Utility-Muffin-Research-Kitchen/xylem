@@ -131,8 +131,15 @@ case $status in
 0 | 129 | 130 | 137 | 143) exit $status ;;
 esac
 [ $(($(uptime_s) - started)) -lt 30 ] || exit $status
-# This one has been waited for: another has the display, and the socket is its
-if pidof weston > /dev/null; then
+# This one has been waited for, but the GPU driver forks it: the fork outlives a
+# crash by 0.1 s, with the display still open. One that's there after two seconds
+# is another Weston: it has the display, and the socket is its.
+i=0
+while pidof weston > /dev/null && [ $i -lt 40 ]; do
+	sleep 0.05
+	i=$((i + 1))
+done
+if [ $i -ge 40 ]; then
 	echo "xylem-weston: another Weston runs; not started" > /dev/kmsg
 	exit $status
 fi
