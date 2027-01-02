@@ -6,8 +6,9 @@ Not forced to paint (XYLEM_DIRECT_SCANOUT in the board file), Weston puts a
 window's own buffer on a display plane where it can: one that fills the screen
 on the primary plane, stretched or cropped to fit; any other on an overlay
 plane, with the rest painted under it. A window now only gets the primary
-plane, and only when its buffer is the screen's size, pixel for pixel. The
-renderer paints all others, as it does for a board that forces it.
+plane, and only when its buffer is the picture pixel for pixel: the screen's
+size and not turned. The renderer paints all others, as it does for a board
+that forces it.
 
 Why here: whoever shows or records the screen reads one buffer, the primary
 plane's (xylem-kmsgrab, leaf-recorder). A window on an overlay plane was
@@ -19,14 +20,15 @@ blob's usual compressed ones weren't put on a plane.
 ---
 --- a/libweston/backend-drm/state-propose.c
 +++ b/libweston/backend-drm/state-propose.c
-@@ -127,6 +127,19 @@
+@@ -127,6 +127,20 @@
  		assert(state->dest_x == 0 && state->dest_y == 0 &&
  		       state->dest_w == (unsigned) output->base.current_mode->width &&
  		       state->dest_h == (unsigned) output->base.current_mode->height);
 +
-+		/* A stretched or cropped buffer isn't the picture on the
-+		 * screen; the renderer paints that one. */
-+		if (fb->width != output->base.current_mode->width ||
++		/* A turned, stretched or cropped buffer isn't the picture on
++		 * the screen; the renderer paints that one. */
++		if (node->transform != WL_OUTPUT_TRANSFORM_NORMAL ||
++		    fb->width != output->base.current_mode->width ||
 +		    fb->height != output->base.current_mode->height ||
 +		    state->src_x != 0 || state->src_y != 0 ||
 +		    state->src_w != state->dest_w << 16 ||
@@ -39,7 +41,7 @@ blob's usual compressed ones weren't put on a plane.
  	}
  
  	/* We hold one reference for the lifetime of this function; from
-@@ -512,6 +525,12 @@
+@@ -512,6 +526,12 @@
  			continue;
  
  		possible_plane_mask &= ~(1 << plane->plane_idx);

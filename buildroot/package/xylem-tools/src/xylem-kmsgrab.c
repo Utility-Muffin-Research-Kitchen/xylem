@@ -167,7 +167,7 @@ int main(int argc, char **argv)
 	struct drm_gem_close gclose;
 	struct dma_buf_sync sync;
 	const struct format *f = NULL;
-	size_t len, y, out;
+	size_t len, y, in, out;
 	uint8_t *map, *row;
 	int fd, opt, stock;
 	const char *name = strrchr(argv[0], '/');
@@ -248,7 +248,13 @@ int main(int argc, char **argv)
 		perror("xylem-kmsgrab: PRIME_HANDLE_TO_FD");
 		return 1;
 	}
-	len = (size_t)fb.offsets[0] + (size_t)fb.pitches[0] * fb.height;
+	/* The last row may end with its last pixel, without the rest of a pitch */
+	in = (size_t)fb.width * f->bytes;
+	if (!fb.height || fb.pitches[0] < in) {
+		fprintf(stderr, "xylem-kmsgrab: a pitch shorter than a row\n");
+		return 1;
+	}
+	len = (size_t)fb.offsets[0] + (size_t)fb.pitches[0] * (fb.height - 1) + in;
 	map = mmap(NULL, len, PROT_READ, MAP_SHARED, prime.fd, 0);
 	if (map == MAP_FAILED) {
 		perror("xylem-kmsgrab: mmap");
@@ -257,14 +263,14 @@ int main(int argc, char **argv)
 	sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
 	xioctl(prime.fd, DMA_BUF_IOCTL_SYNC, &sync);
 
-	if (stock && f->bytes == 4 && f->b == 0) {
+	if (stock && f->bytes == 4 && f->b == 0 && fb.pitches[0] == in) {
 		fprintf(stderr, "fb handle=%u size=%ux%u(%u)\n", fb.handles[0], fb.width, fb.height, fb.pitches[0]);
 		fwrite(map + fb.offsets[0], fb.pitches[0], fb.height, stdout);
 		goto done;
 	}
 	out = (size_t)fb.width * (stock ? 4 : 3);
 	/* A row is copied first: reading the buffer byte by byte is slow */
-	row = malloc(out + fb.pitches[0]);
+	row = malloc(out + in);
 	if (!row)
 		return 1;
 	if (stock)
@@ -272,7 +278,7 @@ int main(int argc, char **argv)
 	else
 		printf("P6\n%u %u\n255\n", fb.width, fb.height);
 	for (y = 0; y < fb.height; y++) {
-		memcpy(row + out, map + fb.offsets[0] + y * fb.pitches[0], fb.pitches[0]);
+		memcpy(row + out, map + fb.offsets[0] + y * fb.pitches[0], in);
 		convert(f, row + out, row, fb.width, stock);
 		fwrite(row, 1, out, stdout);
 	}
