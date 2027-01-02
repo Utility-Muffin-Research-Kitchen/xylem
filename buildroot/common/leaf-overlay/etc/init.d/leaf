@@ -26,7 +26,8 @@
 #                        (/data/xylem/leaf-off); `on` starts it now as well
 #   leaf status          what it's doing
 #   leaf weston-restart  Weston stopped and started again, while Leaf runs on it:
-#                        xylem-display's, for a new refresh rate
+#                        xylem-display's, for a new refresh rate or number of
+#                        screens
 #
 # Leaf doesn't start in USB storage mode (S55usbstorage: the cards are a
 # computer's this boot), nor when it's off, stopped, or not on the card, and
@@ -287,6 +288,14 @@ blocked() {
 compositor() {
 	pidof weston > /dev/null && return 0
 	if [ -e "$RUN/weston-started" ]; then
+		# An xylem-weston without one is about to start it (two screens that
+		# didn't start, now one), or about to end
+		n=0
+		while pidof xylem-weston > /dev/null && [ "$n" -lt 100 ]; do
+			usleep 100000
+			n=$((n + 1))
+			pidof weston > /dev/null && return 0
+		done
 		log "Weston isn't running; starting it again"
 	fi
 	weston_start
@@ -299,14 +308,15 @@ weston_start() {
 }
 
 # Weston again, while Leaf runs on it, for a new refresh rate (xylem-display
-# rate): xylem-weston reads it at each start.
+# rate) or number of screens (xylem-display restart): xylem-weston reads both
+# at each start.
 # Only a Weston this started; 3 when none runs (nothing to do: the next one
-# takes it), 1 when it didn't come back in 10 s. Leaf's clients lose their
+# takes them), 1 when it didn't come back in 10 s. Leaf's clients lose their
 # compositor: jawakad starts them again.
 WESTON_SOCKET=/run/xylem/xdg/wayland-1
 weston_restart() {
-	[ -e "$RUN/weston-started" ] && pidof weston > /dev/null || return 3
-	log "restarting Weston (refresh rate $(/usr/sbin/xylem-display rate 2> /dev/null) Hz)"
+	[ -e "$RUN/weston-started" ] && pidof weston xylem-weston > /dev/null || return 3
+	log "restarting Weston (refresh rate $(/usr/sbin/xylem-display rate 2> /dev/null) Hz, screens $(/usr/sbin/xylem-display screens 2> /dev/null))"
 	weston_stop
 	# A killed Weston leaves its socket: wait for the new one
 	rm -f "$WESTON_SOCKET" "$WESTON_SOCKET.lock"
@@ -466,17 +476,20 @@ stop() {
 	echo "leaf: stopped"
 }
 
-# Weston off the panel: at shutdown, and for leaf-install's screen
+# Weston off the panel: at shutdown, and for leaf-install's screen.
+# xylem-weston first: it may not have started Weston yet, and it takes a Weston
+# that crashes as it ends here for a start on two screens that failed
 weston_stop() {
-	pids=$(pidof weston) || return 0
+	pids=$(pidof xylem-weston) && kill $pids 2> /dev/null
+	pidof weston xylem-weston > /dev/null || return 0
 	log "stopping Weston"
-	kill $pids 2> /dev/null
+	pids=$(pidof weston) && kill $pids 2> /dev/null
 	n=0
-	while pidof weston > /dev/null && [ "$n" -lt 30 ]; do
+	while pidof weston xylem-weston > /dev/null && [ "$n" -lt 30 ]; do
 		usleep 100000
 		n=$((n + 1))
 	done
-	pids=$(pidof weston) && kill -9 $pids 2> /dev/null
+	pids=$(pidof weston xylem-weston) && kill -9 $pids 2> /dev/null
 	return 0
 }
 

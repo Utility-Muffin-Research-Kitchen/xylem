@@ -13,12 +13,45 @@
 #    Plus's top panel only), at the refresh rate xylem-display gives it, no
 #    input required. libseat's built-in backend, as root. Its first frame on
 #    the panel is stamped first-frame (xylem-frame), its socket's appearance
-#    weston-ready.
+#    weston-ready. On a board set to two screens (xylem-display screens 2),
+#    its two-panel configuration and the shell module built for it.
+# 4. Two screens that don't start: a two-screen Weston that ends by itself in
+#    its first 30 s, or hangs before its socket is there, is started again on
+#    one. Once that one is up, the choice is put back to one, so the unit has a
+#    picture at this start and at every later one. If one doesn't come up
+#    either, two wasn't what stopped it, and the choice stays. If the choice
+#    can't be kept (/data full or read-only), this start is on one all the same,
+#    and the next tries two again.
+# Another Weston that runs is left alone: nothing is started beside it.
 #
 # Clients: XDG_RUNTIME_DIR=/run/xylem/xdg WAYLAND_DISPLAY=wayland-1. Weston's
 # log is /run/xylem/weston.log. From Green Genes' Weston mode
 # (/etc/gg/modes/weston), which beta 1's Leaf start ran.
 XDG=/run/xylem/xdg
+
+# Whether another Weston runs. The GPU driver forks Weston, and that fork
+# outlives a crash by up to a second, with the display still open: one that's
+# gone within two seconds isn't another, and its display is free then.
+another() {
+	i=0
+	while pidof weston > /dev/null; do
+		[ $i -lt 40 ] || return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	return 1
+}
+
+# A socket is there already: of a Weston that runs, which keeps it, the display
+# and the files it was started with; or of one that crashed, and then nobody
+# should take it for this one's
+if [ -S "$XDG/wayland-1" ]; then
+	if another; then
+		echo "xylem-weston: another Weston runs; not started" > /dev/kmsg
+		exit 1
+	fi
+	rm -f "$XDG/wayland-1" "$XDG/wayland-1.lock"
+fi
 
 if ! pidof udevd > /dev/null; then
 	udevd --daemon
@@ -37,41 +70,118 @@ export LIBSEAT_BACKEND=builtin
 
 config=$(/usr/sbin/xylem-display weston-ini 2> /dev/null)
 [ -f "$config" ] || config=/etc/xylem/weston.ini
+# The shell's module: the kiosk shell, unless xylem-display named another for
+# this start (two screens)
+shell=kiosk-shell.so
+[ ! -s /run/xylem/weston-shell ] || read -r shell < /run/xylem/weston-shell
 # What the last Weston's module answered (the colour temperature on the panel,
 # the TV): this one's answers anew (xylem-display info)
 rm -f /run/xylem/display/temperature-applied /run/xylem/display/hdmi-applied \
 	/run/xylem/display/hdmi-active
 
-xylem-frame first-frame
-weston --backend=drm --drm-device=card0 --shell=kiosk-shell.so \
-	--socket=wayland-1 --idle-time=0 --config="$config" \
-	--log=/run/xylem/weston.log &
-i=0
-while [ ! -S "$XDG/wayland-1" ] && [ $i -lt 400 ]; do
-	sleep 0.05
-	i=$((i + 1))
-done
-[ -S "$XDG/wayland-1" ] && xylem-mark weston-ready
+# Whether a process this shell started has ended (gone, or not yet waited
+# for), from /proc with no program run: this is asked while Weston starts
+ended() {
+	state=
+	[ ! -r "/proc/$1/stat" ] || read -r _ _ state _ < "/proc/$1/stat"
+	[ -z "$state" ] || [ "$state" = Z ]
+}
+uptime_s() { read -r up _ < /proc/uptime; echo "${up%%.*}"; }
 
 # The board's late modules (XYLEM_LATE_MODULES in /etc/xylem/board), once the
 # first frame is up: xylem-frame's watching half ends when it has stamped it
 # (10 s at most here). Drivers that would cost the boot if they started with
 # the kernel, like USB host on the RG DS Plus. On the MLP1, whose one USB port is
 # a computer's until then, 1 to the file that lets accessories have it too
-# (XYLEM_USB_HOST).
-late=$(. /etc/xylem/board 2> /dev/null; echo "${XYLEM_LATE_MODULES:-}")
-usb_host=$(. /etc/xylem/board 2> /dev/null; echo "${XYLEM_USB_HOST:-}")
-[ -w "$usb_host" ] || usb_host=
-if [ -n "$late$usb_host" ]; then
-	(
-		i=0
-		while pidof xylem-frame > /dev/null && [ $i -lt 200 ]; do
-			sleep 0.05
-			i=$((i + 1))
-		done
-		[ -z "$usb_host" ] || echo 1 > "$usb_host"
-		# shellcheck disable=SC2086
-		[ -z "$late" ] || { modprobe -a $late && xylem-mark late-modules; }
-	) &
+# (XYLEM_USB_HOST). Once: a second Weston, on one screen, has nothing to load
+# again.
+late_asked=
+late_modules() {
+	[ -z "$late_asked" ] || return 0
+	late_asked=1
+	late=$(. /etc/xylem/board 2> /dev/null; echo "${XYLEM_LATE_MODULES:-}")
+	usb_host=$(. /etc/xylem/board 2> /dev/null; echo "${XYLEM_USB_HOST:-}")
+	[ -w "$usb_host" ] || usb_host=
+	if [ -n "$late$usb_host" ]; then
+		(
+			# Its name: whoever looks for an xylem-weston means the one
+			# that starts Weston
+			printf late-modules > /proc/self/comm
+			i=0
+			while pidof xylem-frame > /dev/null && [ $i -lt 200 ]; do
+				sleep 0.05
+				i=$((i + 1))
+			done
+			[ -z "$usb_host" ] || echo 1 > "$usb_host"
+			# shellcheck disable=SC2086
+			[ -z "$late" ] || { modprobe -a $late && xylem-mark late-modules; }
+		) &
+	fi
+}
+
+# Weston until it ends; its status is this function's. The wait for its
+# socket stops when Weston has ended without one. With "two", a start that may
+# be followed by one on one screen: the late modules wait for that one if this
+# one doesn't come up; if it hangs without a socket it is ended. With "back",
+# that one: once it's up, one is the choice.
+hung=
+run_weston() {
+	weston --backend=drm --drm-device=card0 --shell="$shell" \
+		--socket=wayland-1 --idle-time=0 --config="$config" \
+		--log=/run/xylem/weston.log &
+	weston_pid=$!
+	i=0
+	while [ ! -S "$XDG/wayland-1" ] && [ $i -lt 400 ] && ! ended $weston_pid; do
+		sleep 0.05
+		i=$((i + 1))
+	done
+	if [ -S "$XDG/wayland-1" ] && ! ended $weston_pid; then
+		xylem-mark weston-ready
+		[ "${1:-}" != back ] || /usr/sbin/xylem-display screens 1 > /dev/null 2>&1 ||
+			echo "xylem-weston: one screen for now: the choice is still two, for the next start" > /dev/kmsg
+		late_modules
+	elif [ "${1:-}" != two ]; then
+		late_modules
+	elif ! ended $weston_pid; then
+		hung=1
+		kill -9 $weston_pid
+	fi
+	wait $weston_pid
+}
+
+xylem-frame first-frame
+if [ "$shell" = kiosk-shell.so ]; then
+	run_weston
+	exit
 fi
-wait
+
+started=$(uptime_s)
+run_weston two
+status=$?
+# Stopped from outside (asked to end: status 0; or by HUP, INT, KILL or TERM),
+# it stays stopped. An error or a crash of its own, early, goes back to one.
+if [ -z "$hung" ]; then
+	case $status in
+	0 | 129 | 130 | 137 | 143) exit $status ;;
+	esac
+	[ $(($(uptime_s) - started)) -lt 30 ] || exit $status
+fi
+# This one has been waited for: another has the display, and the socket is its
+if another; then
+	echo "xylem-weston: another Weston runs; not started" > /dev/kmsg
+	exit $status
+fi
+# The socket of a Weston that crashed: nobody takes it for one that runs
+rm -f "$XDG/wayland-1" "$XDG/wayland-1.lock"
+echo "xylem-weston: two screens didn't start (Weston ended with status $status; its log is /run/xylem/weston-two-screens.log); back to one screen" > /dev/kmsg
+mv /run/xylem/weston.log /run/xylem/weston-two-screens.log 2> /dev/null
+# What this says itself, and what it runs, goes to the new log from here if it
+# went to the one just moved (a frontend's start sends it there)
+[ "$(readlink /proc/$$/fd/1)" != /run/xylem/weston-two-screens.log ] ||
+	exec >> /run/xylem/weston.log 2>&1
+config=$(/usr/sbin/xylem-display weston-ini 1 2> /dev/null)
+[ -f "$config" ] || config=/etc/xylem/weston.ini
+shell=kiosk-shell.so
+rm -f /run/xylem/display/temperature-applied /run/xylem/display/hdmi-applied \
+	/run/xylem/display/hdmi-active
+run_weston back

@@ -1,0 +1,362 @@
+From: Green Genes
+Subject: [PATCH] kiosk-shell: programs with a window on each of two panels
+
+From Green Genes' two-screen research on the RG DS Plus (its bench/ds2). Three
+things a kiosk shell with one window per output lacks:
+
+* A configured output for every window nothing else places
+  (weston.ini's [shell] default-output): programs ask for the output SDL
+  lists first (the bottom panel here), Leaf and RetroArch belong on the top.
+* Windows whose app id is in place-app-ids keep the output they ask for,
+  before or after they map, so one program can have a window on each panel.
+  (The stock shell throws the requested output away at the first commit.)
+  Before they map, the output and the app id may come in either order.
+* Windows whose app id is in passive-app-ids are never given focus, so
+  touching them leaves the top window focused. Nor are their children, a
+  dialog without an app id for one.
+
+It also fixes a use-after-free of the stock 14.0.2 shell with two outputs:
+kiosk_shell_surface_destroy leaves an output's active_surface_tree pointing
+at the freed surface, so the second two-window program started lost its top
+window. The fix keeps the focus on a window when one on the other output
+closes, and never gives focus to a passive window that becomes visible. When
+the window that closes had the focus and no other on its output can take it,
+the window that shows on the other output gets it.
+
+Goes on top of the patches in common/patches/weston. Not one of them: it is
+applied to a copy of Weston's tree (weston-kiosk-two-panels-xylem.mk), and the
+stock module of every board stays without it. The lines are Green Genes'; the
+three keys are read and freed before overlay-app-ids here, not after
+overlay-titles, so that a patch adding a key at the end doesn't break this one.
+---
+--- a/kiosk-shell/kiosk-shell.c
++++ b/kiosk-shell/kiosk-shell.c
+@@ -182,6 +182,10 @@
+ 
+ static bool
+ kiosk_shell_output_has_app_id(char *config_app_ids, const char *app_id);
++static bool
++kiosk_shell_surface_app_id_in(struct kiosk_shell_surface *shsurf, char *list);
++static bool
++kiosk_shell_surface_is_passive(struct kiosk_shell_surface *shsurf);
+ 
+ static struct weston_output *
+ kiosk_shell_surface_find_best_output_for_xwayland(struct kiosk_shell_surface *shsurf)
+@@ -290,6 +294,17 @@
+ 	if (root->output)
+ 		return root->output;
+ 
++	/* A configured output for everything nothing else places, whatever
++	 * was touched or clicked last */
++	if (shsurf->shell->default_output) {
++		wl_list_for_each(shoutput, &shsurf->shell->output_list, link) {
++			if (shoutput->output &&
++			    strcmp(shoutput->output->name,
++				   shsurf->shell->default_output) == 0)
++				return shoutput->output;
++		}
++	}
++
+ 	output = weston_shell_utils_get_focused_output(shsurf->shell->compositor);
+ 	if (output)
+ 		return output;
+@@ -482,6 +497,14 @@
+ static void
+ kiosk_shell_surface_destroy(struct kiosk_shell_surface *shsurf)
+ {
++	struct kiosk_shell_output *shoutput;
++
++	/* Never leave an output pointing into what is freed here */
++	wl_list_for_each(shoutput, &shsurf->shell->output_list, link) {
++		if (shoutput->active_surface_tree == &shsurf->surface_tree_list)
++			shoutput->active_surface_tree = NULL;
++	}
++
+ 	wl_signal_emit(&shsurf->destroy_signal, shsurf);
+ 	wl_list_remove(&shsurf->surface_tree_link);
+ 
+@@ -970,12 +993,10 @@
+ 	 * always the same as the focused surface, which could result in picking
+ 	 * and *activating* the wrong window.
+ 	 *
+-	 * Apply that only on the same output to avoid incorrectly picking an
+-	 * invalid surface, which could happen if the view being destroyed
+-	 * is on a output different than the focused_surface output */
+-	if (seat && kiosk_seat && kiosk_seat->focused_surface &&
+-	    (kiosk_seat->focused_surface == surface ||
+-	    surface->output != kiosk_seat->focused_surface->output)) {
++	 * Only the window that had the focus hands it on. When one closes on
++	 * the other output, its successor there is shown below, and the
++	 * focused window keeps the focus. */
++	if (seat && kiosk_seat && kiosk_seat->focused_surface == surface) {
+ 		struct kiosk_shell_surface *successor;
+ 		struct kiosk_shell_output *shoutput;
+ 
+@@ -993,19 +1014,83 @@
+ 				kiosk_shell_output_set_active_surface_tree(shoutput,
+ 									   shroot);
+ 			}
+-			kiosk_shell_surface_activate(successor, kiosk_seat,
+-						     WESTON_ACTIVATE_FLAG_NONE);
++			if (!kiosk_shell_surface_is_passive(successor))
++				kiosk_shell_surface_activate(successor, kiosk_seat,
++							     WESTON_ACTIVATE_FLAG_NONE);
++			else
++				kiosk_seat->focused_surface = NULL;
+ 		} else {
+ 			kiosk_seat->focused_surface = NULL;
+-			if (shoutput)
+-				kiosk_shell_output_set_active_surface_tree(shoutput,
+-									   NULL);
++		}
++	}
++
++	/* The output it was showing on must not keep its tree, whoever has the
++	 * focus: show the window hidden under it, or nothing */
++	{
++		struct kiosk_shell_output *shoutput;
++
++		wl_list_for_each(shoutput, &shell->output_list, link) {
++			struct kiosk_shell_surface *successor, *shroot = NULL;
++
++			if (shoutput->active_surface_tree !=
++			    &shsurf->surface_tree_list)
++				continue;
++
++			successor = find_focus_successor(shsurf, NULL);
++			if (successor)
++				shroot = kiosk_shell_surface_get_parent_root(successor);
++			if (shroot == shsurf)
++				shroot = NULL;
++			kiosk_shell_output_set_active_surface_tree(shoutput,
++								   shroot);
++		}
++	}
++
++	/* Nobody left on its output to take the focus: the window that shows
++	 * on another one gets it, so that the buttons go on working there */
++	if (seat && kiosk_seat && !kiosk_seat->focused_surface) {
++		struct weston_view *view;
++
++		wl_list_for_each(view, &shell->normal_layer.view_list.link,
++				 layer_link.link) {
++			struct kiosk_shell_surface *top =
++				get_kiosk_shell_surface(view->surface);
++
++			if (!top || top == shsurf ||
++			    kiosk_shell_surface_is_passive(top))
++				continue;
++
++			kiosk_shell_surface_activate(top, kiosk_seat,
++						     WESTON_ACTIVATE_FLAG_NONE);
++			break;
+ 		}
+ 	}
+ 
+ 	kiosk_shell_surface_destroy(shsurf);
+ }
+ 
++/* Whether a window's app id is in a comma-separated list */
++static bool
++kiosk_shell_surface_app_id_in(struct kiosk_shell_surface *shsurf, char *list)
++{
++	const char *app_id =
++		weston_desktop_surface_get_app_id(shsurf->desktop_surface);
++
++	return app_id && kiosk_shell_output_has_app_id(list, app_id);
++}
++
++/* Whether a window is never given focus: by its app id, or as a child (a
++ * dialog, which may have none) of one that isn't */
++static bool
++kiosk_shell_surface_is_passive(struct kiosk_shell_surface *shsurf)
++{
++	for (; shsurf; shsurf = shsurf->parent)
++		if (kiosk_shell_surface_app_id_in(shsurf,
++						  shsurf->shell->passive_app_ids))
++			return true;
++	return false;
++}
++
+ /* Whether a window is listed as an overlay (by app id or by title) */
+ static bool
+ kiosk_shell_surface_is_overlay(struct kiosk_shell_surface *shsurf)
+@@ -1047,7 +1132,15 @@
+ 		/* reset previous output being set in _added() as the output is
+ 		 * being cached */
+ 		shsurf->output = NULL;
+-		output = kiosk_shell_surface_find_best_output(shsurf);
++		if (!shsurf->parent && !weston_surface_is_mapped(surface) &&
++		    shsurf->asked_output &&
++		    kiosk_shell_surface_app_id_in(shsurf,
++						  shsurf->shell->place_app_ids) &&
++		    kiosk_shell_find_shell_output(shsurf->shell,
++						  shsurf->asked_output))
++			output = shsurf->asked_output;
++		else
++			output = kiosk_shell_surface_find_best_output(shsurf);
+ 
+ 		kiosk_shell_surface_set_output(shsurf, output);
+ 		weston_desktop_surface_set_size(shsurf->desktop_surface,
+@@ -1121,9 +1214,16 @@
+ 								   shsurf);
+ 		}
+ 
+-		if (seat && kiosk_seat)
++		/* A child shows once it is raised, which activating it does: one
++		 * that isn't given focus is raised without it */
++		if (kiosk_shell_surface_is_passive(shsurf)) {
++			if (shsurf->parent && shoutput)
++				kiosk_shell_output_raise_surface_subtree(shoutput,
++									 shsurf);
++		} else if (seat && kiosk_seat) {
+ 			kiosk_shell_surface_activate(shsurf, kiosk_seat,
+ 						     WESTON_ACTIVATE_FLAG_NONE);
++		}
+ 	}
+ 
+ 	if (!is_fullscreen && (buf_offset.c.x != 0 || buf_offset.c.y != 0)) {
+@@ -1192,6 +1292,60 @@
+ 	kiosk_shell_surface_set_parent(shsurf, shsurf_parent);
+ }
+ 
++/* Put a root window on an output it asked for, before or after it maps. The
++ * output it leaves shows the last window hidden there, if any. */
++static void
++kiosk_shell_surface_move_to_output(struct kiosk_shell_surface *shsurf,
++				   struct weston_output *output)
++{
++	struct kiosk_shell *shell = shsurf->shell;
++	struct weston_surface *surface =
++		weston_desktop_surface_get_surface(shsurf->desktop_surface);
++	struct kiosk_shell_output *from, *to;
++	struct weston_output *old = shsurf->output;
++	struct weston_view *view;
++
++	/* Asked for: the first commit doesn't choose again */
++	shsurf->appid_output_assigned = true;
++
++	if (old == output)
++		return;
++
++	if (!weston_surface_is_mapped(surface)) {
++		kiosk_shell_surface_set_output(shsurf, output);
++		return;
++	}
++
++	from = kiosk_shell_find_shell_output(shell, old);
++	to = kiosk_shell_find_shell_output(shell, output);
++	if (!to)
++		return;
++
++	if (from && from->active_surface_tree == &shsurf->surface_tree_list) {
++		struct kiosk_shell_surface *next = NULL;
++
++		kiosk_shell_output_set_active_surface_tree(from, NULL);
++		wl_list_for_each(view, &shell->inactive_layer.view_list.link,
++				 layer_link.link) {
++			struct kiosk_shell_surface *s =
++				get_kiosk_shell_surface(view->surface);
++
++			if (s && s != shsurf && !s->parent && s->output == old) {
++				next = s;
++				break;
++			}
++		}
++		if (next)
++			kiosk_shell_output_set_active_surface_tree(from, next);
++	}
++
++	kiosk_shell_surface_set_output(shsurf, output);
++	kiosk_shell_output_set_active_surface_tree(to, shsurf);
++	weston_shell_utils_center_on_output(shsurf->view, output);
++	weston_view_update_transform(shsurf->view);
++	weston_surface_damage(surface);
++}
++
+ static void
+ desktop_surface_fullscreen_requested(struct weston_desktop_surface *desktop_surface,
+ 				     bool fullscreen,
+@@ -1212,6 +1366,20 @@
+ 	 * WM surface state itself, rather letting the shell make the decision.
+ 	 */
+ 
++	/* With a default output configured, a window goes where this shell
++	 * puts it, not where it asks (SDL asks for the first output it knows),
++	 * unless its app id is listed as placing its own windows. */
++	if (shsurf->shell->default_output) {
++		/* The app id may come after this: the first commit looks again */
++		if (output)
++			shsurf->asked_output = output;
++		if (output && !shsurf->parent &&
++		    kiosk_shell_surface_app_id_in(shsurf,
++						  shsurf->shell->place_app_ids))
++			kiosk_shell_surface_move_to_output(shsurf, output);
++		output = shsurf->output;
++	}
++
+ 	if (!shsurf->parent || fullscreen)
+ 		kiosk_shell_surface_set_fullscreen(shsurf, output);
+ 	else
+@@ -1327,6 +1495,11 @@
+ 	if (!shsurf || !kiosk_seat || shsurf->is_overlay)
+ 		return;
+ 
++	/* A passive window takes touches and clicks without taking focus from
++	 * the window on the other output */
++	if (kiosk_shell_surface_is_passive(shsurf))
++		return;
++
+ 	kiosk_shell_surface_activate(shsurf, kiosk_seat, flags);
+ }
+ 
+@@ -1502,6 +1675,9 @@
+ 	kiosk_shell_destroy_surfaces_on_layer(&shell->normal_layer);
+ 	kiosk_shell_destroy_surfaces_on_layer(&shell->inactive_layer);
+ 	kiosk_shell_destroy_surfaces_on_layer(&shell->overlay_layer);
++	free(shell->default_output);
++	free(shell->place_app_ids);
++	free(shell->passive_app_ids);
+ 	free(shell->overlay_app_ids);
+ 	free(shell->overlay_titles);
+ 	free(shell->home_output);
+@@ -1588,6 +1764,12 @@
+ 			weston_config_get_section(wet_get_config(ec), "shell",
+ 						  NULL, NULL);
+ 
++		weston_config_section_get_string(section, "default-output",
++						 &shell->default_output, NULL);
++		weston_config_section_get_string(section, "place-app-ids",
++						 &shell->place_app_ids, NULL);
++		weston_config_section_get_string(section, "passive-app-ids",
++						 &shell->passive_app_ids, NULL);
+ 		weston_config_section_get_string(section, "overlay-app-ids",
+ 						 &shell->overlay_app_ids, NULL);
+ 		weston_config_section_get_string(section, "overlay-titles",
+--- a/kiosk-shell/kiosk-shell.h
++++ b/kiosk-shell/kiosk-shell.h
+@@ -52,6 +52,13 @@
+ 	 * whatever other outputs show it as well */
+ 	char *home_output;
+ 
++	/* Two panels: [shell] default-output (a name: every window nothing
++	 * else places), place-app-ids (windows that go to the output they ask
++	 * for) and passive-app-ids (windows that are never given focus) */
++	char *default_output;
++	char *place_app_ids;
++	char *passive_app_ids;
++
+ 	struct wl_list output_list;
+ 	struct wl_list seat_list;
+ 
+@@ -90,6 +97,10 @@
+ 
+ 	bool appid_output_assigned;
+ 	bool is_overlay;
++
++	/* The output it asked to be fullscreen on. Only ever compared with
++	 * the shell's own: it may have gone. */
++	struct weston_output *asked_output;
+ };
+ 
+ struct kiosk_shell_seat {
